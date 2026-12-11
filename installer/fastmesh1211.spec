@@ -1,6 +1,6 @@
 # PyInstaller spec: build on Windows with
 #   pyinstaller installer/fastmesh1211.spec --noconfirm
-# Produces dist/fastmesh1211.exe (single file, no console window).
+# Produces dist/FastMesh.exe (single file, no console window).
 # Double-click opens the desktop window; --tray / --service for
 # tray and headless modes. pywebview (WebView2) renders the panel.
 from pathlib import Path
@@ -31,11 +31,12 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="fastmesh1211",
+    name="FastMesh",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
     console=False,
     icon=str(ROOT / "assets" / "icon.ico"),
+    version=str(ROOT / "installer" / "version_info.txt"),
 )
