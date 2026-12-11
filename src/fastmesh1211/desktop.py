@@ -240,6 +240,15 @@ class DesktopApp:
             hwnd = ctypes.windll.user32.FindWindowW(None, "FastMesh")
             if not hwnd:
                 return
+            # Taskbar/title icon: replace the pythonw default.
+            icon = control.icon_path()
+            if icon:
+                user32 = ctypes.windll.user32
+                for size, kind in ((32, 1), (16, 0)):
+                    handle = user32.LoadImageW(
+                        None, str(icon), 1, size, size, 0x10)
+                    if handle:
+                        user32.SendMessageW(hwnd, 0x0080, kind, handle)
             dwm = ctypes.windll.dwmapi
             # COLORREF is 0x00BBGGRR: caption #f8fafc, text #0f172a
             for attr, value in ((35, 0x00FCFAF8), (36, 0x002A170F),
