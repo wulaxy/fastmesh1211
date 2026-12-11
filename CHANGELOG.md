@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 - 2026-12-11
+
+- Panel rebuilt on pywebview (WebView2) + HTML/CSS with Lucide
+  icons; tkinter panel removed. Blue/white high-contrast design:
+  white sidebar with icon nav and pill selection, rounded cards,
+  status metrics, toggle switch for autostart. Display name is
+  FastMesh (1211 stays in the project/repo name). Tray menu is
+  owner-drawn with explicit colours. See THIRD_PARTY_NOTICES.md.
+
 ## 0.9.1 - 2026-12-11
 
 - Fix blank tray right-click menu: under the Windows 11 dark theme

@@ -2,7 +2,7 @@
 #   pyinstaller installer/fastmesh1211.spec --noconfirm
 # Produces dist/fastmesh1211.exe (single file, no console window).
 # Double-click opens the desktop window; --tray / --service for
-# tray and headless modes. tkinter is bundled for the shell.
+# tray and headless modes. pywebview (WebView2) renders the panel.
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent
@@ -15,7 +15,7 @@ a = Analysis(
            (str(ROOT / "assets" / "icon.png"), "assets")],
     hiddenimports=["uvicorn.logging", "uvicorn.loops.auto",
                    "uvicorn.protocols.http.auto", "uiautomation", "comtypes",
-                   "tkinter", "tkinter.ttk", "tkinter.messagebox"],
+                   "webview", "webview.platforms.winforms", "clr"],
     hookspath=[],
     runtime_hooks=[],
     excludes=["test", "unittest", "pydoc", "doctest",

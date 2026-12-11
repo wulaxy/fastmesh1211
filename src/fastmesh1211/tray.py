@@ -3,11 +3,10 @@
 Runs its own message-loop thread; menu actions are delivered to the
 GUI through a queue so tkinter stays single-threaded.
 
-Right-click only queues a "menu" event: the GUI thread shows a
-tkinter menu with explicit colours.  A native TrackPopupMenu in this
-process renders blank item text under the Windows 11 dark theme on
-the real desktop (normal and hover/selected states), so the native
-popup is not used for the menu itself.
+Right-click shows an owner-drawn native menu: background and text
+colours are painted explicitly in both normal and selected states,
+because classic MF_STRING menus rendered blank text under the
+Windows 11 dark theme on the real desktop.
 """
 from __future__ import annotations
 
@@ -38,6 +37,20 @@ IMAGE_ICON = 1
 LR_LOADFROMFILE = 0x00000010
 LR_DEFAULTSIZE = 0x00000040
 IDI_APPLICATION = 32512
+
+MF_OWNERDRAW = 0x00000100
+MF_SEPARATOR = 0x00000800
+TPM_RIGHTBUTTON = 0x0002
+TPM_RETURNCMD = 0x0100
+WM_MEASUREITEM = 0x002C
+WM_DRAWITEM = 0x002B
+ODS_SELECTED = 0x0001
+# Explicit menu colours (COLORREF 0x00BBGGRR): dark text on white,
+# dark text on light blue when selected. Never theme-dependent.
+MENU_BG = 0x00FFFFFF
+MENU_FG = 0x001A2B0F
+MENU_ACTIVE_BG = 0x00FFF6EF
+MENU_ACTIVE_FG = 0x00EB6325
 
 ID_OPEN = 1001
 ID_TOGGLE = 1002
@@ -96,6 +109,25 @@ class _WNDCLASSW(ctypes.Structure):
         ("lpszMenuName", wintypes.LPCWSTR),
         ("lpszClassName", wintypes.LPCWSTR),
     ]
+
+
+class _MEASUREITEMSTRUCT(ctypes.Structure):
+    _fields_ = [("CtlType", wintypes.UINT), ("CtlID", wintypes.UINT),
+                ("itemID", wintypes.UINT), ("itemWidth", wintypes.UINT),
+                ("itemHeight", wintypes.UINT), ("itemData", ctypes.c_void_p)]
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class _DRAWITEMSTRUCT(ctypes.Structure):
+    _fields_ = [("CtlType", wintypes.UINT), ("CtlID", wintypes.UINT),
+                ("itemID", wintypes.UINT), ("itemAction", wintypes.UINT),
+                ("itemState", wintypes.UINT), ("hwndItem", wintypes.HWND),
+                ("hDC", ctypes.c_void_p), ("rcItem", _RECT),
+                ("itemData", ctypes.c_void_p)]
 
 
 class TrayIcon:
@@ -176,8 +208,42 @@ class TrayIcon:
                 (ID_EXIT, "退出")]
 
     def _show_menu(self) -> None:
-        # GUI thread builds the visible menu (see desktop.py).
-        self.events.put("menu")
+        user32 = ctypes.windll.user32
+        self._labels = dict(self._menu_items())
+        menu = user32.CreatePopupMenu()
+        for cmd, _label in self._menu_items():
+            user32.AppendMenuW(menu, MF_OWNERDRAW, cmd, None)
+            if cmd == ID_TOGGLE:
+                user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+        point = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(point))
+        user32.SetForegroundWindow(self._hwnd)
+        cmd = user32.TrackPopupMenu(
+            menu, TPM_RIGHTBUTTON | TPM_RETURNCMD,
+            point.x, point.y, 0, self._hwnd, None)
+        user32.PostMessageW(self._hwnd, WM_NULL, 0, 0)
+        user32.DestroyMenu(menu)
+        action = {ID_OPEN: "open", ID_TOGGLE: "toggle",
+                  ID_EXIT: "exit"}.get(cmd)
+        if action:
+            self.events.put(action)
+
+    def _draw_menu_item(self, lparam) -> None:
+        user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+        item = ctypes.cast(lparam, ctypes.POINTER(_DRAWITEMSTRUCT)).contents
+        label = getattr(self, "_labels", {}).get(item.itemID, "")
+        selected = bool(item.itemState & ODS_SELECTED)
+        brush = gdi32.CreateSolidBrush(
+            MENU_ACTIVE_BG if selected else MENU_BG)
+        user32.FillRect(item.hDC, ctypes.byref(item.rcItem), brush)
+        gdi32.DeleteObject(brush)
+        gdi32.SetBkMode(item.hDC, 1)  # TRANSPARENT
+        gdi32.SetTextColor(
+            item.hDC, MENU_ACTIVE_FG if selected else MENU_FG)
+        rect = _RECT(item.rcItem.left + 16, item.rcItem.top,
+                     item.rcItem.right - 8, item.rcItem.bottom)
+        # DT_LEFT | DT_VCENTER | DT_SINGLELINE
+        user32.DrawTextW(item.hDC, label, -1, ctypes.byref(rect), 0x0024)
 
     def _run(self) -> None:
         user32 = ctypes.windll.user32
@@ -186,6 +252,15 @@ class TrayIcon:
         taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
 
         def wndproc(hwnd, msg, wparam, lparam):
+            if msg == WM_MEASUREITEM:
+                item = ctypes.cast(
+                    lparam, ctypes.POINTER(_MEASUREITEMSTRUCT)).contents
+                item.itemWidth = 180
+                item.itemHeight = 32
+                return 1
+            if msg == WM_DRAWITEM:
+                self._draw_menu_item(lparam)
+                return 1
             if msg == WM_TRAY_CALLBACK:
                 if lparam in (WM_LBUTTONDBLCLK, WM_LBUTTONUP):
                     self.events.put("open")

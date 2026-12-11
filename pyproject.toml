@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastmesh1211"
-version = "0.9.4"
+version = "0.10.0"
 description = "FastMesh1211: a private-network API endpoint that lets a personal agent operate a Windows PC"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -17,6 +17,7 @@ dependencies = [
   "mss>=9.0",
   "pillow>=10.0",
   "uiautomation>=2.0; sys_platform == 'win32'",
+  "pywebview>=5.0; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

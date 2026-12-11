@@ -1,6 +1,6 @@
 """Desktop-shell logic tests (headless parts of control.py).
 
-The tkinter window and Win32 tray themselves are verified on the
+The pywebview panel and Win32 tray themselves are verified on the
 real desktop; everything they rely on that can run without a
 display is pinned here.
 """
@@ -172,9 +172,18 @@ def test_tray_menu_items_and_colours():
     ]
     stopped = tray.TrayIcon(None, "tip", lambda: False)
     assert stopped._menu_items()[1] == (tray.ID_TOGGLE, "启动服务")
-    # The visible menu is a tkinter menu with explicit colours;
-    # text must contrast with its background in both states.
+    # Owner-drawn menu paints explicit colours; text must contrast
+    # with its background in both states.
+    assert tray.MENU_FG != tray.MENU_BG
+    assert tray.MENU_ACTIVE_FG != tray.MENU_ACTIVE_BG
+
+
+def test_panel_html_icons_and_colours():
     from fastmesh1211 import desktop
 
-    assert desktop.MENU_FG != desktop.MENU_BG
-    assert desktop.MENU_ACTIVE_FG != desktop.MENU_ACTIVE_BG
+    html = desktop.PANEL_HTML
+    assert "__ICON_" not in html  # all Lucide placeholders replaced
+    assert html.count("<svg") >= 10
+    for colour in ("#f8fafc", "#0f172a", "#64748b", "#2563eb", "#eff6ff"):
+        assert colour in html
+    assert "FastMesh1211" not in html  # display name is FastMesh

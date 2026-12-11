@@ -1,10 +1,9 @@
-"""Desktop shell: main window + system tray (tkinter, blue/white).
+"""Desktop shell: pywebview panel + system tray.
 
-Double-clicking the exe opens this window; closing it minimises to
-the tray while the background service keeps running. The service is
-a separate process (see control.py), so this window can crash or
-close without taking the API down. Only the tray's 退出 (with an
-explicit confirmation) stops the service.
+The panel is HTML/CSS (WebView2 on Windows) with Lucide icons;
+logic lives in control.py and is exposed to JS through PanelApi.
+Closing the window minimises to the tray; the background service
+is a separate process and keeps running.
 """
 from __future__ import annotations
 
@@ -15,14 +14,6 @@ import sys
 import threading
 import webbrowser
 
-try:
-    import tkinter as tk
-    from tkinter import messagebox, ttk
-except Exception:  # pragma: no cover - headless environments
-    tk = None  # type: ignore[assignment]
-    ttk = None  # type: ignore[assignment]
-    messagebox = None  # type: ignore[assignment]
-
 from . import __version__, control
 from .config import load_settings
 from .core import logger, settings
@@ -31,25 +22,7 @@ from .tray import TrayIcon
 REPO_URL = "https://github.com/wulaxy/fastmesh1211"
 API_DOC_URL = REPO_URL + "/blob/main/docs/API.md"
 
-BLUE = "#c15f3c"
-BLUE_LIGHT = "#f0efec"
-BG = "#faf9f7"
-CARD = "#ffffff"
-TEXT = "#1f1e1d"
-MUTED = "#6b6966"
-GREEN = "#2e7d32"
-GREY = "#b8b5b0"
-FONT = ("Microsoft YaHei UI", 10)
-FONT_SMALL = ("Microsoft YaHei UI", 9)
-FONT_TITLE = ("Microsoft YaHei UI", 16, "bold")
-# Tray menu colours are explicit in both states so hover/selected
-# text can never vanish into the highlight (real-desktop bug).
-MENU_BG = "#ffffff"
-MENU_FG = "#1f1e1d"
-MENU_ACTIVE_BG = "#f0efec"
-MENU_ACTIVE_FG = "#1f1e1d"
-
-_gui_mutex = None  # keep referenced for the process lifetime
+_gui_mutex = None
 
 
 def _acquire_gui_singleton() -> bool:
@@ -64,197 +37,127 @@ def _acquire_gui_singleton() -> bool:
         return True
 
 
+def _copy_to_clipboard(text: str) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+        if not user32.OpenClipboard(None):
+            return False
+        try:
+            user32.EmptyClipboard()
+            data = text.encode("utf-16-le") + b"\x00\x00"
+            handle = kernel32.GlobalAlloc(0x0002, len(data))
+            ptr = kernel32.GlobalLock(handle)
+            ctypes.memmove(ptr, data, len(data))
+            kernel32.GlobalUnlock(handle)
+            return bool(user32.SetClipboardData(13, handle))  # CF_UNICODETEXT
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return False
+
+
+class PanelApi:
+    """JS bridge. Token never reaches JS except masked."""
+
+    def __init__(self, app: "DesktopApp"):
+        self._app = app
+
+    def get_state(self) -> dict:
+        self._app.refresh_settings()
+        status = control.service_status(settings)
+        self._app.status = status
+        return {
+            "running": status["running"],
+            "host": status["host"],
+            "port": status["port"],
+            "version": __version__,
+            "service_version": status["version"],
+            "uptime": control.format_uptime(status.get("uptime")),
+            "pid": status.get("pid"),
+            "autostart": control.autostart_enabled(),
+            "token_masked": control.mask_token(settings.token),
+            "allowed_ips": sorted(settings.allowed_ips),
+        }
+
+    def start_service(self) -> dict:
+        self._app.ensure_service()
+        return self.get_state()
+
+    def stop_service(self) -> dict:
+        control.stop_service(settings)
+        return self.get_state()
+
+    def restart_service(self) -> dict:
+        control.stop_service(settings)
+        control.start_service(settings)
+        control.wait_healthy(settings, timeout=30)
+        return self.get_state()
+
+    def set_autostart(self, enabled: bool) -> dict:
+        try:
+            control.set_autostart(settings, bool(enabled))
+            return {"ok": True, "autostart": bool(enabled)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def copy_token(self) -> dict:
+        return {"ok": bool(settings.token)
+                and _copy_to_clipboard(settings.token)}
+
+    def regen_token(self) -> dict:
+        control.regenerate_token(settings)
+        return {"ok": True,
+                "token_masked": control.mask_token(settings.token),
+                "running": bool(self._app.status.get("running"))}
+
+    def save_ips(self, text: str) -> dict:
+        try:
+            ips = control.validate_allowed_ips(text or "")
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        control.save_allowed_ips(settings, ips)
+        return {"ok": True, "allowed_ips": ips,
+                "running": bool(self._app.status.get("running"))}
+
+    def get_log(self) -> str:
+        return control.tail_log(settings, lines=200)
+
+    def open_log_dir(self) -> dict:
+        settings.ensure_dirs()
+        if sys.platform == "win32":
+            os.startfile(settings.log_dir)  # noqa: S606 - local folder
+        else:
+            subprocess.Popen(["xdg-open", str(settings.log_dir)])
+        return {"ok": True}
+
+    def open_url(self, which: str) -> dict:
+        url = {"repo": REPO_URL, "docs": API_DOC_URL}.get(which)
+        if url:
+            webbrowser.open(url)
+        return {"ok": bool(url)}
+
+    def exit_app(self) -> dict:
+        threading.Thread(target=self._app.exit_now, daemon=True).start()
+        return {"ok": True}
+
+
 class DesktopApp:
-    def __init__(self, root, start_hidden: bool = False):
-        self.root = root
-        self.busy = False
+    def __init__(self, start_hidden: bool = False):
         self.status: dict = {"running": False}
-        self._notified_minimise = False
-        self._show_flag_mtime = control.flag_mtime(settings, control.SHOW_FLAG)
-        self._ensure_flag_mtime = control.flag_mtime(
-            settings, control.ENSURE_FLAG)
-        self._log_cache = ""
-
-        root.title("FastMesh")
-        root.geometry("780x560")
-        root.minsize(700, 500)
-        root.configure(bg=BG)
+        self.exiting = False
+        self._notified = False
+        self._show_mtime = control.flag_mtime(settings, control.SHOW_FLAG)
+        self._ensure_mtime = control.flag_mtime(settings, control.ENSURE_FLAG)
+        self.window = None
         icon = control.icon_path()
-        if icon:
-            try:
-                root.iconbitmap(str(icon))
-            except Exception:
-                pass
-        root.protocol("WM_DELETE_WINDOW", self.on_close)
-        self._style_titlebar(root)
-
         self.tray = TrayIcon(icon, "FastMesh",
                              is_running=lambda: self.status.get("running"))
         self.tray_ok = self.tray.start()
+        self.start_hidden = start_hidden
 
-        self._build_ui()
-        self._refresh_settings_fields()
-        if start_hidden:
-            root.withdraw()
-        # Normal software behaviour: opening the app starts the service.
-        self._run_async(self._ensure_service, quiet=True)
-        root.after(400, self._poll_events)
-        root.after(600, self._status_loop)
-        root.after(1200, self._log_loop)
-
-    @staticmethod
-    def _style_titlebar(root) -> None:
-        """White caption bar to match the light UI (Win11 DWM)."""
-        if sys.platform != "win32":
-            return
-        try:
-            root.update_idletasks()
-            hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
-            dwm = ctypes.windll.dwmapi
-            for attr, value in ((35, 0x00FFFFFF), (36, 0x003C2B1A)):
-                color = ctypes.c_int(value)
-                dwm.DwmSetWindowAttribute(
-                    hwnd, attr, ctypes.byref(color), ctypes.sizeof(color))
-        except Exception:
-            pass
-
-    # ------------------------------------------------------------------ UI
-    def _nav_button(self, parent, text, page):
-        btn = tk.Label(parent, text=text, font=FONT, fg=TEXT,
-                       bg="#f0efec", anchor="w", padx=14, pady=8,
-                       cursor="hand2")
-        btn.pack(fill="x", padx=10, pady=2)
-        btn.bind("<Button-1>", lambda _e: self._show_page(page))
-        self._nav[page] = btn
-        return btn
-
-    def _show_page(self, page):
-        for name, frame in self._pages.items():
-            frame.pack_forget()
-        self._pages[page].pack(fill="both", expand=True, padx=24, pady=20)
-        for name, btn in self._nav.items():
-            active = name == page
-            btn.configure(bg="#e3e1dc" if active else "#f7f7f5",
-                          fg=TEXT)
-
-    def _primary(self, parent, text, command):
-        btn = tk.Button(parent, text=text, command=command, font=FONT,
-                        bg=BLUE, fg="white", activebackground="#a84e30",
-                        activeforeground="white", relief="flat",
-                        padx=18, pady=6, cursor="hand2", bd=0)
-        return btn
-
-    def _ghost(self, parent, text, command):
-        return tk.Button(parent, text=text, command=command, font=FONT,
-                         bg="#faf9f7", fg=TEXT, activebackground=BLUE_LIGHT,
-                         activeforeground=TEXT, relief="solid", bd=1,
-                         padx=14, pady=5, cursor="hand2")
-
-    def _build_ui(self) -> None:
-        self._nav, self._pages = {}, {}
-        sidebar = tk.Frame(self.root, bg="#f0efec", width=176)
-        sidebar.pack(side="left", fill="y")
-        sidebar.pack_propagate(False)
-        tk.Label(sidebar, text="FastMesh", font=("Microsoft YaHei UI", 14, "bold"),
-                 fg=TEXT, bg="#f0efec").pack(anchor="w", padx=18, pady=(20, 2))
-        tk.Label(sidebar, text=f"v{__version__}", font=FONT_SMALL,
-                 fg=MUTED, bg="#f0efec").pack(anchor="w", padx=18, pady=(0, 18))
-        for text, page in [("概览", "home"), ("设置", "settings"),
-                           ("日志", "logs"), ("关于", "about")]:
-            self._nav_button(sidebar, text, page)
-        tk.Button(sidebar, text="退出程序", command=self.on_exit, font=FONT_SMALL,
-                  bg="#f0efec", fg=MUTED, activebackground="#e3e1dc",
-                  activeforeground=TEXT, relief="flat", bd=0,
-                  cursor="hand2").pack(side="bottom", anchor="w", padx=12, pady=16)
-
-        content = tk.Frame(self.root, bg="#faf9f7")
-        content.pack(side="left", fill="both", expand=True)
-        for page in ("home", "settings", "logs", "about"):
-            self._pages[page] = tk.Frame(content, bg="#faf9f7")
-
-        # ---- 概览
-        page = self._pages["home"]
-        row = tk.Frame(page, bg="#faf9f7"); row.pack(fill="x", pady=(6, 4))
-        self.dot = tk.Label(row, text="●", font=("Microsoft YaHei UI", 20),
-                            fg=GREY, bg="#faf9f7")
-        self.dot.pack(side="left")
-        self.status_label = tk.Label(row, text="正在检测…",
-                                     font=("Microsoft YaHei UI", 20, "bold"),
-                                     fg=TEXT, bg="#faf9f7")
-        self.status_label.pack(side="left", padx=(6, 0))
-        self.info_label = tk.Label(page, text="", font=FONT, fg=MUTED,
-                                   bg="#faf9f7", anchor="w")
-        self.info_label.pack(fill="x", pady=(0, 22))
-        btns = tk.Frame(page, bg="#faf9f7"); btns.pack(fill="x")
-        self.start_btn = self._primary(btns, "启动", self.on_start)
-        self.stop_btn = self._ghost(btns, "停止", self.on_stop)
-        self.restart_btn = self._ghost(btns, "重启", self.on_restart)
-        for btn in (self.start_btn, self.stop_btn, self.restart_btn):
-            btn.pack(side="left", padx=(0, 10))
-        tk.Label(page, text="关闭窗口后在托盘继续运行",
-                 font=FONT_SMALL, fg=GREY, bg="#faf9f7").pack(anchor="w", pady=(26, 0))
-
-        # ---- 设置
-        page = self._pages["settings"]
-        tk.Label(page, text="设置", font=("Microsoft YaHei UI", 16, "bold"),
-                 fg=TEXT, bg="#faf9f7").pack(anchor="w", pady=(0, 18))
-        self.autostart_var = tk.BooleanVar(value=control.autostart_enabled())
-        ttk.Checkbutton(page, text="开机自启", variable=self.autostart_var,
-                        command=self.on_autostart).pack(anchor="w", pady=(0, 20))
-        tk.Label(page, text="Token", font=FONT, fg=TEXT, bg="#faf9f7").pack(anchor="w")
-        row = tk.Frame(page, bg="#faf9f7"); row.pack(fill="x", pady=(6, 20))
-        self.token_label = tk.Label(row, text="", font=("Consolas", 11),
-                                    fg=TEXT, bg=BLUE_LIGHT, padx=10, pady=5)
-        self.token_label.pack(side="left")
-        self._ghost(row, "复制", self.on_copy_token).pack(side="left", padx=(10, 0))
-        self._ghost(row, "重新生成", self.on_regen_token).pack(side="left", padx=(8, 0))
-        tk.Label(page, text="允许访问的 IP（每行一个）", font=FONT,
-                 fg=TEXT, bg="#faf9f7").pack(anchor="w")
-        self.ips_text = tk.Text(page, height=4, font=("Consolas", 11),
-                                relief="solid", bd=1)
-        self.ips_text.pack(fill="x", pady=(6, 10))
-        self._primary(page, "保存", self.on_save_ips).pack(anchor="e")
-
-        # ---- 日志
-        page = self._pages["logs"]
-        head = tk.Frame(page, bg="#faf9f7"); head.pack(fill="x", pady=(0, 12))
-        tk.Label(head, text="日志", font=("Microsoft YaHei UI", 16, "bold"),
-                 fg=TEXT, bg="#faf9f7").pack(side="left")
-        self._ghost(head, "打开目录", self.on_open_log_dir).pack(side="right")
-        self._ghost(head, "刷新", self._refresh_log).pack(side="right", padx=(0, 8))
-        log_frame = tk.Frame(page, bg="#faf9f7")
-        log_frame.pack(fill="both", expand=True)
-        self.log_text = tk.Text(log_frame, font=("Consolas", 9), relief="solid",
-                                bd=1, state="disabled", wrap="none",
-                                bg="#ffffff", fg=TEXT)
-        scrollbar = ttk.Scrollbar(log_frame, command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=scrollbar.set)
-        self.log_text.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-
-        # ---- 关于
-        page = self._pages["about"]
-        tk.Label(page, text="FastMesh",
-                 font=("Microsoft YaHei UI", 22, "bold"), fg=TEXT,
-                 bg="#faf9f7").pack(anchor="w", pady=(10, 4))
-        tk.Label(page, text=f"版本 {__version__}", font=FONT, fg=MUTED,
-                 bg="#faf9f7").pack(anchor="w")
-        tk.Label(page, text="给个人 Agent 的私有内网接口。\n"
-                            "Overlay VPN 组内网，FastAPI 本地执行，SSH 兜底。",
-                 font=FONT, fg=TEXT, bg="#faf9f7", justify="left").pack(
-                     anchor="w", pady=(18, 22))
-        for text, url in [("GitHub 仓库", REPO_URL), ("API 文档", API_DOC_URL)]:
-            link = tk.Label(page, text=text, font=FONT, fg=BLUE, bg="#faf9f7",
-                            cursor="hand2")
-            link.pack(anchor="w", pady=3)
-            link.bind("<Button-1>", lambda _e, u=url: webbrowser.open(u))
-        tk.Label(page, text="MIT License · wulaxy", font=FONT_SMALL,
-                 fg=GREY, bg="#faf9f7").pack(anchor="w", pady=(22, 0))
-
-        self._show_page("home")
-
-    # ------------------------------------------------------------- helpers
-    def _refresh_settings_fields(self) -> None:
+    def refresh_settings(self) -> None:
         try:
             fresh = load_settings(generate_token=False)
             settings.host, settings.port = fresh.host, fresh.port
@@ -265,274 +168,376 @@ class DesktopApp:
                 settings.config_path = fresh.config_path
         except Exception:
             pass
-        self.token_label.configure(text=control.mask_token(settings.token))
-        current = self.ips_text.get("1.0", "end").strip()
-        wanted = "\n".join(sorted(settings.allowed_ips))
-        if current != wanted and self.root.focus_get() is not self.ips_text:
-            self.ips_text.delete("1.0", "end")
-            self.ips_text.insert("1.0", wanted)
 
-    def _run_async(self, fn, quiet: bool = False) -> None:
-        if self.busy:
-            return
-        self.busy = True
-        self._update_buttons()
-
-        def worker():
-            error = None
-            try:
-                fn()
-            except Exception as exc:  # surfaced in the UI thread below
-                error = exc
-            self.root.after(0, lambda: self._async_done(error, quiet))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _async_done(self, error, quiet: bool) -> None:
-        self.busy = False
-        if error is not None and not quiet:
-            messagebox.showerror("FastMesh", str(error))
-        self._refresh_status_async()
-        self._refresh_log()
-
-    def _update_buttons(self) -> None:
-        running = bool(self.status.get("running"))
-        state = "disabled" if self.busy else "normal"
-        self.start_btn.configure(
-            state="disabled" if (self.busy or running) else state)
-        self.stop_btn.configure(
-            state="disabled" if (self.busy or not running) else state)
-        self.restart_btn.configure(
-            state="disabled" if (self.busy or not running) else state)
-
-    # -------------------------------------------------------------- status
-    def _refresh_status_async(self) -> None:
-        def worker():
-            status = control.service_status(settings)
-            self.root.after(0, lambda: self._apply_status(status))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _status_loop(self) -> None:
-        self._refresh_status_async()
-        self.root.after(5000, self._status_loop)
-
-    def _apply_status(self, status: dict) -> None:
-        self.status = status
-        running = status["running"]
-        self.dot.configure(fg=GREEN if running else GREY)
-        self.status_label.configure(
-            text="运行中" if running else "已停止")
-        pid = status.get("pid")
-        self.info_label.configure(text=(
-            f"监听 {status['host']}:{status['port']}    "
-            f"版本 v{status['version']}    "
-            f"运行时长 {control.format_uptime(status.get('uptime'))}"
-            + (f"    PID {pid}" if pid else "")))
-        self._update_buttons()
-
-    def _refresh_log(self) -> None:
-        text = control.tail_log(settings, lines=200)
-        if text != self._log_cache:
-            self._log_cache = text
-            self.log_text.configure(state="normal")
-            self.log_text.delete("1.0", "end")
-            self.log_text.insert("1.0", text)
-            self.log_text.see("end")
-            self.log_text.configure(state="disabled")
-
-    def _log_loop(self) -> None:
-        self._refresh_log()
-        self.root.after(5000, self._log_loop)
-
-    # ------------------------------------------------------------- actions
-    def _ensure_service(self) -> None:
+    def ensure_service(self) -> None:
         if not control.probe_health(settings):
             control.start_service(settings)
             control.wait_healthy(settings, timeout=30)
 
-    def on_start(self) -> None:
-        self._run_async(self._ensure_service)
-
-    def on_stop(self) -> None:
-        self._run_async(lambda: control.stop_service(settings))
-
-    def on_restart(self) -> None:
-        def restart():
-            control.stop_service(settings)
-            control.start_service(settings)
-            control.wait_healthy(settings, timeout=30)
-
-        self._run_async(restart)
-
-    def on_autostart(self) -> None:
-        enabled = self.autostart_var.get()
-
-        def apply():
-            try:
-                control.set_autostart(settings, enabled)
-            except Exception as exc:
-                message = str(exc)
-                self.root.after(0, lambda: (
-                    self.autostart_var.set(not enabled),
-                    messagebox.showerror("开机自启", message)))
-
-        threading.Thread(target=apply, daemon=True).start()
-
-    def on_copy_token(self) -> None:
-        if not settings.token:
-            return
-        self.root.clipboard_clear()
-        self.root.clipboard_append(settings.token)
-        self.root.update()
-        self.status_label.configure(text="Token 已复制到剪贴板")
-        self.root.after(2000, self._refresh_status_async)
-
-    def on_regen_token(self) -> None:
-        if not messagebox.askyesno(
-                "重新生成 Token",
-                "重新生成后旧 Token 立即失效（重启服务后生效），"
-                "所有 Agent 侧保存的旧 Token 都需要同步更新。\n\n确定继续吗？"):
-            return
-
-        def regen():
-            control.regenerate_token(settings)
-            self.root.after(0, self._refresh_settings_fields)
-            if self.status.get("running"):
-                restart = messagebox.askyesno(
-                    "重新生成 Token",
-                    "新 Token 已保存。现在重启服务使其生效吗？")
-                if restart:
-                    self.on_restart()
-
-        threading.Thread(target=regen, daemon=True).start()
-
-    def on_save_ips(self) -> None:
-        text = self.ips_text.get("1.0", "end")
-        try:
-            ips = control.validate_allowed_ips(text)
-        except ValueError as exc:
-            messagebox.showerror("允许 IP", str(exc))
-            return
-        if not ips and not messagebox.askyesno(
-                "允许 IP",
-                "列表为空意味着不限制来源 IP（仅靠 Token 鉴权）。"
-                "确定保存吗？"):
-            return
-        control.save_allowed_ips(settings, ips)
-        if self.status.get("running") and messagebox.askyesno(
-                "允许 IP", "已保存。现在重启服务使其生效吗？"):
-            self.on_restart()
-        else:
-            messagebox.showinfo("允许 IP", "已保存，重启服务后生效。")
-
-    def on_open_log_dir(self) -> None:
-        settings.ensure_dirs()
-        if sys.platform == "win32":
-            os.startfile(settings.log_dir)  # noqa: S606 - local folder
-        else:
-            subprocess.Popen(["xdg-open", str(settings.log_dir)])
-
-    # -------------------------------------------------------- window / tray
     def show_window(self) -> None:
-        self.root.deiconify()
-        self.root.state("normal")
-        self.root.lift()
-        self.root.focus_force()
-        self._refresh_settings_fields()
+        if self.window:
+            self.window.show()
+            self.window.restore()
 
-    def on_close(self) -> None:
-        if self.tray_ok:
-            self.root.withdraw()
-            if not self._notified_minimise:
-                self._notified_minimise = True
-                self.tray.notify(
-                    "FastMesh",
-                    "已最小化到托盘，后台服务继续运行。")
-        else:
-            self.on_exit()
+    def on_closing(self) -> bool:
+        if self.exiting or not self.tray_ok:
+            return True
+        self.window.hide()
+        if not self._notified:
+            self._notified = True
+            self.tray.notify("FastMesh", "已最小化到托盘，后台服务继续运行。")
+        return False
 
-    def on_exit(self) -> None:
-        if self.status.get("running"):
-            if not messagebox.askyesno(
-                    "退出 FastMesh",
-                    "退出将停止后台服务，Agent 将无法再操作这台电脑。\n\n"
-                    "确定退出吗？"):
-                return
-            self.show_window()
-            self._run_async(lambda: control.stop_service(settings))
-            self.root.after(600, self._finish_exit)
-        else:
-            self._finish_exit()
-
-    def _finish_exit(self) -> None:
-        if self.busy:
-            self.root.after(600, self._finish_exit)
-            return
-        self.tray.stop()
-        self.root.destroy()
-
-    def _show_tray_menu(self) -> None:
-        menu = tk.Menu(
-            self.root, tearoff=0, bg=MENU_BG, fg=MENU_FG,
-            activebackground=MENU_ACTIVE_BG,
-            activeforeground=MENU_ACTIVE_FG, font=FONT,
-            bd=1, relief="solid")
-        menu.add_command(label="打开主窗口", command=self.show_window)
-        menu.add_command(
-            label="停止服务" if self.status.get("running") else "启动服务",
-            command=self.on_stop if self.status.get("running")
-            else self.on_start)
-        menu.add_separator()
-        menu.add_command(label="退出", command=self.on_exit)
-        x, y = self.root.winfo_pointerxy()
+    def exit_now(self) -> None:
+        self.exiting = True
         try:
-            menu.tk_popup(x, y)
+            if control.probe_health(settings):
+                control.stop_service(settings)
         finally:
-            menu.grab_release()
+            self.tray.stop()
+            if self.window:
+                self.window.destroy()
 
-    def _poll_events(self) -> None:
-        while not self.tray.events.empty():
-            event = self.tray.events.get_nowait()
-            if event == "menu":
-                self._show_tray_menu()
-            elif event == "open":
-                self.show_window()
-            elif event == "toggle":
-                if self.status.get("running"):
-                    self.on_stop()
-                else:
-                    self.on_start()
-            elif event == "exit":
-                self.show_window()
-                self.on_exit()
-        show_mtime = control.flag_mtime(settings, control.SHOW_FLAG)
-        if show_mtime > self._show_flag_mtime:
-            self._show_flag_mtime = show_mtime
-            self.show_window()
-        ensure_mtime = control.flag_mtime(settings, control.ENSURE_FLAG)
-        if ensure_mtime > self._ensure_flag_mtime:
-            self._ensure_flag_mtime = ensure_mtime
-            self._run_async(self._ensure_service, quiet=True)
-        self.root.after(400, self._poll_events)
+    def _poll(self) -> None:
+        import time
+
+        while not self.exiting:
+            try:
+                while not self.tray.events.empty():
+                    event = self.tray.events.get_nowait()
+                    if event == "open":
+                        self.show_window()
+                    elif event == "toggle":
+                        if self.status.get("running"):
+                            control.stop_service(settings)
+                        else:
+                            self.ensure_service()
+                        self.status = control.service_status(settings)
+                    elif event == "exit":
+                        self.show_window()
+                        if self.window:
+                            self.window.evaluate_js("showExit()")
+                show = control.flag_mtime(settings, control.SHOW_FLAG)
+                if show > self._show_mtime:
+                    self._show_mtime = show
+                    self.show_window()
+                ensure = control.flag_mtime(settings, control.ENSURE_FLAG)
+                if ensure > self._ensure_mtime:
+                    self._ensure_mtime = ensure
+                    self.ensure_service()
+                self.status = control.service_status(settings)
+            except Exception:
+                logger.exception("desktop poll failed")
+            time.sleep(2)
+
+    def run(self) -> int:
+        import webview
+
+        self.window = webview.create_window(
+            "FastMesh", html=PANEL_HTML, js_api=PanelApi(self),
+            width=860, height=600, min_size=(720, 500),
+            hidden=self.start_hidden, background_color="#f8fafc")
+        self.window.events.closing += self.on_closing
+        threading.Thread(target=self._poll, daemon=True).start()
+        threading.Thread(target=self.ensure_service, daemon=True).start()
+        icon = control.icon_path()
+        try:
+            webview.start(icon=str(icon) if icon else None)
+        except TypeError:
+            webview.start()
+        return 0
 
 
 def run_desktop(start_hidden: bool = False) -> int:
-    if tk is None:
-        logger.error("tkinter unavailable; falling back to service mode")
-        from .service import run_service
-
-        return run_service()
     settings.ensure_dirs()
     if not _acquire_gui_singleton():
-        # Second launch: wake the existing shell instead of a new one.
-        # --tray (scheduled-task wake) only ensures the service;
-        # double-click shows the window.
         control.touch_flag(
             settings,
             control.ENSURE_FLAG if start_hidden else control.SHOW_FLAG)
         return 0
-    root = tk.Tk()
-    DesktopApp(root, start_hidden=start_hidden)
-    root.mainloop()
-    return 0
+    try:
+        import webview  # noqa: F401
+    except Exception:
+        logger.error("pywebview unavailable; falling back to service mode")
+        from .service import run_service
+
+        return run_service()
+    return DesktopApp(start_hidden=start_hidden).run()
+
+
+# Lucide icons (ISC; some derived from Feather, MIT) — see
+# THIRD_PARTY_NOTICES.md. Inline SVG, stroke=currentColor.
+def _icon(paths: str) -> str:
+    return (f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            f'stroke-width="2" stroke-linecap="round" '
+            f'stroke-linejoin="round">{paths}</svg>')
+
+
+_ICONS = {
+    "dashboard": _icon('<rect x="3" y="3" width="7" height="9" rx="1"/>'
+                       '<rect x="14" y="3" width="7" height="5" rx="1"/>'
+                       '<rect x="14" y="12" width="7" height="9" rx="1"/>'
+                       '<rect x="3" y="16" width="7" height="5" rx="1"/>'),
+    "settings": _icon('<line x1="4" y1="21" x2="4" y2="14"/>'
+                      '<line x1="4" y1="10" x2="4" y2="3"/>'
+                      '<line x1="12" y1="21" x2="12" y2="12"/>'
+                      '<line x1="12" y1="8" x2="12" y2="3"/>'
+                      '<line x1="20" y1="21" x2="20" y2="16"/>'
+                      '<line x1="20" y1="12" x2="20" y2="3"/>'
+                      '<line x1="2" y1="14" x2="6" y2="14"/>'
+                      '<line x1="10" y1="8" x2="14" y2="8"/>'
+                      '<line x1="18" y1="16" x2="22" y2="16"/>'),
+    "logs": _icon('<path d="M15 12h-5"/><path d="M15 8h-5"/>'
+                  '<path d="M19 17V5a2 2 0 0 0-2-2H4"/>'
+                  '<path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1'
+                  'a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>'),
+    "info": _icon('<circle cx="12" cy="12" r="10"/>'
+                  '<path d="M12 16v-4"/><path d="M12 8h.01"/>'),
+    "play": _icon('<polygon points="6 3 20 12 6 21 6 3"/>'),
+    "stop": _icon('<rect x="5" y="5" width="14" height="14" rx="2"/>'),
+    "restart": _icon('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>'
+                     '<path d="M3 3v5h5"/>'),
+    "copy": _icon('<rect x="9" y="9" width="13" height="13" rx="2"/>'
+                  '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
+    "refresh": _icon('<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>'
+                     '<path d="M21 3v5h-5"/>'
+                     '<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>'
+                     '<path d="M8 16H3v5"/>'),
+    "folder": _icon('<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5'
+                    'l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9'
+                    'a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v2"/>'),
+    "power": _icon('<path d="M12 2v10"/>'
+                   '<path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>'),
+    "external": _icon('<path d="M15 3h6v6"/><path d="M10 14 21 3"/>'
+                      '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'),
+    "key": _icon('<circle cx="7.5" cy="15.5" r="5.5"/>'
+                 '<path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>'),
+    "shield": _icon('<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01'
+                    'C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72'
+                    'a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>'),
+}
+
+PANEL_HTML = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>FastMesh</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Microsoft YaHei UI",system-ui,sans-serif;background:#f8fafc;
+ color:#0f172a;display:flex;height:100vh;overflow:hidden;font-size:14px}
+aside{width:200px;background:#fff;border-right:1px solid #e2e8f0;
+ display:flex;flex-direction:column;padding:20px 12px;flex-shrink:0}
+.logo{font-size:18px;font-weight:700;padding:0 10px}
+.ver{color:#64748b;font-size:12px;padding:2px 10px 18px}
+nav{display:flex;flex-direction:column;gap:4px}
+nav button{display:flex;align-items:center;gap:10px;padding:9px 12px;border:0;
+ border-radius:9px;background:transparent;color:#334155;font:inherit;
+ cursor:pointer;text-align:left}
+nav button svg{width:18px;height:18px;flex-shrink:0}
+nav button:hover{background:#f1f5f9}
+nav button.active{background:#eff6ff;color:#2563eb;font-weight:600}
+.exit{margin-top:auto;display:flex;align-items:center;gap:10px;padding:9px 12px;
+ border:0;border-radius:9px;background:transparent;color:#64748b;font:inherit;
+ cursor:pointer;text-align:left}
+.exit svg{width:18px;height:18px}
+.exit:hover{background:#fef2f2;color:#dc2626}
+main{flex:1;padding:28px 32px;overflow-y:auto}
+.page{display:none}.page.active{display:block}
+h1{font-size:20px;margin-bottom:20px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;
+ box-shadow:0 1px 3px rgba(15,23,42,.05);padding:22px;margin-bottom:16px}
+.status{display:flex;align-items:center;gap:12px}
+.dot{width:12px;height:12px;border-radius:50%;background:#94a3b8}
+.dot.on{background:#22c55e;box-shadow:0 0 0 4px #dcfce7}
+.status b{font-size:24px}
+.metrics{display:flex;gap:12px;margin-top:20px}
+.metric{flex:1;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;
+ padding:12px 14px}
+.metric span{display:block;color:#64748b;font-size:12px;margin-bottom:4px}
+.metric strong{font-size:15px;font-weight:600}
+.btns{display:flex;gap:10px;margin-top:20px}
+button.btn{display:inline-flex;align-items:center;gap:7px;padding:9px 18px;
+ border-radius:9px;border:1px solid #e2e8f0;background:#fff;color:#0f172a;
+ font:inherit;cursor:pointer}
+button.btn svg{width:16px;height:16px}
+button.btn:hover{background:#f1f5f9}
+button.btn.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+button.btn.primary:hover{background:#1d4ed8}
+button.btn:disabled{opacity:.45;cursor:default}
+.hint{color:#94a3b8;font-size:12px;margin-top:16px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.row+.row{margin-top:20px;padding-top:20px;border-top:1px solid #f1f5f9}
+.label{font-weight:600;display:flex;align-items:center;gap:8px}
+.label svg{width:17px;height:17px;color:#2563eb}
+.sub{color:#64748b;font-size:12px;margin-top:3px}
+.switch{position:relative;width:46px;height:26px;flex-shrink:0;cursor:pointer}
+.switch input{display:none}
+.switch i{position:absolute;inset:0;background:#cbd5e1;border-radius:999px;
+ transition:.15s}
+.switch i:before{content:"";position:absolute;width:20px;height:20px;left:3px;
+ top:3px;background:#fff;border-radius:50%;transition:.15s;
+ box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.switch input:checked+i{background:#2563eb}
+.switch input:checked+i:before{transform:translateX(20px)}
+.token{font-family:Consolas,monospace;background:#f1f5f9;border:1px solid #e2e8f0;
+ border-radius:8px;padding:8px 14px;color:#0f172a}
+textarea{width:100%;height:96px;border:1px solid #e2e8f0;border-radius:10px;
+ padding:10px 12px;font-family:Consolas,monospace;font-size:13px;color:#0f172a;
+ background:#fff;resize:vertical;outline:none}
+textarea:focus{border-color:#2563eb;box-shadow:0 0 0 3px #dbeafe}
+pre.log{background:#0f172a;color:#e2e8f0;border-radius:12px;padding:16px;
+ font-family:Consolas,monospace;font-size:12px;line-height:1.6;height:380px;
+ overflow:auto;white-space:pre-wrap;word-break:break-all}
+.about-name{font-size:28px;font-weight:700}
+.link{display:flex;align-items:center;gap:8px;color:#2563eb;cursor:pointer;
+ padding:6px 0;width:fit-content}
+.link svg{width:15px;height:15px}
+.link:hover{text-decoration:underline}
+#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);
+ background:#0f172a;color:#fff;padding:10px 20px;border-radius:9px;
+ opacity:0;pointer-events:none;transition:.2s;font-size:13px}
+#toast.show{opacity:1}
+#modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;
+ align-items:center;justify-content:center}
+#modal.show{display:flex}
+.dialog{background:#fff;border-radius:14px;padding:24px;width:360px;
+ box-shadow:0 12px 40px rgba(15,23,42,.25)}
+.dialog h2{font-size:16px;margin-bottom:10px}
+.dialog p{color:#475569;line-height:1.6;margin-bottom:20px}
+.dialog .btns{justify-content:flex-end;margin-top:0}
+</style></head><body>
+<aside>
+ <div class="logo">FastMesh</div><div class="ver" id="ver">v—</div>
+ <nav>
+  <button data-page="home" class="active">__ICON_dashboard__概览</button>
+  <button data-page="settings">__ICON_settings__设置</button>
+  <button data-page="logs">__ICON_logs__日志</button>
+  <button data-page="about">__ICON_info__关于</button>
+ </nav>
+ <button class="exit" onclick="showExit()">__ICON_power__退出程序</button>
+</aside>
+<main>
+ <section class="page active" id="page-home">
+  <div class="card">
+   <div class="status"><span class="dot" id="dot"></span><b id="status">检测中…</b></div>
+   <div class="metrics">
+    <div class="metric"><span>监听</span><strong id="m-listen">—</strong></div>
+    <div class="metric"><span>版本</span><strong id="m-version">—</strong></div>
+    <div class="metric"><span>运行时长</span><strong id="m-uptime">—</strong></div>
+   </div>
+   <div class="btns">
+    <button class="btn primary" id="btn-start" onclick="act('start_service')">__ICON_play__启动</button>
+    <button class="btn" id="btn-stop" onclick="act('stop_service')">__ICON_stop__停止</button>
+    <button class="btn" id="btn-restart" onclick="act('restart_service')">__ICON_restart__重启</button>
+   </div>
+  </div>
+  <p class="hint">关闭窗口后在托盘继续运行</p>
+ </section>
+ <section class="page" id="page-settings">
+  <h1>设置</h1>
+  <div class="card">
+   <div class="row"><div><div class="label">开机自启</div>
+    <div class="sub">登录后进入托盘并启动服务</div></div>
+    <label class="switch"><input type="checkbox" id="autostart"
+     onchange="setAutostart(this)"><i></i></label></div>
+   <div class="row"><div><div class="label">__ICON_key__Token</div>
+    <div class="sub">重新生成后旧 Token 失效</div></div>
+    <div style="display:flex;gap:8px;align-items:center">
+     <span class="token" id="token">—</span>
+     <button class="btn" onclick="copyToken()">__ICON_copy__复制</button>
+     <button class="btn" onclick="askRegen()">重新生成</button></div></div>
+  </div>
+  <div class="card">
+   <div class="label" style="margin-bottom:12px">__ICON_shield__允许访问的 IP</div>
+   <textarea id="ips" spellcheck="false"></textarea>
+   <div class="btns" style="justify-content:flex-end">
+    <button class="btn primary" onclick="saveIps()">保存</button></div>
+  </div>
+ </section>
+ <section class="page" id="page-logs">
+  <h1>日志</h1>
+  <pre class="log" id="log">加载中…</pre>
+  <div class="btns">
+   <button class="btn" onclick="loadLog()">__ICON_refresh__刷新</button>
+   <button class="btn" onclick="api.open_log_dir()">__ICON_folder__打开目录</button>
+  </div>
+ </section>
+ <section class="page" id="page-about">
+  <div class="card">
+   <div class="about-name">FastMesh</div>
+   <p class="sub" id="about-ver" style="font-size:13px;margin:6px 0 16px">版本 —</p>
+   <p style="line-height:1.7;color:#334155">给个人 Agent 的私有内网接口。<br>
+   Overlay VPN 组内网，FastAPI 本地执行，SSH 兜底。</p>
+   <div style="margin-top:18px">
+    <a class="link" onclick="api.open_url('repo')">GitHub 仓库__ICON_external__</a>
+    <a class="link" onclick="api.open_url('docs')">API 文档__ICON_external__</a>
+   </div>
+   <p class="hint" style="margin-top:22px">MIT License · wulaxy</p>
+  </div>
+ </section>
+</main>
+<div id="toast"></div>
+<div id="modal"><div class="dialog"><h2 id="m-title"></h2><p id="m-text"></p>
+ <div class="btns"><button class="btn" onclick="closeModal()">取消</button>
+ <button class="btn primary" id="m-ok">确定</button></div></div></div>
+<script>
+const api = () => window.pywebview.api;
+let busy=false, modalCb=null;
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));
+ b.classList.add('active');
+ document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+ document.getElementById('page-'+b.dataset.page).classList.add('active');
+ if(b.dataset.page==='logs')loadLog();
+});
+function toast(t){const e=document.getElementById('toast');e.textContent=t;
+ e.classList.add('show');setTimeout(()=>e.classList.remove('show'),2200);}
+function ask(title,text,cb){document.getElementById('m-title').textContent=title;
+ document.getElementById('m-text').textContent=text;modalCb=cb;
+ document.getElementById('modal').classList.add('show');}
+function closeModal(){document.getElementById('modal').classList.remove('show');}
+document.getElementById('m-ok').onclick=()=>{closeModal();if(modalCb)modalCb();};
+function showExit(){ask('退出 FastMesh','退出将停止后台服务，Agent 将无法再操作这台电脑。',
+ ()=>api().exit_app());}
+function apply(s){
+ document.getElementById('ver').textContent='v'+s.version;
+ document.getElementById('about-ver').textContent='版本 '+s.version;
+ document.getElementById('dot').className='dot'+(s.running?' on':'');
+ document.getElementById('status').textContent=s.running?'运行中':'已停止';
+ document.getElementById('m-listen').textContent=s.host+':'+s.port;
+ document.getElementById('m-version').textContent='v'+s.service_version;
+ document.getElementById('m-uptime').textContent=s.running?s.uptime:'—';
+ document.getElementById('btn-start').disabled=busy||s.running;
+ document.getElementById('btn-stop').disabled=busy||!s.running;
+ document.getElementById('btn-restart').disabled=busy||!s.running;
+ document.getElementById('autostart').checked=s.autostart;
+ document.getElementById('token').textContent=s.token_masked;
+ const ips=document.getElementById('ips');
+ if(document.activeElement!==ips)ips.value=s.allowed_ips.join('\n');
+}
+async function refresh(){try{apply(await api().get_state());}catch(e){}}
+async function act(name){if(busy)return;busy=true;refresh();
+ try{apply(await api()[name]());}catch(e){toast('操作失败');}
+ busy=false;refresh();}
+async function setAutostart(el){const r=await api().set_autostart(el.checked);
+ if(!r.ok){el.checked=!el.checked;toast(r.error||'设置失败');}}
+async function copyToken(){const r=await api().copy_token();
+ toast(r.ok?'Token 已复制':'复制失败');}
+function askRegen(){ask('重新生成 Token',
+ '旧 Token 立即失效（重启服务后生效），Agent 侧需同步更新。',async()=>{
+ const r=await api().regen_token();
+ document.getElementById('token').textContent=r.token_masked;
+ if(r.running)ask('重新生成 Token','新 Token 已保存。现在重启服务使其生效吗？',
+  ()=>act('restart_service'));else toast('新 Token 已保存');});}
+async function saveIps(){const r=await api().save_ips(
+ document.getElementById('ips').value);
+ if(!r.ok){toast(r.error);return;}
+ if(r.running)ask('允许 IP','已保存。现在重启服务使其生效吗？',
+  ()=>act('restart_service'));else toast('已保存，重启服务后生效');}
+async function loadLog(){const e=document.getElementById('log');
+ e.textContent=await api().get_log();e.scrollTop=e.scrollHeight;}
+window.addEventListener('pywebviewready',()=>{refresh();
+ setInterval(refresh,5000);});
+</script></body></html>"""
+
+for _name, _svg in _ICONS.items():
+    PANEL_HTML = PANEL_HTML.replace(f"__ICON_{_name}__", _svg)
