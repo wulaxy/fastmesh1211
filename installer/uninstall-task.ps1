@@ -4,7 +4,7 @@ foreach ($name in @("FastMesh1211", "muse-agent")) {
     Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
 }
 # Packaged exe processes (window, tray and service share the name).
-Get-Process -Name "fastmesh1211" -ErrorAction SilentlyContinue |
+Get-Process -Name "FastMesh" -ErrorAction SilentlyContinue |
     Stop-Process -Force -ErrorAction SilentlyContinue
 # Source-mode processes: pythonw running this app's app.py.
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |

@@ -2,9 +2,9 @@
 ;   ISCC.exe installer\fastmesh1211.iss
 ; Installs per-user (no admin) as a normal desktop app: shortcuts,
 ; optional logon autostart (tray mode), clean uninstall.
-#define MyAppName "FastMesh1211"
+#define MyAppName "FastMesh"
 #define MyAppVersion "0.10.4"
-#define MyAppExeName "fastmesh1211.exe"
+#define MyAppExeName "FastMesh.exe"
 
 [Setup]
 AppId={{A44E1405-A73E-537B-85FB-2483DEEBA099}}
@@ -15,7 +15,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=fastmesh1211-{#MyAppVersion}-setup
+OutputBaseFilename=FastMesh-{#MyAppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

@@ -1,8 +1,8 @@
 # Register the logon scheduled task: tray shell + background service
 # (normal privileges, interactive session).
 # Usage: powershell -ExecutionPolicy Bypass -File install-task.ps1 [-InstallDir <path>]
-param([string]$InstallDir = "$env:LOCALAPPDATA\Programs\FastMesh1211")
-$exe = Join-Path $InstallDir "fastmesh1211.exe"
+param([string]$InstallDir = "$env:LOCALAPPDATA\Programs\FastMesh")
+$exe = Join-Path $InstallDir "FastMesh.exe"
 $appPy = Join-Path $InstallDir "app.py"
 $pythonw = Join-Path $InstallDir ".venv\Scripts\pythonw.exe"
 if (Test-Path $exe) {
@@ -10,7 +10,7 @@ if (Test-Path $exe) {
 } elseif ((Test-Path $pythonw) -and (Test-Path $appPy)) {
     $action = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$appPy`" --tray" -WorkingDirectory $InstallDir
 } else {
-    throw "Neither fastmesh1211.exe nor .venv\Scripts\pythonw.exe + app.py found in $InstallDir"
+    throw "Neither FastMesh.exe nor .venv\Scripts\pythonw.exe + app.py found in $InstallDir"
 }
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 # MultipleInstances Parallel: schtasks /run must spawn a second --tray
