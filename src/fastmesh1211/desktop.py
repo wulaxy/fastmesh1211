@@ -226,9 +226,29 @@ class DesktopApp:
                     self._ensure_mtime = ensure
                     self.ensure_service()
                 self.status = control.service_status(settings)
+                self._style_titlebar()
             except Exception:
                 logger.exception("desktop poll failed")
             time.sleep(2)
+
+    @staticmethod
+    def _style_titlebar() -> None:
+        """Light caption bar matching the panel (Win11 DWM)."""
+        if sys.platform != "win32":
+            return
+        try:
+            hwnd = ctypes.windll.user32.FindWindowW(None, "FastMesh")
+            if not hwnd:
+                return
+            dwm = ctypes.windll.dwmapi
+            # COLORREF is 0x00BBGGRR: caption #f8fafc, text #0f172a
+            for attr, value in ((35, 0x00FCFAF8), (36, 0x002A170F),
+                                (34, 0x00F0E8E2)):
+                color = ctypes.c_int(value)
+                dwm.DwmSetWindowAttribute(
+                    hwnd, attr, ctypes.byref(color), ctypes.sizeof(color))
+        except Exception:
+            pass
 
     def run(self) -> int:
         import webview
