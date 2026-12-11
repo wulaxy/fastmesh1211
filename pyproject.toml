@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastmesh1211"
-version = "0.7.0"
+version = "0.7.1"
 description = "FastMesh1211: a private-network API endpoint that lets a personal agent operate a Windows PC"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,10 +21,12 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27", "pyinstaller>=6"]
+mcp = ["mcp>=1.0"]
 
 [project.scripts]
 fastmesh1211 = "fastmesh1211.__main__:main"
 fastmesh1211-client = "fastmesh1211.cli:main"
+fastmesh1211-mcp = "fastmesh1211.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

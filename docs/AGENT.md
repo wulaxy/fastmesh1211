@@ -1,0 +1,97 @@
+# FastMesh1211 — Agent 接入指南
+
+给个人 Agent 的私有内网接口。电脑端装 FastMesh1211 服务，Agent 侧
+只需要能发 HTTP 请求并进入同一张私有内网。本文写给 Agent 和接入者，
+简洁可执行；接口细节见 [API.md](API.md)，技能版见根目录
+[SKILL.md](../SKILL.md)。
+
+## 方案三层
+
+1. **Overlay VPN 组内网**：Tailscale、ZeroTier、WireGuard、Headscale
+   任选，把 Agent 所在机器和目标电脑放进同一张私有虚拟内网。
+2. **FastAPI 只绑内网**：服务只监听内网地址（或回环），公网不开
+   端口；Token 鉴权 + 来源 IP 白名单。
+3. **SSH 兜底**：服务停了，SSH 登录后 `schtasks /run /tn FastMesh1211`
+   唤醒计划任务，再探活。
+
+不绑平台：云端助理、自托管 Agent、MCP 客户端、脚本都能接入。
+
+## Agent 侧接入步骤
+
+1. 加入与电脑相同的 overlay 内网，确认能 ping 通电脑的内网地址。
+2. 配置环境变量（模板见 `examples/.env.example`）：
+
+   ```bash
+   export FASTMESH1211_URL="http://100.x.y.z:8001"   # 占位符，换成电脑内网地址
+   export FASTMESH1211_TOKEN="<token>"               # 占位符，勿写进代码仓库
+   ```
+
+   Token 保管：只放环境变量或权限受限的密钥文件
+   （`FASTMESH1211_TOKEN_FILE`），不进代码、日志、聊天和 URL。
+   Token 等于整机控制权，泄露即换新。
+3. 探活：`GET $FASTMESH1211_URL/health` 返回 `{"status":"ok"}`。
+4. 选一种调用方式：
+   - Python 客户端：`pip install .` 后用
+     `fastmesh1211.client.FastMesh1211Client`（自动读上面两个变量）。
+   - 命令行：`fastmesh1211-client health|state|windows|...`
+   - MCP：`pip install ".[mcp]"` 后启动 `fastmesh1211-mcp`（stdio），
+     配置示例见 `examples/mcp.json`。
+   - 裸 HTTP：任何语言发请求，带头 `X-FastMesh-Token: <token>`。
+
+隧道可能很慢，单请求数秒正常；超时设长，不要紧密重试，不要并行传文件。
+
+## 接口速查
+
+| 用途 | 接口 |
+|---|---|
+| 探活 / 系统信息 | `GET /health` · `GET /system` |
+| 执行命令 / 查任务 | `POST /exec` · `GET /tasks/{task_id}` |
+| 文件 | `POST /files/upload-raw` · `GET /files/download` · `GET /files/list` · zip 批量 `upload-archive` / `download-archive` |
+| 截图 | `POST /screenshot?format=jpeg&max_width=1280`（可裁剪、选显示器） |
+| 桌面状态 / 窗口 | `GET /gui/state` · `GET /gui/windows` · `POST /gui/focus` |
+| 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` |
+| 剪贴板 / 启动 | `GET|POST /gui/clipboard` · `POST /gui/launch` |
+
+除 `/health` 外都要 Token 头；来源 IP 不在白名单返回 403。
+
+## GUI 操作流程
+
+1. 先 `GET /gui/state`。`locked` 或 `secure_desktop_or_unavailable`
+   （UAC 安全桌面/锁屏）立即停，等主人解锁或点确认。**不绕过 UAC、
+   锁屏和管理员窗口**，这是系统设计，任何 Agent 都绕不过。
+2. `GET /gui/windows` 找目标窗口，看 `rect`/`minimized`/`foreground`。
+3. `POST /gui/focus` 还原并置前台（藏托盘的窗口也能还原）。
+4. 截图确认焦点和界面状态，再 `click`/`type`/`key`。不盲打。
+5. 每步后截图验证结果；坐标是物理像素，以截图和窗口 rect 为准。
+6. 收尾恢复原状：切回主人原来的窗口、关掉自己开的测试窗口、
+   恢复改过的剪贴板。
+7. 前台是管理员权限窗口时，普通权限服务的鼠标/键盘/切窗会被
+   Windows UIPI 挡住。先请主人最小化它，或点一下目标窗口。
+
+## 命令执行安全
+
+- `/exec` 无 shell，参数用 `args` 数组传，避免拼命令字符串。
+- 长任务给足 `timeout`，用 `GET /tasks/{task_id}` 轮询结果；
+  任务落盘，服务重启后仍可查。
+- 开 GUI 程序用 `POST /gui/launch`（可等窗口出现）或
+  `detached: true`，普通 exec 开 GUI 会因管道继承卡住。
+- 删除、覆盖、安装、改系统设置等不可逆操作，先问主人；
+  能放回收站就不永久删。做完汇报改了什么。
+
+## 文件传输策略
+
+- 小文件/代码：API 传，`gzip=1` 压缩；多文件打包 zip 一次传。
+- 大文件：不要硬走隧道。让电脑自己从网上下载（Agent 只发命令），
+  或走主人批准的对象存储临时链接。反方向同理。
+- 串行传，不并行；不可压缩文件压缩无收益，直接传。
+
+## 故障恢复
+
+- `/health` 不通：先查内网隧道；有 SSH 就
+  `schtasks /run /tn FastMesh1211` 唤醒，等几秒再探活。
+  不擅自加看门狗或防火墙规则。
+- `401` Token 不对、`403` 来源 IP 不在白名单：停下来告诉主人，
+  不猜 Token、不扫端口。
+- 截图报拒绝访问：多半锁屏或 UAC 安全桌面，查 `/gui/state` 后等主人。
+- 点击/打字无反应：目标窗口可能未聚焦或为管理员窗口，
+  按 GUI 流程重新确认。

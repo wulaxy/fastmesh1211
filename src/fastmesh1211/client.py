@@ -61,10 +61,13 @@ class FastMesh1211Client:
         else:
             self._opener = urllib.request.build_opener()
 
-    def request(self, method: str, path: str, body: Any = None, *, raw: bool = False):
+    def request(self, method: str, path: str, body: Any = None, *, raw: bool = False, raw_body: bytes | None = None):
         headers = {"X-FastMesh-Token": self.token}
         data = None
-        if body is not None:
+        if raw_body is not None:
+            data = raw_body
+            headers["Content-Type"] = "application/octet-stream"
+        elif body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self.base_url + path, data=data, headers=headers, method=method)
@@ -99,6 +102,14 @@ class FastMesh1211Client:
     def exec(self, program: str, args: list[str] | None = None, cwd: str | None = None, timeout: int = 300, detached: bool = False):
         return self.request("POST", "/exec", {"program": program, "args": args or [], "cwd": cwd, "timeout": timeout, "detached": detached})
     def task(self, task_id: str): return self.request("GET", f"/tasks/{task_id}")
+    def files_list(self, path: str):
+        return self.request("GET", "/files/list?" + urllib.parse.urlencode({"path": path}))
+    def file_download(self, path: str, gzip: bool = False) -> bytes:
+        query = urllib.parse.urlencode({"path": path, "gzip": int(gzip)})
+        return self.request("GET", f"/files/download?{query}", raw=True)
+    def file_upload_raw(self, path: str, data: bytes, gzip: bool = False):
+        query = urllib.parse.urlencode({"path": path, "gzip": int(gzip)})
+        return self.request("POST", f"/files/upload-raw?{query}", raw_body=data)
     def screenshot(self, **params) -> bytes:
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         return self.request("POST", "/screenshot" + (f"?{query}" if query else ""), {}, raw=True)

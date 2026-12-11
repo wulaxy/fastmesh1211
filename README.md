@@ -57,7 +57,7 @@ PyInstaller first (see Development), then compile:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
-# -> dist\fastmesh1211-0.7.0-setup.exe
+# -> dist\fastmesh1211-0.7.1-setup.exe
 ```
 
 Binaries are **not code-signed**, so Windows SmartScreen will warn on
@@ -65,7 +65,7 @@ first run ("More info" → "Run anyway"). Verify downloads against the
 SHA256 published with them before running:
 
 ```powershell
-Get-FileHash .\fastmesh1211-0.7.0-setup.exe -Algorithm SHA256
+Get-FileHash .\fastmesh1211-0.7.1-setup.exe -Algorithm SHA256
 ```
 
 ### From source
@@ -118,6 +118,18 @@ fastmesh1211-client screenshot shot.jpg --max-width 1280
 
 Python client and full route list: [docs/API.md](docs/API.md).
 Offline OpenAPI schema: [docs/openapi.json](docs/openapi.json).
+
+## Agent 接入
+
+电脑端装好服务后，Agent 侧接入见 [docs/AGENT.md](docs/AGENT.md)，
+技能版说明在 [SKILL.md](SKILL.md)（可直接给 Agent 读）。三种接法：
+
+- **Python 客户端 / CLI**：配置 `FASTMESH1211_URL` 与
+  `FASTMESH1211_TOKEN` 环境变量（模板 `examples/.env.example`）。
+- **MCP**：`pip install ".[mcp]"` 后启动 `fastmesh1211-mcp`（stdio），
+  把接口包成 MCP 工具；客户端配置示例 `examples/mcp.json`。
+- **裸 HTTP / 工具调用**：示例在 `examples/`（curl、Python、
+  OpenAI 风格工具 JSON）。
 
 GUI guidance: check `state` first, confirm the target window with
 `windows`/`focus`, screenshot to confirm focus, then type. If state is

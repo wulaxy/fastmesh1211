@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.1 - 2026-12-11
+
+- Agent integration layer: `SKILL.md` (agent-readable skill),
+  `docs/AGENT.md` (onboarding guide: overlay join, env config, GUI
+  workflow, UAC/lock stop rules, file-transfer strategy, recovery).
+- MCP adapter `fastmesh1211-mcp` (stdio, optional dependency
+  `pip install ".[mcp]"`): health/state/windows/screenshot/input/
+  clipboard/launch/exec/files as MCP tools. Main service unaffected
+  when MCP is not installed.
+- `examples/`: Python client, curl, OpenAI-style tool JSON, MCP client
+  config, `.env.example` (placeholders only).
+- Python client gained file list/download/upload-raw helpers.
+
 ## 0.7.0 - 2026-12-11
 
 - Renamed from muse-agent to **FastMesh1211** (FastMesh + naming date,

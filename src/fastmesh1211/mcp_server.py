@@ -1,0 +1,124 @@
+"""MCP adapter for FastMesh1211 (stdio transport).
+
+Wraps the HTTP API as MCP tools so MCP-capable agents can operate the
+PC without speaking HTTP themselves. Configuration is the same as the
+Python client: FASTMESH1211_URL and FASTMESH1211_TOKEN (or
+FASTMESH1211_TOKEN_FILE). The token is never logged or returned.
+
+Requires the optional dependency:  pip install "fastmesh1211[mcp]"
+Run:  fastmesh1211-mcp
+"""
+from __future__ import annotations
+
+import base64
+import os
+from typing import Any, Callable
+
+from .client import FastMesh1211Client
+
+
+def _proxy_from_env() -> str | None:
+    """Optional explicit proxy for tunnelled setups (agent-side only)."""
+    return os.environ.get("FASTMESH1211_PROXY") or None
+
+
+def make_client() -> FastMesh1211Client:
+    return FastMesh1211Client(proxy=_proxy_from_env())
+
+
+def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
+    """Map of MCP tool name -> callable. Pure mapping, easy to test."""
+
+    def screenshot(format: str = "jpeg", quality: int = 80,
+                   max_width: int = 1280, monitor: int = 1,
+                   x: int | None = None, y: int | None = None,
+                   width: int | None = None, height: int | None = None) -> dict:
+        params = {"format": format, "quality": quality,
+                  "max_width": max_width, "monitor": monitor,
+                  "x": x, "y": y, "width": width, "height": height}
+        data = client.screenshot(**params)
+        return {"format": format, "bytes": len(data),
+                "base64": base64.b64encode(data).decode("ascii")}
+
+    def file_download(path: str) -> dict:
+        data = client.file_download(path)
+        return {"path": path, "bytes": len(data),
+                "base64": base64.b64encode(data).decode("ascii")}
+
+    def file_upload(path: str, base64_content: str) -> dict:
+        return client.file_upload_raw(path, base64.b64decode(base64_content))
+
+    return {
+        "health": client.health,
+        "state": client.state,
+        "system": client.system,
+        "windows": client.windows,
+        "screen": client.screen,
+        "focus": client.focus,
+        "screenshot": screenshot,
+        "click": client.click,
+        "move": client.move,
+        "scroll": client.scroll,
+        "drag": client.drag,
+        "type_text": client.type_text,
+        "key": lambda keys: client.key(*keys),
+        "clipboard_get": client.clipboard_get,
+        "clipboard_set": client.clipboard_set,
+        "launch": client.launch,
+        "exec": client.exec,
+        "task": client.task,
+        "files_list": client.files_list,
+        "file_download": file_download,
+        "file_upload": file_upload,
+    }
+
+
+TOOL_DESCRIPTIONS = {
+    "health": "Probe the FastMesh1211 service. Call first.",
+    "state": "Desktop state: normal / locked / secure_desktop_or_unavailable, foreground window, monitors. Call before any GUI work; if locked or secure desktop, stop and ask the user.",
+    "system": "CPU, memory, disks and top processes of the PC.",
+    "windows": "Visible windows with rect, minimized and foreground flags.",
+    "screen": "Screen size, DPI scale and monitor list.",
+    "focus": "Restore and foreground a window by hwnd, title_contains or process.",
+    "screenshot": "Screenshot as base64 (jpeg default, max_width 1280, optional crop/monitor). Confirm focus visually before typing.",
+    "click": "Click at physical-pixel x,y (button left/right/middle, clicks 1 or 2).",
+    "move": "Move the mouse to x,y.",
+    "scroll": "Scroll at x,y by amount (sign = direction), optional horizontal.",
+    "drag": "Drag from x1,y1 to x2,y2 over duration seconds.",
+    "type_text": "Type text into the focused window. Screenshot-confirm focus first.",
+    "key": "Press a key chord, e.g. keys=['ctrl','c'] or ['enter'].",
+    "clipboard_get": "Read clipboard text. Treat as private; never log it.",
+    "clipboard_set": "Set clipboard text. Restore the original afterwards if you overwrote it.",
+    "launch": "Launch a program detached and optionally wait for a window title.",
+    "exec": "Run a program without a shell; returns task_id. detached=true for GUI/long-lived programs.",
+    "task": "Status and output of an exec task by task_id.",
+    "files_list": "List a directory on the PC.",
+    "file_download": "Download a small file as base64. Large files: do not push through the tunnel.",
+    "file_upload": "Upload a small file from base64 content. Large files: use another channel.",
+}
+
+
+def build_server(client: FastMesh1211Client | None = None):
+    try:
+        try:
+            from mcp.server.mcpserver import MCPServer as ServerClass  # mcp>=2
+        except ImportError:
+            from mcp.server.fastmcp import FastMCP as ServerClass  # mcp 1.x
+    except ImportError as exc:  # pragma: no cover - depends on optional dep
+        raise SystemExit(
+            "MCP adapter needs the optional dependency: "
+            'pip install "fastmesh1211[mcp]"'
+        ) from exc
+    client = client or make_client()
+    server = ServerClass("fastmesh1211")
+    for name, fn in tool_functions(client).items():
+        server.tool(name=name, description=TOOL_DESCRIPTIONS[name])(fn)
+    return server
+
+
+def main() -> None:
+    build_server().run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()
