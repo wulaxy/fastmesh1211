@@ -1,4 +1,4 @@
 """FastMesh1211: a private-network API endpoint for personal agents."""
 
-__version__ = "0.10.3"
+__version__ = "0.10.4"
 VERSION = __version__

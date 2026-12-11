@@ -242,6 +242,8 @@ class DesktopApp:
             if not hwnd:
                 return
             # Taskbar/title icon: replace the pythonw default.
+            # WM_SETICON alone does not move the taskbar button off the
+            # host exe icon; the class icon must be replaced too.
             icon = control.icon_path()
             if icon:
                 user32 = ctypes.windll.user32
@@ -250,6 +252,9 @@ class DesktopApp:
                         None, str(icon), 1, size, size, 0x10)
                     if handle:
                         user32.SendMessageW(hwnd, 0x0080, kind, handle)
+                        # GCLP_HICON=-14, GCLP_HICONSM=-34
+                        user32.SetClassLongPtrW(
+                            hwnd, -14 if kind else -34, handle)
             dwm = ctypes.windll.dwmapi
             # COLORREF is 0x00BBGGRR: caption #f8fafc, text #0f172a
             for attr, value in ((35, 0x00FCFAF8), (36, 0x002A170F),
@@ -279,6 +284,13 @@ class DesktopApp:
 
 
 def run_desktop(start_hidden: bool = False) -> int:
+    if sys.platform == "win32":
+        try:
+            # Own taskbar identity instead of grouping under pythonw.exe.
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "wulaxy.FastMesh")
+        except Exception:
+            pass
     settings.ensure_dirs()
     if not _acquire_gui_singleton():
         control.touch_flag(
