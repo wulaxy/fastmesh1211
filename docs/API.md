@@ -6,6 +6,12 @@ Every route except `GET /health` requires header `X-FastMesh-Token: <token>`
 If `allowed_ips` is configured, other source IPs get `403`.
 Runtime `/docs`, `/redoc` and `/openapi.json` are disabled; the offline
 schema is in `openapi.json` next to this file.
+Errors return `{"detail": ..., "code": ..., "message": ...}` (`detail`
+keeps its historical shape; `code` is a stable machine-readable name).
+Repeated failed authentication from one IP is rate-limited
+(10 failures/minute, then `429`). JSON responses over 1KB are gzipped
+when the client sends `Accept-Encoding: gzip` (streaming, screenshot
+and file-download responses are exempt).
 
 ## Health and system
 
@@ -50,7 +56,9 @@ schema is in `openapi.json` next to this file.
 
 ## Screenshot
 
-- `POST /screenshot?format=png|jpeg&quality=&max_width=&monitor=&x=&y=&width=&height=`
+- `POST /screenshot?format=jpeg|png&quality=&max_width=&monitor=&x=&y=&width=&height=`
+  Default is JPEG quality 80 at full resolution (PNG full-screen is
+  ~5x larger; ask for `format=png` explicitly when you need it).
   `monitor=0` is all monitors combined, `1` is primary (default).
   Crop parameters must be supplied together.
 

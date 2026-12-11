@@ -17,8 +17,10 @@ import sys
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from . import win_input
 from .core import logger
 from .security import require_token
+from .windows import enum_windows, window_info
 
 router = APIRouter()
 
@@ -149,7 +151,7 @@ def element_info(control, depth: int, include_value: bool = False) -> dict:
 
 
 def walk_elements(root, max_depth: int, max_elements: int,
-                  include_value: bool = False):
+                  include_value: bool = False, stop_when=None):
     """Breadth-limited DFS. Returns (elements, truncated).
 
     Each entry pairs the serialised info with the live control so action
@@ -163,7 +165,10 @@ def walk_elements(root, max_depth: int, max_elements: int,
         if len(out) >= max_elements:
             truncated = True
             break
-        out.append((element_info(control, depth, include_value), control))
+        info = element_info(control, depth, include_value)
+        out.append((info, control))
+        if stop_when is not None and stop_when(info):
+            break
         if depth >= max_depth:
             continue
         try:
@@ -198,17 +203,16 @@ def matches(info: dict, *, name: str | None, name_contains: bool,
 def _resolve_window(hwnd: int | None, title_contains: str | None,
                     process: str | None) -> dict:
     """Reuse the GUI window enumeration to pick the target window."""
-    from .gui import _enum_windows, _window_info
 
     if hwnd is not None:
         if sys.platform == "win32" and ctypes.windll.user32.IsWindow(hwnd):
-            return _window_info(hwnd)
+            return window_info(hwnd)
         raise HTTPException(status_code=404, detail="window not found")
     if not title_contains and not process:
         raise HTTPException(
             status_code=400,
             detail="provide hwnd, title_contains or process")
-    pool = _enum_windows(include_hidden=True)
+    pool = enum_windows(include_hidden=True)
     if title_contains:
         needle = title_contains.lower()
         pool = [w for w in pool if needle in w["title"].lower()]
@@ -244,7 +248,7 @@ def gui_elements(
     title_contains: str | None = Query(default=None),
     process: str | None = Query(default=None),
     max_depth: int = Query(default=6),
-    max_elements: int = Query(default=500),
+    max_elements: int = Query(default=300),
     include_value: bool = Query(default=False),
     name: str | None = Query(default=None),
     automation_id: str | None = Query(default=None),
@@ -255,8 +259,11 @@ def gui_elements(
     max_elements = max(1, min(MAX_ELEMENTS_LIMIT, int(max_elements)))
     window = _resolve_window(hwnd, title_contains, process)
     root = _root_control(auto, window)
+    stop = None
+    if automation_id is not None:
+        stop = lambda info: info["automation_id"] == automation_id  # noqa: E731
     pairs, truncated = walk_elements(root, max_depth, max_elements,
-                                     include_value)
+                                     include_value, stop_when=stop)
     elements = [info for info, _ in pairs]
     if name is not None or automation_id is not None or control_type:
         elements = [e for e in elements if matches(
@@ -293,7 +300,7 @@ def _find_element(req: ElementAction):
         root,
         max(0, min(MAX_DEPTH_LIMIT, int(req.max_depth))),
         max(1, min(MAX_ELEMENTS_LIMIT, int(req.max_elements))),
-        include_value=True)
+        include_value=False)
     found = [(info, ctl) for info, ctl in pairs if matches(
         info, name=req.name, name_contains=req.name_contains,
         automation_id=req.automation_id, control_type=req.control_type)]
@@ -304,7 +311,11 @@ def _find_element(req: ElementAction):
             "message": f"{len(found)} elements match; refine the criteria",
             "candidates": [info for info, _ in found[:20]],
         })
-    return window, found[0][0], found[0][1]
+    # Value pattern is only fetched for the single matched element,
+    # not for every node in the tree.
+    info = element_info(found[0][1], found[0][0]["depth"],
+                        include_value=True)
+    return window, info, found[0][1]
 
 
 def _try_patterns(control, names: tuple[str, ...]) -> str | None:
@@ -340,10 +351,9 @@ def gui_element_click(req: ElementAction):
                 status_code=422,
                 detail="element has no invokable pattern and no "
                        "clickable rectangle")
-        from .gui import _pyautogui
         x = rect["x"] + rect["width"] // 2
         y = rect["y"] + rect["height"] // 2
-        _pyautogui().click(x=x, y=y)
+        win_input.click(x, y)
         method = "coordinate"
         info = dict(info, clicked_at={"x": x, "y": y})
     logger.info("gui element click hwnd=%d name=%r type=%s method=%s",

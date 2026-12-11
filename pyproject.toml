@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastmesh1211"
-version = "0.8.0"
+version = "0.8.1"
 description = "FastMesh1211: a private-network API endpoint that lets a personal agent operate a Windows PC"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,12 +16,11 @@ dependencies = [
   "psutil>=5.9",
   "mss>=9.0",
   "pillow>=10.0",
-  "pyautogui>=0.9.54",
   "uiautomation>=2.0; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27", "pyinstaller>=6"]
+dev = ["pytest>=8", "httpx>=0.27", "pyinstaller>=6", "ruff>=0.6"]
 mcp = ["mcp>=1.0"]
 
 [project.scripts]
@@ -35,3 +34,15 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
 pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = [
+  "E501",  # long log/format strings are fine; keep diffs small
+  "E701", "E702",  # compact one-liners in cli.py/client.py are deliberate
+  "B008",  # FastAPI Query()/Depends() defaults are the framework idiom
+]

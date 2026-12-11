@@ -27,7 +27,7 @@ logger.setLevel(logging.INFO)
 if not logger.handlers:
     _handler = RotatingFileHandler(
         settings.log_dir / "agent.log",
-        maxBytes=5 * 1024 * 1024,
+        maxBytes=2 * 1024 * 1024,
         backupCount=3,
         encoding="utf-8",
     )

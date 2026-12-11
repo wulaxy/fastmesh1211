@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.8.1 - 2026-12-11
+
+Optimisation round, no new features:
+
+- Dropped the `pyautogui` dependency: mouse/keyboard input is now
+  native Win32 via ctypes (`win_input.py`), GUI code split into
+  routes (`gui.py`) + `windows.py` + `clipboard.py`.
+- Screenshot defaults to JPEG quality 80 (was PNG; full-screen PNG
+  measured 2.0MB / ~43s over the tunnel vs 0.39MB JPEG).
+- JSON responses over 1KB are gzipped (element/window lists ~9x
+  smaller); streaming, screenshot and download responses exempt.
+- Python client reuses one keep-alive connection, negotiates gzip,
+  retries idempotent requests with backoff, and uses per-method
+  timeout tiers. POSTs are never auto-retried.
+- Unified error body `{detail, code, message}` (detail unchanged
+  for compatibility); failed-auth rate limit (10/min/IP, then 429);
+  audit log rotation tightened to 2MB x 3.
+- Server keep-alive raised to 120s (uvicorn's 5s default dropped
+  pooled connections while large responses crossed slow tunnels).
+- Element enumeration defaults tightened (max_elements 300),
+  automation_id lookups stop at the match, value pattern fetched
+  only for the matched element; monitor list cached 10s.
+- Ruff lint config and fixes; consistency tests pin docs/API.md,
+  docs/openapi.json, live routes and MCP tools together.
+- New `docs/STRUCTURE.md`: project layout for maintainers without
+  an IDE. Fixed SKILL.md screenshot path (`/screenshot`).
+
 ## 0.8.0 - 2026-12-11
 
 - GUI element location via Windows UI Automation (`uiautomation`

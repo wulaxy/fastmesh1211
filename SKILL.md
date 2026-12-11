@@ -44,7 +44,8 @@ First call, always: `GET /health` → `{"status":"ok"}`. Then
    automation_id/rect); `POST /gui/element/click` and
    `/gui/element/focus` act by name/automation_id/control_type
    (404 absent, 409 ambiguous with candidates, 403 elevated window).
-5. `POST /gui/screenshot` (use `format=jpeg&max_width=1280`, crop when
+5. `POST /screenshot` (JPEG by default; use `max_width=1280` on slow
+   tunnels, crop when
    possible) — visually confirm focus before typing. Never type blind.
    Screenshot coordinates are the fallback when UIA has no element.
 6. `POST /gui/click` / `type` / `key` / `scroll` / `drag` — one step,

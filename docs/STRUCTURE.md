@@ -1,0 +1,126 @@
+# FastMesh1211 项目结构
+
+给没有 IDE、只看文件和文档的维护者：这页讲清每个目录和模块干什么、
+一个请求怎么流过系统、怎么构建和测试。
+
+## 一句话
+
+FastMesh1211 把一台 Windows 电脑变成个人 Agent 可调用的 HTTP API：
+Agent 在别处思考，服务在这台电脑上执行（跑命令、传文件、截图、
+操作桌面）。服务只监听私有内网地址（overlay VPN 组网），Token +
+IP 白名单鉴权，SSH 是服务停了时的恢复通道。
+
+## 目录树
+
+```
+fastmesh1211/
+├── README.md              使用者入口：定位、安全模型、安装、配置
+├── SKILL.md               给 Agent 读的技能说明（操作流程与禁区）
+├── CHANGELOG.md           每版改了什么
+├── pyproject.toml         包元数据、依赖、命令入口、pytest/ruff 配置
+├── requirements.txt       部署机用的锁定版依赖
+├── config.example.json    配置示例（真实 config 不进仓库）
+├── app.py / launcher.py   源码直跑的薄入口（转到包内实现）
+├── run.bat                Windows 双击启动
+├── assets/                图标 icon.svg / icon.png / icon.ico
+├── docs/
+│   ├── API.md             全部 HTTP 接口清单
+│   ├── AGENT.md           Agent 侧接入指南（中文）
+│   ├── STRUCTURE.md       本文件
+│   └── openapi.json       离线 OpenAPI schema（运行时文档端点关闭）
+├── examples/              Python / curl / MCP / 工具 JSON 接入示例
+├── installer/
+│   ├── entry.py           PyInstaller 入口
+│   ├── fastmesh1211.spec  PyInstaller 打包配置（单文件 exe）
+│   ├── fastmesh1211.iss   Inno Setup 安装包脚本
+│   └── install-task.ps1 / uninstall-task.ps1   计划任务注册/注销
+├── scripts/
+│   └── generate_openapi.py  重新生成 docs/openapi.json
+├── src/fastmesh1211/      全部源码（见下）
+└── tests/
+    ├── unit/              单元测试（pytest 默认跑这个）
+    └── integration/       真机集成脚本（手动跑，不进 CI）
+```
+
+本地私有的东西（Token、真实配置、部署脚本、dist 产物）放在
+`local/` 和 `dist/`，都被 `.gitignore` 排除，不进仓库。
+
+## 源码模块（src/fastmesh1211/）
+
+| 模块 | 职责 |
+|---|---|
+| `__main__.py` | 进程入口：单实例互斥、日志文件、起 uvicorn |
+| `app.py` | FastAPI 工厂：中间件（IP 白名单、审计日志、选择性 gzip）、统一错误格式、挂载各路由 |
+| `config.py` | 配置加载：环境变量 > 配置文件 > 安全默认值；首次运行生成 Token |
+| `core.py` | 全局 settings、审计日志（轮转 2MB×3）、psutil 可选导入 |
+| `security.py` | Token 鉴权（含失败限速）、日志脱敏（参数/查询串打码） |
+| `errors.py` | 统一错误体 `{detail, code, message}` |
+| `tasks.py` | 命令执行：`/exec` 后台任务、`/exec/stream` NDJSON 流式、任务落盘、超时杀进程树 |
+| `files.py` | 文件上传/下载/列表/压缩包，分片断点续传会话，Range 下载 |
+| `screenshot.py` | 截图（默认 JPEG，可裁剪/选显示器）、显示器枚举（10 秒缓存） |
+| `gui.py` | GUI 路由层：move/click/type/key/scroll/drag/focus/windows/state/clipboard/launch，只做校验和日志 |
+| `win_input.py` | 原生 Win32 输入（ctypes SendInput/SetCursorPos）：鼠标、滚轮、拖拽、按键、Unicode 打字。0.8.1 起替代 pyautogui |
+| `windows.py` | 窗口枚举、激活/聚焦、桌面状态（锁屏/UAC 检测）、DPI |
+| `clipboard.py` | 剪贴板文本读写、剪贴板粘贴打字兜底 |
+| `uia.py` | UI Automation 元素枚举与按名点击/聚焦；管理员窗口返回 403 |
+| `system.py` | `/system`：CPU、内存、磁盘、进程 |
+| `client.py` | Python 客户端库：长连接复用、gzip、幂等重试、断点续传 |
+| `cli.py` | `fastmesh1211-client` 命令行 |
+| `mcp_server.py` | MCP 适配器（可选依赖）：把接口包成 MCP 工具，stdio |
+| `util.py` | 小工具（字节解码、输出截断） |
+
+分层原则：路由模块（gui/tasks/files/uia/screenshot/system）只做
+参数校验、调机制层、写审计日志；机制层（win_input/windows/
+clipboard）不依赖 FastAPI，可以单独测。Windows 专属代码只在调用
+时碰 `ctypes.windll`，所以在 Linux 上也能 import 全部模块、跑单元
+测试和生成 OpenAPI。
+
+## 一个请求怎么流
+
+以 `POST /gui/click` 为例：
+
+1. 请求经 overlay 内网到达 uvicorn，只绑内网地址，公网无端口。
+2. `app.py` 中间件先查 IP 白名单，不在名单直接 403。
+3. 路由依赖 `security.require_token` 校验 `X-FastMesh-Token`
+   （常数时间比较；连续失败 10 次/分钟起限速 429）。
+4. `gui.py` 校验按钮和坐标范围，调 `win_input.click`
+   （SetCursorPos + SendInput）。
+5. 响应 JSON 返回；大于 1KB 的 JSON 响应自动 gzip
+   （流式输出、截图、文件下载不压，避免缓冲延迟和 Range 冲突）。
+6. 中间件写审计日志：来源 IP、方法、路径（敏感参数打码）、
+   状态码、耗时。剪贴板内容、Token 永不进日志。
+
+错误统一返回 `{"detail": ..., "code": ..., "message": ...}`，
+`detail` 保持历史格式兼容旧客户端，`code` 是稳定机器可读名
+（如 `unauthorized`、`not_found`、`rate_limited`）。
+
+## 部署形态
+
+- **源码直跑**：venv + `python app.py`，或 `pip install .` 后
+  `fastmesh1211` 命令。计划任务登录自启、普通权限运行
+  （不要提权：UAC 安全桌面和管理员窗口本来就该由人确认）。
+- **便携 exe**：PyInstaller 单文件 `fastmesh1211.exe`，无控制台
+  窗口，首次运行在 exe 旁或数据目录生成 config/token。
+- **安装包**：Inno Setup 编译的 per-user 安装包（免管理员），
+  附带计划任务注册脚本。产物未做代码签名，靠 SHA256 校验。
+- **Agent 侧**：装 Python 客户端或 MCP 适配器，配
+  `FASTMESH1211_URL` / `FASTMESH1211_TOKEN` 环境变量，
+  读 `SKILL.md` 即可操作。Token 等于整机权限，按密码保管。
+
+## 构建与测试
+
+```bash
+pip install -e ".[dev]"     # 开发依赖：pytest、httpx、pyinstaller、ruff
+pytest                      # 单元测试（tests/unit）
+ruff check src/ tests/      # lint
+python scripts/generate_openapi.py   # 接口变了就重新生成离线 schema
+pyinstaller installer/fastmesh1211.spec --noconfirm   # Windows 上打 exe
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
+```
+
+一致性有测试兜底：`tests/unit/test_optimization.py` 校验
+`docs/API.md`、`docs/openapi.json` 与实际路由三处接口清单一致，
+MCP 工具与客户端方法对应。改接口时三处一起改，测试会提醒。
+
+真机集成脚本在 `tests/integration/`，需要在目标 Windows 电脑上
+手动跑（会真的动鼠标键盘），不要在日常开发机上无脑执行。

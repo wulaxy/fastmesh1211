@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -39,7 +39,7 @@ class TaskInfo:
         self.stdout = ""
         self.stderr = ""
         self.error = None
-        self.created_at = datetime.now(timezone.utc).isoformat()
+        self.created_at = datetime.now(UTC).isoformat()
         self.finished_at = None
         self.pid = None
         self.detached = False
@@ -93,7 +93,7 @@ def _load_persisted_tasks():
             t.finished_at=d.get("finished_at"); t.pid=d.get("pid"); t.detached=bool(d.get("detached"))
             if t.status in ("queued","running"):
                 t.status="failed"; t.error="interrupted by service restart"
-                t.finished_at=datetime.now(timezone.utc).isoformat(); t.save()
+                t.finished_at=datetime.now(UTC).isoformat(); t.save()
             TASKS[t.task_id]=t
         except Exception:
             continue
@@ -168,14 +168,14 @@ def run_task(task: TaskInfo):
         task.status = "failed"; task.error = str(e)
     finally:
         if task.status != "detached":
-            task.finished_at = datetime.now(timezone.utc).isoformat()
+            task.finished_at = datetime.now(UTC).isoformat()
             try:
                 (settings.tasks_dir / f"{task.task_id}.stdout.txt").write_text(task.stdout, encoding="utf-8")
                 (settings.tasks_dir / f"{task.task_id}.stderr.txt").write_text(task.stderr, encoding="utf-8")
             except Exception:
                 pass
         else:
-            task.finished_at = datetime.now(timezone.utc).isoformat()
+            task.finished_at = datetime.now(UTC).isoformat()
         task.save()
         logger.info("exec finish task=%s status=%s returncode=%s pid=%s",
                     task.task_id, task.status, task.returncode, task.pid)
@@ -231,7 +231,7 @@ def _stream_events(req: ExecStreamRequest):
         nonlocal seq
         seq += 1
         return {"seq": seq, "type": kind,
-                "ts": datetime.now(timezone.utc).isoformat(), **fields}
+                "ts": datetime.now(UTC).isoformat(), **fields}
 
     logger.info("exec stream start task=%s program=%s args=%s cwd=%s",
                 task_id, req.program, redact_args(req.args), req.cwd)
@@ -245,7 +245,7 @@ def _stream_events(req: ExecStreamRequest):
     except FileNotFoundError:
         task.status = "failed"
         task.error = f"program not found: {req.program}"
-        task.finished_at = datetime.now(timezone.utc).isoformat()
+        task.finished_at = datetime.now(UTC).isoformat()
         task.save()
         yield event("error", task_id=task_id, error=task.error)
         yield event("exit", task_id=task_id, returncode=None,
@@ -254,7 +254,7 @@ def _stream_events(req: ExecStreamRequest):
     except Exception as exc:
         task.status = "failed"
         task.error = str(exc)
-        task.finished_at = datetime.now(timezone.utc).isoformat()
+        task.finished_at = datetime.now(UTC).isoformat()
         task.save()
         yield event("error", task_id=task_id, error=task.error)
         yield event("exit", task_id=task_id, returncode=None,
@@ -337,7 +337,7 @@ def _stream_events(req: ExecStreamRequest):
             task.error = "client disconnected (process tree killed)"
         else:
             task.status = "done" if proc.returncode == 0 else "failed"
-        task.finished_at = datetime.now(timezone.utc).isoformat()
+        task.finished_at = datetime.now(UTC).isoformat()
         try:
             (settings.tasks_dir / f"{task_id}.stdout.txt").write_text(
                 task.stdout, encoding="utf-8")

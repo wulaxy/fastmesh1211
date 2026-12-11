@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.8.0"
+    "version": "0.8.1"
   },
   "paths": {
     "/health": {
@@ -1193,7 +1193,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "png",
+              "default": "jpeg",
               "title": "Format"
             }
           },
@@ -2289,7 +2289,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "default": 500,
+              "default": 300,
               "title": "Max Elements"
             }
           },

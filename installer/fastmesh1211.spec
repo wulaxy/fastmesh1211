@@ -13,7 +13,10 @@ a = Analysis(
     hiddenimports=["uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto", "uiautomation", "comtypes"],
     hookspath=[],
     runtime_hooks=[],
-    excludes=["tkinter", "test", "unittest", "pydoc", "doctest"],
+    excludes=["tkinter", "test", "unittest", "pydoc", "doctest",
+              "pyautogui", "pyscreeze", "mouseinfo", "pygetwindow",
+              "pytweening", "pyrect", "pyperclip", "mcp",
+              "numpy", "matplotlib", "scipy", "pandas"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

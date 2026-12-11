@@ -4,10 +4,14 @@ from __future__ import annotations
 import time
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.gzip import GZipMiddleware
 
 from . import __version__
 from .core import logger, settings
+from .errors import error_body
 from .files import router as files_router
 from .gui import router as gui_router
 from .screenshot import router as screenshot_router
@@ -15,6 +19,24 @@ from .security import redact_query
 from .system import router as system_router
 from .tasks import router as tasks_router
 from .uia import router as uia_router
+
+# Responses that must not be gzip-buffered: the NDJSON stream (would
+# delay heartbeat/output), screenshots (already compressed) and file
+# downloads (Range semantics + already-binary payloads).
+_NO_GZIP_PREFIXES = ("/exec/stream", "/screenshot", "/files/download")
+
+
+class SelectiveGZipMiddleware(GZipMiddleware):
+    """GZip for JSON-ish responses; tunnel bandwidth is the bottleneck,
+    element/window lists compress ~9x. Streaming/binary paths pass
+    through untouched."""
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path", "").startswith(
+                _NO_GZIP_PREFIXES):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
 
 
 def create_app() -> FastAPI:
@@ -25,6 +47,24 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+    app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024,
+                       compresslevel=6)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        return JSONResponse(status_code=exc.status_code,
+                            content=error_body(exc.status_code, exc.detail),
+                            headers=getattr(exc, "headers", None))
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request,
+                               exc: RequestValidationError):
+        detail = [{"loc": list(e["loc"]), "msg": e["msg"],
+                   "type": e["type"]} for e in exc.errors()]
+        body = error_body(422, "request validation failed")
+        body["detail"] = detail
+        body["errors"] = detail
+        return JSONResponse(status_code=422, content=body)
 
     @app.middleware("http")
     async def audit_and_allowlist(request: Request, call_next):
@@ -32,9 +72,10 @@ def create_app() -> FastAPI:
         t0 = time.time()
         if settings.allowed_ips and client not in settings.allowed_ips:
             logger.warning(
-                "audit deny ip=%s method=%s path=%s", client, request.method, request.url.path
-            )
-            return JSONResponse(status_code=403, content={"detail": "forbidden"})
+                "audit deny ip=%s method=%s path=%s",
+                client, request.method, request.url.path)
+            return JSONResponse(status_code=403,
+                                content=error_body(403, "forbidden"))
         response = await call_next(request)
         logger.info(
             "audit ip=%s method=%s path=%s%s status=%d ms=%d",

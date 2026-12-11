@@ -57,7 +57,7 @@ PyInstaller first (see Development), then compile:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
-# -> dist\fastmesh1211-0.8.0-setup.exe
+# -> dist\fastmesh1211-0.8.1-setup.exe
 ```
 
 Binaries are **not code-signed**, so Windows SmartScreen will warn on
@@ -65,7 +65,7 @@ first run ("More info" → "Run anyway"). Verify downloads against the
 SHA256 published with them before running:
 
 ```powershell
-Get-FileHash .\fastmesh1211-0.8.0-setup.exe -Algorithm SHA256
+Get-FileHash .\fastmesh1211-0.8.1-setup.exe -Algorithm SHA256
 ```
 
 ### From source
@@ -123,6 +123,7 @@ fastmesh1211-client download 'D:\tmp\big.zip' big.zip   # resumable
 
 Python client and full route list: [docs/API.md](docs/API.md).
 Offline OpenAPI schema: [docs/openapi.json](docs/openapi.json).
+Project structure for maintainers: [docs/STRUCTURE.md](docs/STRUCTURE.md).
 
 ## Agent 接入
 
@@ -154,6 +155,7 @@ To stop it, end the task and kill the listening process tree
 ```bash
 pip install -e ".[dev]"
 pytest            # unit tests (tests/unit)
+ruff check src/ tests/   # lint
 python scripts/generate_openapi.py
 pyinstaller installer/fastmesh1211.spec --noconfirm   # Windows only
 ```

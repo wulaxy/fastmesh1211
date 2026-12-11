@@ -15,7 +15,7 @@ def main() -> None:
         console = open(settings.log_dir / "console.log", "a", encoding="utf-8", buffering=1)
         sys.stdout = console
         sys.stderr = console
-    mutex = None
+    mutex = None  # noqa: F841 - handle must stay referenced (singleton)
     if sys.platform == "win32":
         try:
             mutex = ctypes.windll.kernel32.CreateMutexW(
@@ -25,7 +25,7 @@ def main() -> None:
                 logger.error("another FastMesh1211 instance is already running; exiting")
                 return
         except Exception:
-            mutex = None
+            mutex = None  # noqa: F841 - handle must stay referenced (singleton)
     import uvicorn
 
     logger.info(
@@ -35,7 +35,12 @@ def main() -> None:
         settings.port,
         sorted(settings.allowed_ips),
     )
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info", access_log=False)
+    # timeout_keep_alive: uvicorn's 5s default closes pooled connections
+    # while a large response is still trickling through a slow tunnel,
+    # which then breaks the client's next request.
+    uvicorn.run(app, host=settings.host, port=settings.port,
+                log_level="info", access_log=False,
+                timeout_keep_alive=120)
 
 
 if __name__ == "__main__":

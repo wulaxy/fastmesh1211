@@ -1,21 +1,69 @@
-"""Small stdlib-only Python client for FastMesh1211."""
+"""Small stdlib-only Python client for FastMesh1211.
+
+Transport notes (0.8.1 optimisation): one persistent HTTP connection
+is reused across requests (keep-alive) instead of a fresh TCP +
+proxy-CONNECT handshake per call, which matters over slow tunnels.
+JSON responses are gzip-negotiated. Idempotent requests (GET/DELETE)
+retry with backoff on connection errors and 502/503/504; POSTs are
+never auto-retried because they may already have taken effect.
+"""
 from __future__ import annotations
 
+import base64
+import gzip as gzip_module
 import hashlib
+import http.client
 import json
 import os
-import urllib.error
+import socket
+import ssl
+import threading
+import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
+
+_IDEMPOTENT = {"GET", "HEAD", "DELETE", "OPTIONS"}
+
+
+class _ConnectError(ConnectionError):
+    """Connection could not be established; the request was never
+    sent, so retrying is safe even for POST."""
+_RETRY_STATUSES = {502, 503, 504}
 
 
 class FastMesh1211Error(RuntimeError):
     def __init__(self, status: int, body: str):
-        super().__init__(f"FastMesh1211 request failed: HTTP {status}: {body[:300]}")
+        super().__init__(
+            f"FastMesh1211 request failed: HTTP {status}: {body[:300]}")
         self.status = status
         self.body = body
+        # Parsed unified error fields when the server provides them.
+        self.code = None
+        self.message = None
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict):
+                self.code = parsed.get("code")
+                self.message = parsed.get("message")
+        except Exception:
+            pass
+
+
+def _env_proxy(base_url: str) -> str | None:
+    host = urllib.parse.urlsplit(base_url).hostname or ""
+    no_proxy = (os.environ.get("NO_PROXY") or os.environ.get("no_proxy")
+                or "")
+    for entry in no_proxy.split(","):
+        entry = entry.strip().lower()
+        if entry and (host == entry or host.endswith("." + entry)):
+            return None
+    scheme = urllib.parse.urlsplit(base_url).scheme
+    for name in (f"{scheme}_proxy", f"{scheme.upper()}_PROXY",
+                 "all_proxy", "ALL_PROXY"):
+        if os.environ.get(name):
+            return os.environ[name]
+    return None
 
 
 class FastMesh1211Client:
@@ -24,9 +72,10 @@ class FastMesh1211Client:
     Token resolution: explicit argument > FASTMESH1211_TOKEN >
     FASTMESH1211_TOKEN_FILE > ~/.config/fastmesh1211/token.txt.
     Legacy MUSE_AGENT_* variables and the pre-rename token path are
-    honoured as fallbacks.
-    A proxy can be supplied for tunnelled setups; by default the
-    environment proxy is honoured by urllib.
+    honoured as fallbacks. A proxy (HTTP CONNECT) can be supplied for
+    tunnelled setups; proxy="" disables proxying, proxy=None honours
+    the environment. timeout is the default per-request ceiling;
+    individual methods use shorter/longer tiers where appropriate.
     """
 
     def __init__(
@@ -36,12 +85,18 @@ class FastMesh1211Client:
         *,
         proxy: str | None = None,
         timeout: float = 60,
+        retries: int = 2,
     ):
-        self.base_url = (base_url or (os.environ.get("FASTMESH1211_URL") or os.environ.get("MUSE_AGENT_URL")) or "http://127.0.0.1:8001").rstrip("/")
+        self.base_url = (base_url
+                         or os.environ.get("FASTMESH1211_URL")
+                         or os.environ.get("MUSE_AGENT_URL")
+                         or "http://127.0.0.1:8001").rstrip("/")
         if token is None:
-            token = os.environ.get("FASTMESH1211_TOKEN") or os.environ.get("MUSE_AGENT_TOKEN")
+            token = (os.environ.get("FASTMESH1211_TOKEN")
+                     or os.environ.get("MUSE_AGENT_TOKEN"))
         if not token:
-            token_file = os.environ.get("FASTMESH1211_TOKEN_FILE") or os.environ.get("MUSE_AGENT_TOKEN_FILE")
+            token_file = (os.environ.get("FASTMESH1211_TOKEN_FILE")
+                          or os.environ.get("MUSE_AGENT_TOKEN_FILE"))
             candidates = [Path(token_file)] if token_file else [
                 Path.home() / ".config" / "fastmesh1211" / "token.txt",
                 Path.home() / ".config" / "muse-agent" / "token.txt",
@@ -53,17 +108,141 @@ class FastMesh1211Client:
                     break
         self.token = token or ""
         self.timeout = timeout
-        if proxy:
-            self._opener = urllib.request.build_opener(
-                urllib.request.ProxyHandler({"http": proxy, "https": proxy})
-            )
-        elif proxy == "":
-            self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        else:
-            self._opener = urllib.request.build_opener()
+        self.retries = max(0, retries)
+        self._proxy = _env_proxy(self.base_url) if proxy is None else proxy
+        parts = urllib.parse.urlsplit(self.base_url)
+        self._scheme = parts.scheme or "http"
+        self._host = parts.hostname or "127.0.0.1"
+        self._port = parts.port or (443 if self._scheme == "https" else 80)
+        self._prefix = parts.path.rstrip("/")
+        self._conn: http.client.HTTPConnection | None = None
+        self._lock = threading.Lock()
+        self.connections_opened = 0
 
-    def request(self, method: str, path: str, body: Any = None, *, raw: bool = False, raw_body: bytes | None = None, extra_headers: dict | None = None):
-        headers = {"X-FastMesh-Token": self.token}
+    # ---------------------------------------------------------- transport
+    def _open_connection(self, timeout: float) -> http.client.HTTPConnection:
+        self.connections_opened += 1
+        if self._proxy:
+            proxy = urllib.parse.urlsplit(
+                self._proxy if "://" in self._proxy
+                else "http://" + self._proxy)
+            sock = socket.create_connection(
+                (proxy.hostname, proxy.port or 8080), timeout=timeout)
+            target = f"{self._host}:{self._port}"
+            lines = [f"CONNECT {target} HTTP/1.1",
+                     f"Host: {target}",
+                     "Proxy-Connection: Keep-Alive"]
+            if proxy.username:
+                creds = urllib.parse.unquote(proxy.username)
+                if proxy.password:
+                    creds += ":" + urllib.parse.unquote(proxy.password)
+                lines.append("Proxy-Authorization: Basic " + base64.b64encode(
+                    creds.encode()).decode())
+            sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    sock.close()
+                    raise ConnectionError("proxy closed during CONNECT")
+                buf += chunk
+            status = buf.split(b"\r\n", 1)[0].decode(errors="replace")
+            if " 200" not in status:
+                sock.close()
+                raise ConnectionError(f"proxy CONNECT failed: {status}")
+            if self._scheme == "https":
+                sock = ssl.create_default_context().wrap_socket(
+                    sock, server_hostname=self._host)
+            conn = http.client.HTTPConnection(self._host, self._port,
+                                              timeout=timeout)
+            conn.sock = sock
+            return conn
+        if self._scheme == "https":
+            return http.client.HTTPSConnection(self._host, self._port,
+                                               timeout=timeout)
+        return http.client.HTTPConnection(self._host, self._port,
+                                          timeout=timeout)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                finally:
+                    self._conn = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+        return False
+
+    def _connection_alive(self) -> bool:
+        sock = self._conn.sock if self._conn else None
+        if sock is None:
+            return False
+        try:
+            sock.setblocking(False)
+            try:
+                peeked = sock.recv(1, socket.MSG_PEEK)
+            except (BlockingIOError, InterruptedError):
+                return True  # open, nothing pending
+            return bool(peeked)  # b"" means the peer closed
+        except OSError:
+            return False
+        finally:
+            try:
+                sock.setblocking(True)
+            except OSError:
+                pass
+
+    def _send_once(self, method: str, path: str, data: bytes | None,
+                   headers: dict, timeout: float):
+        """One request on the persistent connection.
+
+        Returns (status, headers_dict, payload_bytes). Caller holds lock.
+        """
+        if self._conn is not None and not self._connection_alive():
+            # Tunnel proxies silently drop idle keep-alive connections;
+            # detect the corpse before sending so even POSTs recover.
+            try:
+                self._conn.close()
+            finally:
+                self._conn = None
+        if self._conn is None:
+            try:
+                self._conn = self._open_connection(timeout)
+            except Exception as exc:
+                raise _ConnectError(str(exc)) from exc
+        elif self._conn.sock is not None:
+            self._conn.sock.settimeout(timeout)
+        try:
+            self._conn.request(method, self._prefix + path, body=data,
+                               headers=headers)
+            resp = self._conn.getresponse()
+            payload = resp.read()
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+            if resp.will_close:
+                self._conn.close()
+                self._conn = None
+        except Exception:
+            try:
+                self._conn.close()
+            finally:
+                self._conn = None
+            raise
+        if resp_headers.get("content-encoding", "").lower() == "gzip":
+            payload = gzip_module.decompress(payload)
+        return resp.status, resp_headers, payload
+
+    def request(self, method: str, path: str, body: Any = None, *,
+                raw: bool = False, raw_body: bytes | None = None,
+                extra_headers: dict | None = None,
+                timeout: float | None = None):
+        headers = {"X-FastMesh-Token": self.token,
+                   "Accept-Encoding": "gzip",
+                   "Connection": "keep-alive"}
         if extra_headers:
             headers.update(extra_headers)
         data = None
@@ -73,21 +252,65 @@ class FastMesh1211Client:
         elif body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(self.base_url + path, data=data, headers=headers, method=method)
-        try:
-            with self._opener.open(req, timeout=self.timeout) as resp:
-                payload = resp.read()
-        except urllib.error.HTTPError as exc:
-            raise FastMesh1211Error(exc.code, exc.read().decode("utf-8", "replace")) from exc
-        if raw:
-            return payload
-        return json.loads(payload.decode("utf-8")) if payload else {}
+        effective_timeout = self.timeout if timeout is None else timeout
+        idempotent = method.upper() in _IDEMPOTENT
+        attempts = 1 + max(self.retries, 1)
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(min(0.5 * (2 ** (attempt - 1)), 4.0))
+            try:
+                with self._lock:
+                    status, _resp_headers, payload = self._send_once(
+                        method, path, data, headers, effective_timeout)
+            except _ConnectError as exc:
+                last_exc = exc
+                continue  # never sent: safe to retry any method
+            except (ConnectionError, http.client.HTTPException,
+                    OSError) as exc:
+                last_exc = exc
+                if not idempotent:
+                    break
+                continue
+            if (status in _RETRY_STATUSES and idempotent
+                    and attempt < attempts - 1):
+                continue
+            if status >= 400:
+                raise FastMesh1211Error(
+                    status, payload.decode("utf-8", "replace"))
+            if raw:
+                return payload
+            return json.loads(payload.decode("utf-8")) if payload else {}
+        raise ConnectionError(
+            f"FastMesh1211 {method} {path} failed after {attempts} "
+            f"attempt(s): {last_exc}")
 
-    def health(self): return self.request("GET", "/health")
-    def state(self): return self.request("GET", "/gui/state")
-    def windows(self): return self.request("GET", "/gui/windows")
-    def screen(self): return self.request("GET", "/gui/screen")
-    def system(self): return self.request("GET", "/system")
+    def _open_stream(self, method: str, path: str, data: bytes | None,
+                     headers: dict, timeout: float):
+        """Dedicated (non-pooled) connection for streaming/large bodies.
+
+        Returns (connection, response); caller closes the connection.
+        """
+        conn = self._open_connection(timeout)
+        try:
+            conn.request(method, self._prefix + path, body=data,
+                         headers=headers)
+            resp = conn.getresponse()
+        except Exception:
+            conn.close()
+            raise
+        if resp.status >= 400:
+            payload = resp.read()
+            conn.close()
+            raise FastMesh1211Error(resp.status,
+                                    payload.decode("utf-8", "replace"))
+        return conn, resp
+
+    def health(self): return self.request("GET", "/health", timeout=min(self.timeout, 30))
+    def state(self): return self.request("GET", "/gui/state", timeout=min(self.timeout, 30))
+    def windows(self): return self.request("GET", "/gui/windows", timeout=min(self.timeout, 30))
+    def screen(self): return self.request("GET", "/gui/screen", timeout=min(self.timeout, 30))
+    def system(self): return self.request("GET", "/system", timeout=min(self.timeout, 30))
     def focus(self, **kwargs): return self.request("POST", "/gui/focus", kwargs)
     def click(self, x: int, y: int, button: str = "left", clicks: int = 1):
         return self.request("POST", "/gui/click", {"x": x, "y": y, "button": button, "clicks": clicks})
@@ -99,12 +322,12 @@ class FastMesh1211Client:
     def type_text(self, text: str): return self.request("POST", "/gui/type", {"text": text})
     def key(self, *keys: str): return self.request("POST", "/gui/key", {"keys": list(keys)})
     def launch(self, program: str, args: list[str] | None = None, wait_title_contains: str | None = None, timeout: float = 15):
-        return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout})
-    def clipboard_get(self): return self.request("GET", "/gui/clipboard")
+        return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout}, timeout=max(self.timeout, timeout + 30))
+    def clipboard_get(self): return self.request("GET", "/gui/clipboard", timeout=min(self.timeout, 30))
     def clipboard_set(self, text: str): return self.request("POST", "/gui/clipboard", {"text": text})
     def exec(self, program: str, args: list[str] | None = None, cwd: str | None = None, timeout: int = 300, detached: bool = False):
         return self.request("POST", "/exec", {"program": program, "args": args or [], "cwd": cwd, "timeout": timeout, "detached": detached})
-    def task(self, task_id: str): return self.request("GET", f"/tasks/{task_id}")
+    def task(self, task_id: str): return self.request("GET", f"/tasks/{task_id}", timeout=min(self.timeout, 30))
     def files_list(self, path: str):
         return self.request("GET", "/files/list?" + urllib.parse.urlencode({"path": path}))
     def file_download(self, path: str, gzip: bool = False) -> bytes:
@@ -115,12 +338,12 @@ class FastMesh1211Client:
         return self.request("POST", f"/files/upload-raw?{query}", raw_body=data)
     def screenshot(self, **params) -> bytes:
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
-        return self.request("POST", "/screenshot" + (f"?{query}" if query else ""), {}, raw=True)
+        return self.request("POST", "/screenshot" + (f"?{query}" if query else ""), {}, raw=True, timeout=max(self.timeout, 120))
 
     # ---------------------------------------------------- UIA elements
     def elements(self, hwnd: int | None = None, title_contains: str | None = None,
                  process: str | None = None, max_depth: int = 6,
-                 max_elements: int = 500, include_value: bool = False,
+                 max_elements: int = 300, include_value: bool = False,
                  name: str | None = None, automation_id: str | None = None,
                  control_type: str | None = None):
         params = {k: v for k, v in {
@@ -148,20 +371,17 @@ class FastMesh1211Client:
                 "timeout": timeout, "heartbeat_seconds": heartbeat_seconds}
         headers = {"X-FastMesh-Token": self.token,
                    "Content-Type": "application/json"}
-        req = urllib.request.Request(
-            self.base_url + "/exec/stream",
-            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers=headers, method="POST")
+        conn, resp = self._open_stream(
+            "POST", "/exec/stream",
+            json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers, timeout=max(self.timeout, timeout + 30))
         try:
-            resp = self._opener.open(req, timeout=max(self.timeout, timeout + 30))
-        except urllib.error.HTTPError as exc:
-            raise FastMesh1211Error(
-                exc.code, exc.read().decode("utf-8", "replace")) from exc
-        with resp:
             for raw_line in resp:
                 raw_line = raw_line.strip()
                 if raw_line:
                     yield json.loads(raw_line.decode("utf-8"))
+        finally:
+            conn.close()
 
     # ---------------------------------------------------- resumable files
     def file_stat(self, path: str, sha256: bool = False):
@@ -223,15 +443,10 @@ class FastMesh1211Client:
         if have:
             headers["Range"] = f"bytes={have}-"
         query = urllib.parse.urlencode({"path": remote_path})
-        req = urllib.request.Request(
-            f"{self.base_url}/files/download?{query}",
-            headers=headers, method="GET")
+        conn, resp = self._open_stream(
+            "GET", f"/files/download?{query}", None, headers,
+            timeout=max(self.timeout, 300))
         try:
-            resp = self._opener.open(req, timeout=self.timeout)
-        except urllib.error.HTTPError as exc:
-            raise FastMesh1211Error(
-                exc.code, exc.read().decode("utf-8", "replace")) from exc
-        with resp:
             mode = "ab" if (have and resp.status == 206) else "wb"
             if mode == "wb":
                 have = 0
@@ -245,5 +460,7 @@ class FastMesh1211Client:
                     done += len(chunk)
                     if progress:
                         progress(done, total)
+        finally:
+            conn.close()
         return {"path": str(dest), "size": dest.stat().st_size,
                 "resumed_from": have}

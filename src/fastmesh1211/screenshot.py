@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -11,21 +12,36 @@ from .security import require_token
 
 router = APIRouter()
 
+_monitors_cache: tuple[float, list] = (0.0, [])
+
+
 def _monitors():
-    """Monitor list via mss: index 0 = all combined, 1 = primary, 2+ = others."""
+    """Monitor list via mss: index 0 = all combined, 1 = primary, 2+ = others.
+
+    Cached for 10s: /gui/state and /gui/screen call this on every
+    request and monitor topology rarely changes.
+    """
+    global _monitors_cache
+    now = time.monotonic()
+    if _monitors_cache[1] and now - _monitors_cache[0] < 10:
+        return _monitors_cache[1]
     try:
         import mss
         with mss.MSS() as sct:
-            return [{"index": i, "left": int(m["left"]), "top": int(m["top"]),
-                     "width": int(m["width"]), "height": int(m["height"]),
-                     "primary": i == 1}
-                    for i, m in enumerate(sct.monitors)]
+            result = [{"index": i, "left": int(m["left"]),
+                       "top": int(m["top"]),
+                       "width": int(m["width"]),
+                       "height": int(m["height"]),
+                       "primary": i == 1}
+                      for i, m in enumerate(sct.monitors)]
     except Exception:
         return []
+    _monitors_cache = (now, result)
+    return result
 
 
 @router.post("/screenshot", dependencies=[Depends(require_token)])
-def screenshot(format: str = Query(default="png"), quality: int = Query(default=80),
+def screenshot(format: str = Query(default="jpeg"), quality: int = Query(default=80),
                max_width: int | None = Query(default=None),
                monitor: int = Query(default=1),
                x: int | None = Query(default=None), y: int | None = Query(default=None),
@@ -34,7 +50,7 @@ def screenshot(format: str = Query(default="png"), quality: int = Query(default=
         import mss
         from PIL import Image
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"screenshot libraries unavailable: {e}")
+        raise HTTPException(status_code=500, detail=f"screenshot libraries unavailable: {e}") from e
     crop = None
     if any(v is not None for v in (x, y, width, height)):
         if any(v is None for v in (x, y, width, height)):
@@ -55,7 +71,7 @@ def screenshot(format: str = Query(default="png"), quality: int = Query(default=
         raise
     except Exception as e:
         logger.error("screenshot failed: %s", e)
-        raise HTTPException(status_code=500, detail=f"screenshot failed: {e}")
+        raise HTTPException(status_code=500, detail=f"screenshot failed: {e}") from e
     if crop is not None:
         cx, cy, cw, ch = crop
         if cx + cw > img.width or cy + ch > img.height:
@@ -63,23 +79,28 @@ def screenshot(format: str = Query(default="png"), quality: int = Query(default=
                                 detail=f"crop ({cx},{cy},{cw}x{ch}) outside captured {img.width}x{img.height}")
         img = img.crop((cx, cy, cx + cw, cy + ch))
     # Refuse to return a blank image as if it were a real screenshot.
-    gray = img.convert("L")
-    lo, hi = gray.getextrema()
+    # Downsample first: extrema on a thumbnail is enough and much
+    # cheaper than converting the full frame.
+    thumb = img.convert("L")
+    thumb.thumbnail((160, 160))
+    lo, hi = thumb.getextrema()
     if hi - lo < 3:
         logger.error("screenshot is blank (extrema %s-%s), desktop probably locked/unavailable", lo, hi)
         raise HTTPException(status_code=500, detail="screenshot is blank; desktop may be locked or unavailable")
-    fmt=(format or "png").lower()
+    fmt=(format or "jpeg").lower()
     if fmt not in ("png","jpeg","jpg"):
         raise HTTPException(status_code=400, detail="format must be png or jpeg")
     if max_width and max_width>0 and img.width>max_width:
-        img=img.resize((max_width, int(img.height*max_width/img.width)))
+        from PIL import Image as _Image
+        img=img.resize((max_width, int(img.height*max_width/img.width)),
+                       _Image.LANCZOS)
     buf = io.BytesIO()
     if fmt in ("jpeg","jpg"):
         q=max(10,min(95,int(quality)))
         img.save(buf, format="JPEG", quality=q, optimize=True)
         media="image/jpeg"
     else:
-        img.save(buf, format="PNG", optimize=True)
+        img.save(buf, format="PNG", optimize=False, compress_level=6)
         media="image/png"
     data = buf.getvalue()
     logger.info("screenshot %dx%d format=%s size=%d monitor=%d crop=%s",

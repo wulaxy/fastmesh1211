@@ -15,8 +15,9 @@ AUTH = {"X-FastMesh-Token": "unit-test-token"}
 # --------------------------------------------------------------- UIA logic
 
 class FakeRect:
-    def __init__(self, l, t, r, b):
-        self.left, self.top, self.right, self.bottom = l, t, r, b
+    def __init__(self, left, top, right, bottom):
+        self.left, self.top = left, top
+        self.right, self.bottom = right, bottom
 
 
 class FakeControl:

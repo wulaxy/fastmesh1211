@@ -1,14 +1,21 @@
 """File upload, download and listing routes."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
+import shutil
 import tempfile
+import time
+import uuid
 import zipfile
 import zlib
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from .core import logger, settings
@@ -228,15 +235,6 @@ def list_files(path: str = Query(...)):
 # received, so a client that died mid-upload simply skips them.
 # Chunks live under <data_dir>/upload-sessions/<id>/ until complete
 # merges them (verifying size + SHA256) or the session expires.
-
-import hashlib
-import json
-import re
-import shutil
-import time
-import uuid
-
-from pydantic import BaseModel, Field
 
 DEFAULT_CHUNK_SIZE = 256 * 1024
 MIN_CHUNK_SIZE = 16 * 1024
