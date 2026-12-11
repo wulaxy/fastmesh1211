@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+build/
+dist/
+*.egg-info/
+config.json
+token.txt
+local/
+logs/
+tasks/
+*.log
+*.bak
+*.bak-*
+shots/

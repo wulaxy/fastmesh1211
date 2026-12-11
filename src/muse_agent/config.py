@@ -1,0 +1,130 @@
+"""Configuration loading.
+
+Precedence: environment variables > config file > safe defaults.
+The default bind address is loopback only; expose the service on a
+private network (for example a tailnet address) explicitly in config.
+Legacy config files with host/port/token/allowed_ips keep working.
+"""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _default_data_dir() -> Path:
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        return Path(local_app_data) / "muse-agent"
+    return Path.home() / ".local" / "share" / "muse-agent"
+
+
+def _candidate_config_paths() -> list[Path]:
+    paths: list[Path] = []
+    env = os.environ.get("MUSE_AGENT_CONFIG")
+    if env:
+        paths.append(Path(env).expanduser())
+    paths.append(Path.cwd() / "config.json")
+    if getattr(sys, "frozen", False):
+        paths.append(Path(sys.executable).resolve().parent / "config.json")
+    paths.append(Path(__file__).resolve().parents[2] / "config.json")
+    paths.append(_default_data_dir() / "config.json")
+    # De-duplicate while preserving order.
+    seen: set[str] = set()
+    out: list[Path] = []
+    for p in paths:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def find_config_path(explicit: str | Path | None = None) -> Path | None:
+    if explicit:
+        return Path(explicit).expanduser()
+    for path in _candidate_config_paths():
+        if path.is_file():
+            return path
+    return None
+
+
+@dataclass
+class Settings:
+    host: str = "127.0.0.1"
+    port: int = 8001
+    token: str = ""
+    allowed_ips: set[str] = field(default_factory=set)
+    data_dir: Path = field(default_factory=_default_data_dir)
+    log_dir: Path | None = None
+    tasks_dir: Path | None = None
+    token_file: Path | None = None
+    config_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        self.data_dir = Path(self.data_dir).expanduser()
+        self.log_dir = Path(self.log_dir).expanduser() if self.log_dir else self.data_dir / "logs"
+        self.tasks_dir = Path(self.tasks_dir).expanduser() if self.tasks_dir else self.data_dir / "tasks"
+        self.token_file = (
+            Path(self.token_file).expanduser() if self.token_file else self.data_dir / "token.txt"
+        )
+
+    def ensure_dirs(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.tasks_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _resolve_path(value: str | None, base: Path) -> Path | None:
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else base / path
+
+
+def load_settings(
+    config_path: str | Path | None = None,
+    *,
+    generate_token: bool = True,
+    environ: dict[str, str] | None = None,
+) -> Settings:
+    env = os.environ if environ is None else environ
+    path = find_config_path(config_path or env.get("MUSE_AGENT_CONFIG"))
+    raw: dict = {}
+    if path is not None and path.is_file():
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"config file must contain a JSON object: {path}")
+    base = path.parent if path is not None else _default_data_dir()
+
+    allowed_raw = env.get("MUSE_AGENT_ALLOWED_IPS")
+    if allowed_raw is not None:
+        allowed = {item.strip() for item in allowed_raw.split(",") if item.strip()}
+    else:
+        allowed = set(raw.get("allowed_ips") or [])
+
+    settings = Settings(
+        host=env.get("MUSE_AGENT_HOST") or raw.get("host") or "127.0.0.1",
+        port=int(env.get("MUSE_AGENT_PORT") or raw.get("port") or 8001),
+        token=env.get("MUSE_AGENT_TOKEN") or raw.get("token") or "",
+        allowed_ips=allowed,
+        data_dir=_resolve_path(env.get("MUSE_AGENT_DATA_DIR") or raw.get("data_dir"), base) or base,
+        log_dir=_resolve_path(env.get("MUSE_AGENT_LOG_DIR") or raw.get("log_dir"), base),
+        tasks_dir=_resolve_path(env.get("MUSE_AGENT_TASKS_DIR") or raw.get("tasks_dir"), base),
+        token_file=_resolve_path(env.get("MUSE_AGENT_TOKEN_FILE") or raw.get("token_file"), base),
+        config_path=path,
+    )
+    if not settings.token and settings.token_file and settings.token_file.is_file():
+        settings.token = settings.token_file.read_text(encoding="utf-8").strip()
+    if not settings.token and generate_token:
+        settings.ensure_dirs()
+        settings.token = secrets.token_urlsafe(32)
+        settings.token_file.write_text(settings.token + "\n", encoding="utf-8")
+        try:
+            settings.token_file.chmod(0o600)
+        except OSError:
+            pass
+    return settings

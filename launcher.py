@@ -1,0 +1,19 @@
+"""Launch muse-agent detached so it survives the launching session."""
+import subprocess
+import sys
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+(BASE / "logs").mkdir(exist_ok=True)
+log = open(BASE / "logs" / "launcher.log", "ab", buffering=0)
+pythonw = BASE / ".venv" / "Scripts" / "pythonw.exe"
+exe = BASE / "muse-agent.exe"
+command = [str(exe)] if exe.is_file() else [str(pythonw), str(BASE / "app.py")]
+flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+    subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+)
+proc = subprocess.Popen(
+    command, cwd=str(BASE), stdout=log, stderr=subprocess.STDOUT,
+    stdin=subprocess.DEVNULL, creationflags=flags, close_fds=True,
+)
+print(f"started pid={proc.pid}")
