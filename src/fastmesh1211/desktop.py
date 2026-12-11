@@ -143,7 +143,7 @@ class PanelApi:
             roots.append(Path(meipass))
         roots.append(Path(__file__).resolve().parents[2])
         files = {
-            "README-接入说明.md": "agentkit/README-接入说明.md",
+            "README-接入说明.md": "agentkit/README.md",
             "SKILL.md": "SKILL.md",
             "docs/AGENT.md": "docs/AGENT.md",
             "docs/API.md": "docs/API.md",
@@ -518,6 +518,7 @@ div.log .empty{color:#64748b;padding:8px 6px}
   <button data-page="home" class="active">__ICON_dashboard__概览</button>
   <button data-page="settings">__ICON_settings__设置</button>
   <button data-page="logs">__ICON_logs__日志</button>
+  <button data-page="agent">__ICON_key__接入</button>
   <button data-page="about">__ICON_info__关于</button>
  </nav>
  <button class="exit" onclick="showExit()">__ICON_power__退出程序</button>
@@ -578,6 +579,24 @@ div.log .empty{color:#64748b;padding:8px 6px}
    <button class="btn" onclick="api.open_log_dir()">__ICON_folder__打开目录</button>
   </div>
  </section>
+ <section class="page" id="page-agent">
+  <h1>Agent 接入</h1>
+  <div class="card">
+   <div class="label">生成接入压缩包</div>
+   <p class="sub" style="line-height:1.8;margin:8px 0 14px">
+    把 Skills、MCP 适配器、接入文档打包成
+    <b>FastMesh-AgentKit.zip</b>。导出到桌面后，拖给其他 Agent，
+    它读完即可学会连接并操作这台电脑。</p>
+   <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px;
+    font-size:13px;color:#334155;cursor:pointer">
+    <input type="checkbox" id="kit-config" checked>
+    包含连接配置（当前地址 + Token），一键拖过去即可连通</label>
+   <button class="btn primary" onclick="exportKit()">__ICON_folder__生成并导出到桌面</button>
+   <p class="hint" style="margin-top:14px;line-height:1.7">
+    含 Token 的压缩包等同于本机控制权，只拖给自己的 Agent。<br>
+    Token 重置或 IP 变化后，重新生成一次即可，包内配置会自动更新。</p>
+  </div>
+ </section>
  <section class="page" id="page-about">
   <div class="card">
    <div class="about-name">FastMesh</div>
@@ -596,19 +615,6 @@ div.log .empty{color:#64748b;padding:8px 6px}
     <a class="link" onclick="api.open_url('docs')">API 文档__ICON_external__</a>
    </div>
    <p class="hint" style="margin-top:22px">开源软件 · MIT License · © wulaxy</p>
-  </div>
-  <div class="card">
-   <div class="label">Agent 接入包</div>
-   <p class="sub" style="line-height:1.7;margin:8px 0 14px">
-    内含 Skills、MCP 适配器与接入文档。导出后把压缩包拖给其他
-    Agent，它即可学会连接本机（Token 需另行提供，包内不含）。</p>
-   <label style="display:flex;gap:8px;align-items:center;margin-bottom:14px;
-    font-size:13px;color:#334155;cursor:pointer">
-    <input type="checkbox" id="kit-config" checked>
-    包含连接配置（地址 + Token），一键拖过去即可连通</label>
-   <button class="btn primary" onclick="exportKit()">__ICON_folder__导出到桌面</button>
-   <p class="hint" style="margin-top:12px">含 Token 的压缩包等同于本机控制权，
-    只拖给自己的 Agent；Token 重置或 IP 变化后重新导出即可。</p>
   </div>
  </section>
 </main>

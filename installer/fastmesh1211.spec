@@ -13,7 +13,7 @@ a = Analysis(
     binaries=[],
     datas=[(str(ROOT / "assets" / "icon.ico"), "assets"),
            (str(ROOT / "assets" / "icon.png"), "assets"),
-           (str(ROOT / "agentkit" / "README-接入说明.md"), "agentkit"),
+           (str(ROOT / "agentkit" / "README.md"), "agentkit"),
            (str(ROOT / "SKILL.md"), "."),
            (str(ROOT / "docs" / "AGENT.md"), "docs"),
            (str(ROOT / "docs" / "API.md"), "docs"),
