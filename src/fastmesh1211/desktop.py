@@ -75,6 +75,7 @@ class PanelApi:
             "version": __version__,
             "service_version": status["version"],
             "uptime": control.format_uptime(status.get("uptime")),
+            "uptime_seconds": status.get("uptime"),
             "pid": status.get("pid"),
             "autostart": control.autostart_enabled(),
             "token_masked": control.mask_token(settings.token),
@@ -122,7 +123,7 @@ class PanelApi:
                 "running": bool(self._app.status.get("running"))}
 
     def get_log(self) -> str:
-        return control.tail_log(settings, lines=200)
+        return control.tail_log(settings, lines=500)
 
     def open_log_dir(self) -> dict:
         settings.ensure_dirs()
@@ -413,9 +414,23 @@ textarea{width:100%;height:96px;border:1px solid #e2e8f0;border-radius:10px;
  padding:10px 12px;font-family:Consolas,monospace;font-size:13px;color:#0f172a;
  background:#fff;resize:vertical;outline:none}
 textarea:focus{border-color:#2563eb;box-shadow:0 0 0 3px #dbeafe}
-pre.log{background:#0f172a;color:#e2e8f0;border-radius:12px;padding:16px;
- font-family:Consolas,monospace;font-size:12px;line-height:1.6;height:380px;
- overflow:auto;white-space:pre-wrap;word-break:break-all}
+.logbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.logbar input,.logbar select{border:1px solid #e2e8f0;border-radius:9px;
+ padding:8px 12px;font-size:13px;color:#0f172a;background:#fff;outline:none}
+.logbar input{flex:1;min-width:160px}
+.logbar input:focus,.logbar select:focus{border-color:#2563eb;
+ box-shadow:0 0 0 3px #dbeafe}
+.logcount{color:#64748b;font-size:12px}
+div.log{background:#0f172a;border-radius:12px;padding:12px 16px;
+ font-family:Consolas,monospace;font-size:12px;line-height:1.7;height:380px;
+ overflow:auto;color:#cbd5e1}
+div.log .ln{white-space:pre-wrap;word-break:break-all;padding:1px 6px;
+ border-radius:4px}
+div.log .ln:hover{background:#1e293b}
+div.log .lv-ERROR,div.log .lv-CRITICAL{color:#fca5a5}
+div.log .lv-WARNING{color:#fcd34d}
+div.log .lv-DEBUG{color:#64748b}
+div.log .empty{color:#64748b;padding:8px 6px}
 .about-name{font-size:28px;font-weight:700}
 .link{display:flex;align-items:center;gap:8px;color:#2563eb;cursor:pointer;
  padding:6px 0;width:fit-content}
@@ -484,7 +499,17 @@ pre.log{background:#0f172a;color:#e2e8f0;border-radius:12px;padding:16px;
  </section>
  <section class="page" id="page-logs">
   <h1>日志</h1>
-  <pre class="log" id="log">加载中…</pre>
+  <div class="logbar">
+   <input id="log-q" placeholder="搜索关键字…" oninput="renderLog()">
+   <select id="log-level" onchange="renderLog()">
+    <option value="">全部级别</option>
+    <option value="INFO">信息</option>
+    <option value="WARNING">警告</option>
+    <option value="ERROR">错误</option>
+   </select>
+   <span class="logcount" id="log-count"></span>
+  </div>
+  <div class="log" id="log"><div class="empty">加载中…</div></div>
   <div class="btns">
    <button class="btn" onclick="loadLog()">__ICON_refresh__刷新</button>
    <button class="btn" onclick="api.open_log_dir()">__ICON_folder__打开目录</button>
@@ -494,13 +519,20 @@ pre.log{background:#0f172a;color:#e2e8f0;border-radius:12px;padding:16px;
   <div class="card">
    <div class="about-name">FastMesh</div>
    <p class="sub" id="about-ver" style="font-size:13px;margin:6px 0 16px">版本 —</p>
-   <p style="line-height:1.7;color:#334155">给个人 Agent 的私有内网接口。<br>
-   Overlay VPN 组内网，FastAPI 本地执行，SSH 兜底。</p>
+   <p style="line-height:1.8;color:#334155">FastMesh 为个人 AI Agent 提供安全、私有的
+   本机执行接口。Agent 通过加密内网隧道访问本机服务，可执行命令、管理文件、
+   操作图形界面，无需将任何端口暴露到公网。</p>
+   <div style="margin-top:16px;line-height:1.9;color:#334155;font-size:13px">
+    <div><b>组网层</b>　Overlay VPN 建立点对点加密内网，服务仅监听内网地址</div>
+    <div><b>执行层</b>　FastAPI 结构化接口：命令、文件、截图与 GUI 操作</div>
+    <div><b>兜底层</b>　SSH 保留为服务不可用时的恢复通道</div>
+    <div><b>安全</b>　Token 鉴权、来源 IP 白名单、审计日志与敏感参数脱敏</div>
+   </div>
    <div style="margin-top:18px">
     <a class="link" onclick="api.open_url('repo')">GitHub 仓库__ICON_external__</a>
     <a class="link" onclick="api.open_url('docs')">API 文档__ICON_external__</a>
    </div>
-   <p class="hint" style="margin-top:22px">MIT License · wulaxy</p>
+   <p class="hint" style="margin-top:22px">开源软件 · MIT License · © wulaxy</p>
   </div>
  </section>
 </main>
@@ -510,7 +542,7 @@ pre.log{background:#0f172a;color:#e2e8f0;border-radius:12px;padding:16px;
  <button class="btn primary" id="m-ok">确定</button></div></div></div>
 <script>
 const api = () => window.pywebview.api;
-let busy=false, modalCb=null;
+let busy=false, modalCb=null, upBase=null, upAt=0, isRunning=false, logLines=[];
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));
  b.classList.add('active');
@@ -534,7 +566,9 @@ function apply(s){
  document.getElementById('status').textContent=s.running?'运行中':'已停止';
  document.getElementById('m-listen').textContent=s.host+':'+s.port;
  document.getElementById('m-version').textContent='v'+s.service_version;
- document.getElementById('m-uptime').textContent=s.running?s.uptime:'—';
+ isRunning=s.running;
+ upBase=(s.running&&s.uptime_seconds!=null)?s.uptime_seconds:null;
+ upAt=Date.now();tickUptime();
  document.getElementById('btn-start').disabled=busy||s.running;
  document.getElementById('btn-stop').disabled=busy||!s.running;
  document.getElementById('btn-restart').disabled=busy||!s.running;
@@ -562,10 +596,31 @@ async function saveIps(){const r=await api().save_ips(
  if(!r.ok){toast(r.error);return;}
  if(r.running)ask('允许 IP','已保存。现在重启服务使其生效吗？',
   ()=>act('restart_service'));else toast('已保存，重启服务后生效');}
-async function loadLog(){const e=document.getElementById('log');
- e.textContent=await api().get_log();e.scrollTop=e.scrollHeight;}
+function fmtUp(sec){sec=Math.max(0,Math.floor(sec));
+ const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),
+ m=Math.floor(sec%3600/60),x=sec%60;
+ const p=n=>String(n).padStart(2,'0');
+ return (d?d+' 天 ':'')+p(h)+':'+p(m)+':'+p(x);}
+function tickUptime(){const e=document.getElementById('m-uptime');
+ e.textContent=(isRunning&&upBase!=null)
+  ?fmtUp(upBase+(Date.now()-upAt)/1000):'—';}
+function renderLog(){const q=document.getElementById('log-q').value.trim().toLowerCase();
+ const lv=document.getElementById('log-level').value;
+ const rows=logLines.filter(t=>(!lv||t.includes(' '+lv+' ')||t.includes('['+lv+']'))
+  &&(!q||t.toLowerCase().includes(q)));
+ const e=document.getElementById('log');
+ e.innerHTML=rows.length?rows.map(t=>{
+  const m=t.match(/\b(DEBUG|INFO|WARNING|ERROR|CRITICAL)\b/);
+  const d=document.createElement('div');
+  d.className='ln'+(m?' lv-'+m[1]:'');d.textContent=t;return d.outerHTML;
+ }).join(''):'<div class="empty">没有匹配的日志</div>';
+ document.getElementById('log-count').textContent=
+  rows.length+' / '+logLines.length+' 行';
+ e.scrollTop=e.scrollHeight;}
+async function loadLog(){const t=await api().get_log();
+ logLines=t?t.split(/\r?\n/).filter(x=>x.trim()):[];renderLog();}
 window.addEventListener('pywebviewready',()=>{refresh();
- setInterval(refresh,5000);});
+ setInterval(refresh,5000);setInterval(tickUptime,1000);});
 </script></body></html>"""
 
 for _name, _svg in _ICONS.items():
