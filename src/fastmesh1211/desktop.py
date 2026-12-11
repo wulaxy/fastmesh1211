@@ -86,6 +86,7 @@ class DesktopApp:
             except Exception:
                 pass
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._style_titlebar(root)
 
         self.tray = TrayIcon(icon, "FastMesh1211 — 个人 Agent 私有内网接口",
                              is_running=lambda: self.status.get("running"))
@@ -101,12 +102,28 @@ class DesktopApp:
         root.after(600, self._status_loop)
         root.after(1200, self._log_loop)
 
+    @staticmethod
+    def _style_titlebar(root) -> None:
+        """White caption bar to match the light UI (Win11 DWM)."""
+        if sys.platform != "win32":
+            return
+        try:
+            root.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+            dwm = ctypes.windll.dwmapi
+            for attr, value in ((35, 0x00FFFFFF), (36, 0x003C2B1A)):
+                color = ctypes.c_int(value)
+                dwm.DwmSetWindowAttribute(
+                    hwnd, attr, ctypes.byref(color), ctypes.sizeof(color))
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------ UI
     def _nav_button(self, parent, text, page):
-        btn = tk.Label(parent, text=text, font=FONT, fg="#dbeafe",
-                       bg="#0d47a1", anchor="w", padx=18, pady=10,
+        btn = tk.Label(parent, text=text, font=FONT, fg=TEXT,
+                       bg="#f7f7f5", anchor="w", padx=14, pady=8,
                        cursor="hand2")
-        btn.pack(fill="x")
+        btn.pack(fill="x", padx=10, pady=2)
         btn.bind("<Button-1>", lambda _e: self._show_page(page))
         self._nav[page] = btn
         return btn
@@ -117,8 +134,8 @@ class DesktopApp:
         self._pages[page].pack(fill="both", expand=True, padx=24, pady=20)
         for name, btn in self._nav.items():
             active = name == page
-            btn.configure(bg="#1565c0" if active else "#0d47a1",
-                          fg="white" if active else "#dbeafe")
+            btn.configure(bg="#e8e8e6" if active else "#f7f7f5",
+                          fg=TEXT)
 
     def _primary(self, parent, text, command):
         btn = tk.Button(parent, text=text, command=command, font=FONT,
@@ -135,19 +152,19 @@ class DesktopApp:
 
     def _build_ui(self) -> None:
         self._nav, self._pages = {}, {}
-        sidebar = tk.Frame(self.root, bg="#0d47a1", width=168)
+        sidebar = tk.Frame(self.root, bg="#f7f7f5", width=176)
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
         tk.Label(sidebar, text="FastMesh1211", font=("Microsoft YaHei UI", 13, "bold"),
-                 fg="white", bg="#0d47a1").pack(anchor="w", padx=18, pady=(20, 2))
+                 fg=TEXT, bg="#f7f7f5").pack(anchor="w", padx=18, pady=(20, 2))
         tk.Label(sidebar, text=f"v{__version__}", font=FONT_SMALL,
-                 fg="#90caf9", bg="#0d47a1").pack(anchor="w", padx=18, pady=(0, 18))
+                 fg=MUTED, bg="#f7f7f5").pack(anchor="w", padx=18, pady=(0, 18))
         for text, page in [("概览", "home"), ("设置", "settings"),
                            ("日志", "logs"), ("关于", "about")]:
             self._nav_button(sidebar, text, page)
         tk.Button(sidebar, text="退出程序", command=self.on_exit, font=FONT_SMALL,
-                  bg="#0d47a1", fg="#90caf9", activebackground="#1565c0",
-                  activeforeground="white", relief="flat", bd=0,
+                  bg="#f7f7f5", fg=MUTED, activebackground="#ececea",
+                  activeforeground=TEXT, relief="flat", bd=0,
                   cursor="hand2").pack(side="bottom", anchor="w", padx=12, pady=16)
 
         content = tk.Frame(self.root, bg="white")
