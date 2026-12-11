@@ -15,6 +15,9 @@
   token + IP allowlist, SSH as the recovery path).
 - Added blue/white mesh-F icon (`assets/icon.svg|png|ico`), embedded
   in the PyInstaller exe and the Inno Setup installer.
+- Inno Setup installer script verified compiling with Inno Setup
+  6.7.3 (`ISCC.exe installer\fastmesh1211.iss`). Binaries remain
+  unsigned; verify SHA256 before running.
 
 ## 0.6.0 - 2026-12-11
 

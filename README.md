@@ -1,5 +1,7 @@
 # FastMesh1211
 
+![FastMesh1211 icon](assets/icon.png)
+
 **给个人 Agent 的私有内网接口。**
 
 FastMesh1211 把一台 Windows 电脑变成个人 Agent 可调用的 HTTP API：
@@ -47,9 +49,24 @@ Agent 在云端或另一台机器上思考，FastMesh1211 在本地执行——�
 Build or download `fastmesh1211.exe`, put it in a folder, run it once.
 First run creates `config.json`-adjacent data (`logs/`, `tasks/`,
 `token.txt`) — see Configuration. `installer/install-task.ps1`
-registers a logon scheduled task named `FastMesh1211`;
-`installer/fastmesh1211.iss` builds a per-user Inno Setup installer
-(no admin required).
+registers a logon scheduled task named `FastMesh1211`.
+
+To build the per-user Windows installer (no admin required), install
+[Inno Setup 6](https://jrsoftware.org/isinfo.php), build the exe with
+PyInstaller first (see Development), then compile:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
+# -> dist\fastmesh1211-0.7.0-setup.exe
+```
+
+Binaries are **not code-signed**, so Windows SmartScreen will warn on
+first run ("More info" → "Run anyway"). Verify downloads against the
+SHA256 published with them before running:
+
+```powershell
+Get-FileHash .\fastmesh1211-0.7.0-setup.exe -Algorithm SHA256
+```
 
 ### From source
 
