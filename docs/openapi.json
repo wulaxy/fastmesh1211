@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "muse-agent",
-    "version": "0.6.0"
+    "title": "FastMesh1211",
+    "version": "0.7.0"
   },
   "paths": {
     "/health": {
@@ -27,6 +27,22 @@
         "summary": "Exec Cmd",
         "operationId": "exec_cmd_exec_post",
         "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
           {
             "name": "X-Muse-Token",
             "in": "header",
@@ -91,6 +107,22 @@
             }
           },
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -151,6 +183,22 @@
               "type": "integer",
               "default": 0,
               "title": "Gzip"
+            }
+          },
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
             }
           },
           {
@@ -228,6 +276,22 @@
             }
           },
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -282,6 +346,22 @@
             }
           },
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -333,6 +413,22 @@
             "schema": {
               "type": "string",
               "title": "Path"
+            }
+          },
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
             }
           },
           {
@@ -399,6 +495,22 @@
             }
           },
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -452,6 +564,22 @@
             }
           },
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -495,6 +623,22 @@
         "summary": "System Info",
         "operationId": "system_info_system_get",
         "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
           {
             "name": "X-Muse-Token",
             "in": "header",
@@ -650,6 +794,22 @@
             }
           },
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -694,6 +854,22 @@
         "operationId": "gui_screen_gui_screen_get",
         "parameters": [
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -737,6 +913,22 @@
         "summary": "Gui Move",
         "operationId": "gui_move_gui_move_post",
         "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
           {
             "name": "X-Muse-Token",
             "in": "header",
@@ -792,6 +984,22 @@
         "operationId": "gui_click_gui_click_post",
         "parameters": [
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -845,6 +1053,22 @@
         "summary": "Gui Type",
         "operationId": "gui_type_gui_type_post",
         "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
           {
             "name": "X-Muse-Token",
             "in": "header",
@@ -900,6 +1124,22 @@
         "operationId": "gui_key_gui_key_post",
         "parameters": [
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -954,6 +1194,22 @@
         "operationId": "gui_windows_gui_windows_get",
         "parameters": [
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -997,6 +1253,22 @@
         "summary": "Gui Focus",
         "operationId": "gui_focus_gui_focus_post",
         "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
           {
             "name": "X-Muse-Token",
             "in": "header",
@@ -1052,6 +1324,22 @@
         "operationId": "gui_scroll_gui_scroll_post",
         "parameters": [
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -1105,6 +1393,22 @@
         "summary": "Gui Drag",
         "operationId": "gui_drag_gui_drag_post",
         "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
           {
             "name": "X-Muse-Token",
             "in": "header",
@@ -1160,6 +1464,22 @@
         "operationId": "gui_clipboard_get_gui_clipboard_get",
         "parameters": [
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -1201,6 +1521,22 @@
         "summary": "Gui Clipboard Set",
         "operationId": "gui_clipboard_set_gui_clipboard_post",
         "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
           {
             "name": "X-Muse-Token",
             "in": "header",
@@ -1256,6 +1592,22 @@
         "operationId": "gui_launch_gui_launch_post",
         "parameters": [
           {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
             "name": "X-Muse-Token",
             "in": "header",
             "required": false,
@@ -1309,6 +1661,22 @@
         "summary": "Gui State",
         "operationId": "gui_state_gui_state_get",
         "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
           {
             "name": "X-Muse-Token",
             "in": "header",

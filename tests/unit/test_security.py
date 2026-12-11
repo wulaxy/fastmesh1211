@@ -1,5 +1,5 @@
-from muse_agent.security import redact_args, redact_query
-from muse_agent.util import decode_bytes, truncate
+from fastmesh1211.security import redact_args, redact_query
+from fastmesh1211.util import decode_bytes, truncate
 
 
 def test_redact_args_masks_secrets():

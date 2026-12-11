@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0 - 2026-12-11
+
+- Renamed from muse-agent to **FastMesh1211** (FastMesh + naming date,
+  to stand apart from same-named projects): package `fastmesh1211`,
+  commands `fastmesh1211` / `fastmesh1211-client`, exe
+  `fastmesh1211.exe`, scheduled task `FastMesh1211`, environment
+  prefix `FASTMESH1211_*`, token header `X-FastMesh-Token`.
+- Compatibility kept: legacy `MUSE_AGENT_*` environment variables,
+  legacy `X-Muse-Token` header, and the pre-rename data directory are
+  honoured as fallbacks.
+- Positioning: a private-network API endpoint for any personal agent
+  (overlay VPN intranet + FastAPI bound to the private address only,
+  token + IP allowlist, SSH as the recovery path).
+- Added blue/white mesh-F icon (`assets/icon.svg|png|ico`), embedded
+  in the PyInstaller exe and the Inno Setup installer.
+
 ## 0.6.0 - 2026-12-11
 
 - Split the single-file service into a `src/muse_agent` package

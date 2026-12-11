@@ -1,6 +1,6 @@
 # PyInstaller spec: build on Windows with
-#   pyinstaller installer/muse-agent.spec --noconfirm
-# Produces dist/muse-agent.exe (single file, no console window).
+#   pyinstaller installer/fastmesh1211.spec --noconfirm
+# Produces dist/fastmesh1211.exe (single file, no console window).
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent
@@ -23,10 +23,11 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="muse-agent",
+    name="fastmesh1211",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
     console=False,
+    icon=str(ROOT / "assets" / "icon.ico"),
 )

@@ -1,11 +1,11 @@
 import os, time, json, urllib.request, urllib.error
-BASE = os.environ.get("MUSE_AGENT_URL", "http://127.0.0.1:8001")
-TOKEN = open(os.environ.get("MUSE_AGENT_TOKEN_FILE", os.path.expanduser("~/.config/muse-agent/token.txt"))).read().strip()
-proxy_url = os.environ.get("MUSE_AGENT_PROXY")
+BASE = os.environ.get("FASTMESH1211_URL") or os.environ.get("MUSE_AGENT_URL", "http://127.0.0.1:8001")
+TOKEN = open(os.environ.get("FASTMESH1211_TOKEN_FILE") or os.environ.get("MUSE_AGENT_TOKEN_FILE", os.path.expanduser("~/.config/fastmesh1211/token.txt"))).read().strip()
+proxy_url = os.environ.get("FASTMESH1211_PROXY") or os.environ.get("MUSE_AGENT_PROXY")
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url} if proxy_url else {}))
 
 def req(method, path, body=None, timeout=120):
-    h = {"X-Muse-Token": TOKEN}
+    h = {"X-FastMesh-Token": TOKEN}
     data = None
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -51,7 +51,7 @@ print("== screenshot ==", flush=True)
 s, b, dt = req("POST", "/screenshot", {})
 print("status", s, f"bytes={len(b)} {dt:.1f}s", flush=True)
 if s == 200:
-    path = os.path.expanduser("~/workspace/muse-agent/screenshot-test.png")
+    path = os.path.expanduser("/tmp/screenshot-test.png")
     open(path, "wb").write(b)
     print("saved", path, flush=True)
     from PIL import Image

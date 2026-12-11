@@ -1,4 +1,6 @@
-# Remove the logon scheduled task and stop the service process.
-schtasks /end /tn muse-agent 2>$null
-Unregister-ScheduledTask -TaskName "muse-agent" -Confirm:$false -ErrorAction SilentlyContinue
-Write-Host "Scheduled task 'muse-agent' removed (config/data kept)."
+# Remove the logon scheduled task (and the pre-rename muse-agent task).
+foreach ($name in @("FastMesh1211", "muse-agent")) {
+    schtasks /end /tn $name 2>$null
+    Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+}
+Write-Host "Scheduled tasks removed (config/data kept)."

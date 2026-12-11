@@ -1,4 +1,4 @@
-"""Command-line interface: muse-agent-client <command> ..."""
+"""Command-line interface: fastmesh1211-client <command> ..."""
 from __future__ import annotations
 
 import argparse
@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from .client import MuseAgentClient, MuseAgentError
+from .client import FastMesh1211Client, FastMesh1211Error
 
 
 def _print(value) -> None:
@@ -14,9 +14,9 @@ def _print(value) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="muse-agent-client", description="Control a muse-agent service")
-    parser.add_argument("--url", help="base URL (default: MUSE_AGENT_URL or http://127.0.0.1:8001)")
-    parser.add_argument("--token", help="API token (prefer MUSE_AGENT_TOKEN / token file)")
+    parser = argparse.ArgumentParser(prog="fastmesh1211-client", description="Control a FastMesh1211 service")
+    parser.add_argument("--url", help="base URL (default: FASTMESH1211_URL / legacy MUSE_AGENT_URL or http://127.0.0.1:8001)")
+    parser.add_argument("--token", help="API token (prefer FASTMESH1211_TOKEN / legacy MUSE_AGENT_TOKEN / token file)")
     parser.add_argument("--proxy", help="proxy URL for tunnelled setups; empty string disables proxies")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("health"); sub.add_parser("state"); sub.add_parser("windows")
@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-width", type=int); p.add_argument("--monitor", type=int, default=1)
     p = sub.add_parser("exec"); p.add_argument("program"); p.add_argument("args", nargs="*")
     args = parser.parse_args(argv)
-    client = MuseAgentClient(args.url, args.token, proxy=args.proxy)
+    client = FastMesh1211Client(args.url, args.token, proxy=args.proxy)
     try:
         if args.command == "health": _print(client.health())
         elif args.command == "state": _print(client.state())
@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.output).write_bytes(data)
             print(f"saved {args.output} ({len(data)} bytes)")
         elif args.command == "exec": _print(client.exec(args.program, args.args))
-    except MuseAgentError as exc:
+    except FastMesh1211Error as exc:
         print(str(exc), file=sys.stderr)
         return 1
     return 0

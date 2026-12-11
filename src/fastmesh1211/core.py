@@ -22,7 +22,7 @@ except Exception:  # pragma: no cover - optional at import time
 settings = load_settings()
 settings.ensure_dirs()
 
-logger = logging.getLogger("muse-agent")
+logger = logging.getLogger("fastmesh1211")
 logger.setLevel(logging.INFO)
 if not logger.handlers:
     _handler = RotatingFileHandler(

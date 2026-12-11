@@ -1,11 +1,11 @@
 import os, time, json, urllib.request, urllib.error
-BASE = os.environ.get("MUSE_AGENT_URL", "http://127.0.0.1:8001")
-TOKEN = open(os.environ.get("MUSE_AGENT_TOKEN_FILE", os.path.expanduser("~/.config/muse-agent/token.txt"))).read().strip()
-proxy_url = os.environ.get("MUSE_AGENT_PROXY")
+BASE = os.environ.get("FASTMESH1211_URL") or os.environ.get("MUSE_AGENT_URL", "http://127.0.0.1:8001")
+TOKEN = open(os.environ.get("FASTMESH1211_TOKEN_FILE") or os.environ.get("MUSE_AGENT_TOKEN_FILE", os.path.expanduser("~/.config/fastmesh1211/token.txt"))).read().strip()
+proxy_url = os.environ.get("FASTMESH1211_PROXY") or os.environ.get("MUSE_AGENT_PROXY")
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url} if proxy_url else {}))
 
 def req(method, path, body=None, timeout=120):
-    h = {"X-Muse-Token": TOKEN}
+    h = {"X-FastMesh-Token": TOKEN}
     data = None
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -40,7 +40,7 @@ print("notepad windows before:", len(n), flush=True)
 assert len(n) == 0
 
 print("== open notepad with fresh file arg ==", flush=True)
-d = exec_and_wait("cmd", ["/c", "start", "", "notepad.exe", r"D:\muse-agent\test\gui-test.txt"], timeout=15)
+d = exec_and_wait("cmd", ["/c", "start", "", "notepad.exe", r"D:\fastmesh1211\test\gui-test.txt"], timeout=15)
 print("open task:", d["status"], "rc:", d.get("returncode"), flush=True)
 time.sleep(3)
 n = notepads()
@@ -53,7 +53,7 @@ print("== click center + type ==", flush=True)
 s, b, dt = req("POST", "/gui/click", {"x": 960, "y": 540, "button": "left", "clicks": 1})
 print("click:", s, b.decode(), f"{dt:.1f}s", flush=True)
 time.sleep(1)
-s, b, dt = req("POST", "/gui/type", {"text": "muse-agent GUI test 你好"})
+s, b, dt = req("POST", "/gui/type", {"text": "fastmesh1211 GUI test 你好"})
 print("type:", s, b.decode(), f"{dt:.1f}s", flush=True)
 s, b, dt = req("POST", "/gui/key", {"key": "enter"})
 print("enter:", s, b.decode(), f"{dt:.1f}s", flush=True)
@@ -63,7 +63,7 @@ print("type2:", s, b.decode(), f"{dt:.1f}s", flush=True)
 print("== screenshot ==", flush=True)
 s, b, dt = req("POST", "/screenshot", {})
 print("status", s, f"bytes={len(b)} {dt:.1f}s", flush=True)
-path = os.path.expanduser("~/workspace/muse-agent/screenshot-notepad.png")
+path = os.path.expanduser("/tmp/screenshot-notepad.png")
 open(path, "wb").write(b)
 print("saved", path, flush=True)
 

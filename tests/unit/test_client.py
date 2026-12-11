@@ -1,6 +1,6 @@
 import json
 
-from muse_agent.client import MuseAgentClient
+from fastmesh1211.client import FastMesh1211Client
 
 
 class FakeResponse:
@@ -17,9 +17,9 @@ class FakeOpener:
 
 
 def test_client_builds_authenticated_request():
-    client = MuseAgentClient("http://127.0.0.1:8001/", "secret-token", proxy="")
+    client = FastMesh1211Client("http://127.0.0.1:8001/", "secret-token", proxy="")
     fake = FakeOpener()
     client._opener = fake
     assert client.health() == {"status": "ok"}
     assert fake.request.full_url == "http://127.0.0.1:8001/health"
-    assert fake.request.headers["X-muse-token"] == "secret-token"
+    assert fake.request.headers["X-fastmesh-token"] == "secret-token"

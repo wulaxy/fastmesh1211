@@ -1,4 +1,4 @@
-"""Console entry point: python -m muse_agent / muse-agent."""
+"""Console entry point: python -m fastmesh1211 / fastmesh1211."""
 from __future__ import annotations
 
 import ctypes
@@ -19,17 +19,17 @@ def main() -> None:
     if sys.platform == "win32":
         try:
             mutex = ctypes.windll.kernel32.CreateMutexW(
-                None, False, f"Local\\muse-agent-{settings.port}-singleton"
+                None, False, f"Local\\FastMesh1211-{settings.port}-singleton"
             )
             if ctypes.windll.kernel32.GetLastError() == 183:
-                logger.error("another muse-agent instance is already running; exiting")
+                logger.error("another FastMesh1211 instance is already running; exiting")
                 return
         except Exception:
             mutex = None
     import uvicorn
 
     logger.info(
-        "muse-agent %s starting on %s:%d allowed_ips=%s",
+        "FastMesh1211 %s starting on %s:%d allowed_ips=%s",
         __version__,
         settings.host,
         settings.port,

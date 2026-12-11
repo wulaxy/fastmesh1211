@@ -18,7 +18,7 @@ from .tasks import router as tasks_router
 
 def create_app() -> FastAPI:
     app = FastAPI(
-        title="muse-agent",
+        title="FastMesh1211",
         version=__version__,
         docs_url=None,
         redoc_url=None,

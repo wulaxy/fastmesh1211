@@ -15,7 +15,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+def _env(env, name: str) -> str | None:
+    """FASTMESH1211_<name>, falling back to legacy MUSE_AGENT_<name>."""
+    return env.get(f"FASTMESH1211_{name}") or env.get(f"MUSE_AGENT_{name}")
+
+
 def _default_data_dir() -> Path:
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        return Path(local_app_data) / "FastMesh1211"
+    return Path.home() / ".local" / "share" / "fastmesh1211"
+
+
+def _legacy_data_dir() -> Path:
+    # Pre-rename (muse-agent) data location, read as a migration fallback.
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         return Path(local_app_data) / "muse-agent"
@@ -24,7 +37,7 @@ def _default_data_dir() -> Path:
 
 def _candidate_config_paths() -> list[Path]:
     paths: list[Path] = []
-    env = os.environ.get("MUSE_AGENT_CONFIG")
+    env = _env(os.environ, "CONFIG")
     if env:
         paths.append(Path(env).expanduser())
     paths.append(Path.cwd() / "config.json")
@@ -32,6 +45,7 @@ def _candidate_config_paths() -> list[Path]:
         paths.append(Path(sys.executable).resolve().parent / "config.json")
     paths.append(Path(__file__).resolve().parents[2] / "config.json")
     paths.append(_default_data_dir() / "config.json")
+    paths.append(_legacy_data_dir() / "config.json")
     # De-duplicate while preserving order.
     seen: set[str] = set()
     out: list[Path] = []
@@ -92,7 +106,7 @@ def load_settings(
     environ: dict[str, str] | None = None,
 ) -> Settings:
     env = os.environ if environ is None else environ
-    path = find_config_path(config_path or env.get("MUSE_AGENT_CONFIG"))
+    path = find_config_path(config_path or _env(env, "CONFIG"))
     raw: dict = {}
     if path is not None and path.is_file():
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -100,21 +114,21 @@ def load_settings(
             raise ValueError(f"config file must contain a JSON object: {path}")
     base = path.parent if path is not None else _default_data_dir()
 
-    allowed_raw = env.get("MUSE_AGENT_ALLOWED_IPS")
+    allowed_raw = _env(env, "ALLOWED_IPS")
     if allowed_raw is not None:
         allowed = {item.strip() for item in allowed_raw.split(",") if item.strip()}
     else:
         allowed = set(raw.get("allowed_ips") or [])
 
     settings = Settings(
-        host=env.get("MUSE_AGENT_HOST") or raw.get("host") or "127.0.0.1",
-        port=int(env.get("MUSE_AGENT_PORT") or raw.get("port") or 8001),
-        token=env.get("MUSE_AGENT_TOKEN") or raw.get("token") or "",
+        host=_env(env, "HOST") or raw.get("host") or "127.0.0.1",
+        port=int(_env(env, "PORT") or raw.get("port") or 8001),
+        token=_env(env, "TOKEN") or raw.get("token") or "",
         allowed_ips=allowed,
-        data_dir=_resolve_path(env.get("MUSE_AGENT_DATA_DIR") or raw.get("data_dir"), base) or base,
-        log_dir=_resolve_path(env.get("MUSE_AGENT_LOG_DIR") or raw.get("log_dir"), base),
-        tasks_dir=_resolve_path(env.get("MUSE_AGENT_TASKS_DIR") or raw.get("tasks_dir"), base),
-        token_file=_resolve_path(env.get("MUSE_AGENT_TOKEN_FILE") or raw.get("token_file"), base),
+        data_dir=_resolve_path(_env(env, "DATA_DIR") or raw.get("data_dir"), base) or base,
+        log_dir=_resolve_path(_env(env, "LOG_DIR") or raw.get("log_dir"), base),
+        tasks_dir=_resolve_path(_env(env, "TASKS_DIR") or raw.get("tasks_dir"), base),
+        token_file=_resolve_path(_env(env, "TOKEN_FILE") or raw.get("token_file"), base),
         config_path=path,
     )
     if not settings.token and settings.token_file and settings.token_file.is_file():

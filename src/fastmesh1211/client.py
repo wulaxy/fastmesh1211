@@ -1,4 +1,4 @@
-"""Small stdlib-only Python client for muse-agent."""
+"""Small stdlib-only Python client for FastMesh1211."""
 from __future__ import annotations
 
 import json
@@ -10,18 +10,20 @@ from pathlib import Path
 from typing import Any
 
 
-class MuseAgentError(RuntimeError):
+class FastMesh1211Error(RuntimeError):
     def __init__(self, status: int, body: str):
-        super().__init__(f"muse-agent request failed: HTTP {status}: {body[:300]}")
+        super().__init__(f"FastMesh1211 request failed: HTTP {status}: {body[:300]}")
         self.status = status
         self.body = body
 
 
-class MuseAgentClient:
-    """Client for a muse-agent service.
+class FastMesh1211Client:
+    """Client for a FastMesh1211 service.
 
-    Token resolution: explicit argument > MUSE_AGENT_TOKEN >
-    MUSE_AGENT_TOKEN_FILE > ~/.config/muse-agent/token.txt.
+    Token resolution: explicit argument > FASTMESH1211_TOKEN >
+    FASTMESH1211_TOKEN_FILE > ~/.config/fastmesh1211/token.txt.
+    Legacy MUSE_AGENT_* variables and the pre-rename token path are
+    honoured as fallbacks.
     A proxy can be supplied for tunnelled setups; by default the
     environment proxy is honoured by urllib.
     """
@@ -34,12 +36,13 @@ class MuseAgentClient:
         proxy: str | None = None,
         timeout: float = 60,
     ):
-        self.base_url = (base_url or os.environ.get("MUSE_AGENT_URL") or "http://127.0.0.1:8001").rstrip("/")
+        self.base_url = (base_url or (os.environ.get("FASTMESH1211_URL") or os.environ.get("MUSE_AGENT_URL")) or "http://127.0.0.1:8001").rstrip("/")
         if token is None:
-            token = os.environ.get("MUSE_AGENT_TOKEN")
+            token = os.environ.get("FASTMESH1211_TOKEN") or os.environ.get("MUSE_AGENT_TOKEN")
         if not token:
-            token_file = os.environ.get("MUSE_AGENT_TOKEN_FILE")
+            token_file = os.environ.get("FASTMESH1211_TOKEN_FILE") or os.environ.get("MUSE_AGENT_TOKEN_FILE")
             candidates = [Path(token_file)] if token_file else [
+                Path.home() / ".config" / "fastmesh1211" / "token.txt",
                 Path.home() / ".config" / "muse-agent" / "token.txt",
                 Path.cwd() / "token.txt",
             ]
@@ -59,7 +62,7 @@ class MuseAgentClient:
             self._opener = urllib.request.build_opener()
 
     def request(self, method: str, path: str, body: Any = None, *, raw: bool = False):
-        headers = {"X-Muse-Token": self.token}
+        headers = {"X-FastMesh-Token": self.token}
         data = None
         if body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -69,7 +72,7 @@ class MuseAgentClient:
             with self._opener.open(req, timeout=self.timeout) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as exc:
-            raise MuseAgentError(exc.code, exc.read().decode("utf-8", "replace")) from exc
+            raise FastMesh1211Error(exc.code, exc.read().decode("utf-8", "replace")) from exc
         if raw:
             return payload
         return json.loads(payload.decode("utf-8")) if payload else {}

@@ -1,12 +1,25 @@
-# muse-agent
+# FastMesh1211
 
-Authenticated remote execution and GUI control service for Windows.
-An agent (or script) on another machine can run commands, transfer files,
-take screenshots and operate the desktop through a small HTTP API —
-without giving it an interactive remote-desktop session.
+**给个人 Agent 的私有内网接口。**
 
-> Name note: `muse-agent` is a working title. Rename before any public
-> release to avoid trademark collisions.
+FastMesh1211 把一台 Windows 电脑变成个人 Agent 可调用的 HTTP API：
+Agent 在云端或另一台机器上思考，FastMesh1211 在本地执行——跑命令、
+传文件、截图、操作桌面 GUI。
+
+方案三层，缺一不可：
+
+1. **Overlay VPN 组内网**：Tailscale、ZeroTier、WireGuard、Headscale
+   等任意一种，把 Agent 所在机器和这台电脑放进同一张私有虚拟内网。
+2. **FastAPI 只绑内网**：服务只监听内网地址（或回环），公网不开任何
+   端口；再加 Token 鉴权和来源 IP 白名单。
+3. **SSH 兜底**：服务停了，用 SSH 登录把计划任务重新唤醒。
+
+不绑任何 Agent 平台：只要能发 HTTP 请求、进得了你的私有内网，
+任何个人 Agent（云端助理、自托管 Agent、脚本）都能接入。
+
+> 1211 是定名日期后缀，用于和同名项目区分。本项目原名 muse-agent，
+> 0.7.0 起改名；旧环境变量 `MUSE_AGENT_*` 和旧请求头 `X-Muse-Token`
+> 仍兼容，新代码请用 `FASTMESH1211_*` 和 `X-FastMesh-Token`。
 
 ## Security model — read this first
 
@@ -15,9 +28,11 @@ without giving it an interactive remote-desktop session.
 - Default bind is `127.0.0.1` only. To reach it from another machine,
   bind a private-network address explicitly (for example a Tailscale
   address) and set `allowed_ips`. Never bind `0.0.0.0` on an untrusted
-  network; there is no TLS in the service itself.
-- Every route except `GET /health` requires `X-Muse-Token`.
-  `/docs`, `/redoc`, `/openapi.json` are disabled at runtime.
+  network; there is no TLS in the service itself — the overlay VPN
+  provides the encrypted transport.
+- Every route except `GET /health` requires `X-FastMesh-Token`
+  (legacy `X-Muse-Token` also accepted). `/docs`, `/redoc`,
+  `/openapi.json` are disabled at runtime.
 - The service runs with **normal privileges** in the user's logon
   session. It cannot interact with UAC secure-desktop prompts, the lock
   screen, or elevated foreground windows (Windows UIPI). That is by
@@ -29,11 +44,12 @@ without giving it an interactive remote-desktop session.
 
 ### Windows installer / portable exe
 
-Build or download `muse-agent.exe`, put it in a folder, run it once.
+Build or download `fastmesh1211.exe`, put it in a folder, run it once.
 First run creates `config.json`-adjacent data (`logs/`, `tasks/`,
 `token.txt`) — see Configuration. `installer/install-task.ps1`
-registers a logon scheduled task; `installer/muse-agent.iss` builds a
-per-user Inno Setup installer (no admin required).
+registers a logon scheduled task named `FastMesh1211`;
+`installer/fastmesh1211.iss` builds a per-user Inno Setup installer
+(no admin required).
 
 ### From source
 
@@ -43,15 +59,18 @@ py -m venv .venv
 .venv\Scripts\python app.py
 ```
 
-Or `pip install .` and run `muse-agent`.
+Or `pip install .` and run `fastmesh1211`.
 
 ## Configuration
 
-Config file search order: `$MUSE_AGENT_CONFIG`, `./config.json`,
-next to the exe, then `%LOCALAPPDATA%\muse-agent\config.json`.
-Environment variables (`MUSE_AGENT_HOST`, `_PORT`, `_TOKEN`,
-`_ALLOWED_IPS` comma-separated, `_DATA_DIR`, `_LOG_DIR`, `_TASKS_DIR`,
-`_TOKEN_FILE`) override the file. See `config.example.json`.
+Config file search order: `$FASTMESH1211_CONFIG`, `./config.json`,
+next to the exe, then `%LOCALAPPDATA%\FastMesh1211\config.json`
+(pre-rename `%LOCALAPPDATA%\muse-agent\config.json` is read as a
+migration fallback). Environment variables (`FASTMESH1211_HOST`,
+`_PORT`, `_TOKEN`, `_ALLOWED_IPS` comma-separated, `_DATA_DIR`,
+`_LOG_DIR`, `_TASKS_DIR`, `_TOKEN_FILE`) override the file; the legacy
+`MUSE_AGENT_*` prefix is honoured when the new one is unset.
+See `config.example.json`.
 
 ```json
 {
@@ -66,14 +85,18 @@ Empty `token` on first run generates one and stores it in
 `token.txt` under the data directory. Legacy configs with only
 `host`/`port`/`token`/`allowed_ips` keep working unchanged.
 
+For the overlay setup, set `host` to the machine's private-network
+address (for example its Tailscale `100.x` address) and `allowed_ips`
+to the agent machine's private address plus `127.0.0.1`.
+
 ## Use
 
 ```bash
-muse-agent-client health
-muse-agent-client state
-muse-agent-client windows
-muse-agent-client focus --process notepad.exe
-muse-agent-client screenshot shot.jpg --max-width 1280
+fastmesh1211-client health
+fastmesh1211-client state
+fastmesh1211-client windows
+fastmesh1211-client focus --process notepad.exe
+fastmesh1211-client screenshot shot.jpg --max-width 1280
 ```
 
 Python client and full route list: [docs/API.md](docs/API.md).
@@ -86,9 +109,9 @@ unlock / confirm the UAC prompt.
 
 ## Recovery
 
-No watchdog by design. If the service is stopped, start the scheduled
-task again (`schtasks /run /tn muse-agent`) or relaunch the exe, then
-probe `GET /health`. Logs are in `<data_dir>/logs/agent.log`.
+No watchdog by design. If the service is stopped, SSH in and start the
+scheduled task again (`schtasks /run /tn FastMesh1211`) or relaunch the
+exe, then probe `GET /health`. Logs are in `<data_dir>/logs/agent.log`.
 To stop it, end the task and kill the listening process tree
 (`netstat -ano | findstr :8001`, then `taskkill /PID <pid> /F /T`).
 
@@ -98,8 +121,11 @@ To stop it, end the task and kill the listening process tree
 pip install -e ".[dev]"
 pytest            # unit tests (tests/unit)
 python scripts/generate_openapi.py
-pyinstaller installer/muse-agent.spec --noconfirm   # Windows only
+pyinstaller installer/fastmesh1211.spec --noconfirm   # Windows only
 ```
+
+Icon source and renders live in `assets/` (`icon.svg`, `icon.png`,
+multi-size `icon.ico` embedded in the exe and the installer).
 
 Real-desktop integration scripts live in `tests/integration/` and are
 not run by default. Personal deployment helpers belong in `local/`

@@ -1,7 +1,7 @@
 @echo off
 cd /d %~dp0
-if exist muse-agent.exe (
-  muse-agent.exe
+if exist fastmesh1211.exe (
+  fastmesh1211.exe
 ) else (
   .venv\Scripts\pythonw.exe app.py
 )

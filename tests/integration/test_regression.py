@@ -1,11 +1,11 @@
 import os, time, json, urllib.request, urllib.error
-BASE = os.environ.get("MUSE_AGENT_URL", "http://127.0.0.1:8001")
-TOKEN = open(os.environ.get("MUSE_AGENT_TOKEN_FILE", os.path.expanduser("~/.config/muse-agent/token.txt"))).read().strip()
-proxy_url = os.environ.get("MUSE_AGENT_PROXY")
+BASE = os.environ.get("FASTMESH1211_URL") or os.environ.get("MUSE_AGENT_URL", "http://127.0.0.1:8001")
+TOKEN = open(os.environ.get("FASTMESH1211_TOKEN_FILE") or os.environ.get("MUSE_AGENT_TOKEN_FILE", os.path.expanduser("~/.config/fastmesh1211/token.txt"))).read().strip()
+proxy_url = os.environ.get("FASTMESH1211_PROXY") or os.environ.get("MUSE_AGENT_PROXY")
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url} if proxy_url else {}))
 
 def req(method, path, body=None, timeout=120):
-    h = {"X-Muse-Token": TOKEN}
+    h = {"X-FastMesh-Token": TOKEN}
     data = None
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -42,6 +42,6 @@ for _ in range(20):
     time.sleep(1)
 print("== desktop screenshot now ==", flush=True)
 s, b = req("POST", "/screenshot", {})
-open(os.path.expanduser("~/workspace/muse-agent/screenshot-desktop-after.png"), "wb").write(b)
+open(os.path.expanduser("/tmp/screenshot-desktop-after.png"), "wb").write(b)
 print("saved desktop-after, bytes", len(b), flush=True)
 print("REGRESSION DONE", flush=True)

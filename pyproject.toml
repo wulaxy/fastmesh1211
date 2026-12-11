@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "muse-agent"
-version = "0.6.0"
-description = "Authenticated remote execution and GUI control service for Windows"
+name = "fastmesh1211"
+version = "0.7.0"
+description = "FastMesh1211: a private-network API endpoint that lets a personal agent operate a Windows PC"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -23,8 +23,8 @@ dependencies = [
 dev = ["pytest>=8", "httpx>=0.27", "pyinstaller>=6"]
 
 [project.scripts]
-muse-agent = "muse_agent.__main__:main"
-muse-agent-client = "muse_agent.cli:main"
+fastmesh1211 = "fastmesh1211.__main__:main"
+fastmesh1211-client = "fastmesh1211.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -35,6 +35,11 @@ def redact_query(qs: str) -> str:
     return "?"+"&".join(parts)
 
 
-async def require_token(x_muse_token: str | None = Header(default=None, alias="X-Muse-Token")):
-    if not settings.token or not x_muse_token or not secrets.compare_digest(x_muse_token, settings.token):
+async def require_token(
+    x_fastmesh_token: str | None = Header(default=None, alias="X-FastMesh-Token"),
+    x_legacy_token: str | None = Header(default=None, alias="X-Muse-Token"),
+):
+    # X-Muse-Token is the pre-rename header, kept for compatibility.
+    supplied = x_fastmesh_token or x_legacy_token
+    if not settings.token or not supplied or not secrets.compare_digest(supplied, settings.token):
         raise HTTPException(status_code=401, detail="unauthorized")

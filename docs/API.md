@@ -1,7 +1,8 @@
-# API
+# FastMesh1211 API
 
 Base URL is wherever the service is bound (default `http://127.0.0.1:8001`).
-Every route except `GET /health` requires header `X-Muse-Token: <token>`.
+Every route except `GET /health` requires header `X-FastMesh-Token: <token>`
+(legacy `X-Muse-Token` also accepted).
 If `allowed_ips` is configured, other source IPs get `403`.
 Runtime `/docs`, `/redoc` and `/openapi.json` are disabled; the offline
 schema is in `openapi.json` next to this file.
@@ -55,20 +56,21 @@ minimise it or ask the user to click the target window first.
 ## Python client and CLI
 
 ```python
-from muse_agent.client import MuseAgentClient
-client = MuseAgentClient("http://127.0.0.1:8001", token="...")
+from fastmesh1211.client import FastMesh1211Client
+client = FastMesh1211Client("http://127.0.0.1:8001", token="...")
 print(client.state())
 print(client.windows())
 client.click(960, 540)
 ```
 
 ```bash
-muse-agent-client --url http://127.0.0.1:8001 health
-muse-agent-client windows
-muse-agent-client focus --process notepad.exe
-muse-agent-client screenshot shot.jpg --max-width 1280
-muse-agent-client launch notepad.exe --wait-title Notepad
+fastmesh1211-client --url http://127.0.0.1:8001 health
+fastmesh1211-client windows
+fastmesh1211-client focus --process notepad.exe
+fastmesh1211-client screenshot shot.jpg --max-width 1280
+fastmesh1211-client launch notepad.exe --wait-title Notepad
 ```
 
-Token resolution for the client: `--token` > `MUSE_AGENT_TOKEN` >
-`MUSE_AGENT_TOKEN_FILE` > `~/.config/muse-agent/token.txt` > `./token.txt`.
+Token resolution for the client: `--token` > `FASTMESH1211_TOKEN` >
+`FASTMESH1211_TOKEN_FILE` > `~/.config/fastmesh1211/token.txt` > `./token.txt`
+(legacy `MUSE_AGENT_*` variables and token path honoured as fallbacks).
