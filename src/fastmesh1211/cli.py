@@ -31,6 +31,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--format", default="jpeg"); p.add_argument("--quality", type=int, default=80)
     p.add_argument("--max-width", type=int); p.add_argument("--monitor", type=int, default=1)
     p = sub.add_parser("exec"); p.add_argument("program"); p.add_argument("args", nargs="*")
+    p.add_argument("--stream", action="store_true", help="stream output live (NDJSON events)")
+    p.add_argument("--timeout", type=int, default=300)
+    p = sub.add_parser("elements")
+    p.add_argument("--hwnd", type=int); p.add_argument("--title"); p.add_argument("--process")
+    p.add_argument("--max-depth", type=int, default=6)
+    p.add_argument("--max-elements", type=int, default=500)
+    p.add_argument("--name"); p.add_argument("--automation-id"); p.add_argument("--control-type")
+    for _cmd in ("element-click", "element-focus"):
+        p = sub.add_parser(_cmd)
+        p.add_argument("--hwnd", type=int); p.add_argument("--title"); p.add_argument("--process")
+        p.add_argument("--name"); p.add_argument("--name-contains", action="store_true")
+        p.add_argument("--automation-id"); p.add_argument("--control-type")
+    p = sub.add_parser("upload"); p.add_argument("local"); p.add_argument("remote")
+    p.add_argument("--chunk-size", type=int, default=256 * 1024)
+    p = sub.add_parser("download"); p.add_argument("remote"); p.add_argument("local")
+    p = sub.add_parser("stat"); p.add_argument("path"); p.add_argument("--sha256", action="store_true")
     args = parser.parse_args(argv)
     client = FastMesh1211Client(args.url, args.token, proxy=args.proxy)
     try:
@@ -50,7 +66,41 @@ def main(argv: list[str] | None = None) -> int:
             data = client.screenshot(format=args.format, quality=args.quality, max_width=args.max_width, monitor=args.monitor)
             Path(args.output).write_bytes(data)
             print(f"saved {args.output} ({len(data)} bytes)")
-        elif args.command == "exec": _print(client.exec(args.program, args.args))
+        elif args.command == "exec":
+            if args.stream:
+                exit_code = 0
+                for event in client.exec_stream(args.program, args.args,
+                                                timeout=args.timeout):
+                    if event["type"] in ("stdout", "stderr"):
+                        print(event["line"], flush=True,
+                              file=sys.stderr if event["type"] == "stderr" else sys.stdout)
+                    elif event["type"] == "exit":
+                        exit_code = event["returncode"] or 0
+                        if event.get("error"):
+                            print(event["error"], file=sys.stderr)
+                return exit_code
+            _print(client.exec(args.program, args.args, timeout=args.timeout))
+        elif args.command == "elements":
+            _print(client.elements(hwnd=args.hwnd, title_contains=args.title,
+                                   process=args.process, max_depth=args.max_depth,
+                                   max_elements=args.max_elements, name=args.name,
+                                   automation_id=args.automation_id,
+                                   control_type=args.control_type))
+        elif args.command in ("element-click", "element-focus"):
+            criteria = {"hwnd": args.hwnd, "title_contains": args.title,
+                        "process": args.process, "name": args.name,
+                        "name_contains": args.name_contains,
+                        "automation_id": args.automation_id,
+                        "control_type": args.control_type}
+            fn = client.element_click if args.command == "element-click" else client.element_focus
+            _print(fn(**criteria))
+        elif args.command == "upload":
+            _print(client.upload_resumable(args.local, args.remote,
+                                           chunk_size=args.chunk_size))
+        elif args.command == "download":
+            _print(client.download_resumable(args.remote, args.local))
+        elif args.command == "stat":
+            _print(client.file_stat(args.path, sha256=args.sha256))
     except FastMesh1211Error as exc:
         print(str(exc), file=sys.stderr)
         return 1

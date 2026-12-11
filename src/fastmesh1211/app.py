@@ -14,6 +14,7 @@ from .screenshot import router as screenshot_router
 from .security import redact_query
 from .system import router as system_router
 from .tasks import router as tasks_router
+from .uia import router as uia_router
 
 
 def create_app() -> FastAPI:
@@ -56,6 +57,7 @@ def create_app() -> FastAPI:
     app.include_router(system_router)
     app.include_router(screenshot_router)
     app.include_router(gui_router)
+    app.include_router(uia_router)
     return app
 
 

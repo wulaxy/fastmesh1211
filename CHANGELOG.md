@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.0 - 2026-12-11
+
+- GUI element location via Windows UI Automation (`uiautomation`
+  package): `GET /gui/elements` enumerates a window's element tree
+  (name/control_type/automation_id/rect/enabled, depth and count
+  capped), `POST /gui/element/click` and `/gui/element/focus` act by
+  name/automation_id/control_type (Invoke pattern first, coordinate
+  fallback; 404 absent, 409 with candidates when ambiguous, 403 for
+  elevated windows). Prefer elements over screenshot coordinates.
+- Streaming command output: `POST /exec/stream` returns NDJSON events
+  (start/stdout/stderr/heartbeat/exit) as lines are printed; the task
+  is persisted like a normal `/exec`, timeout and client disconnect
+  kill the process tree. Client `exec_stream`, CLI `exec --stream`,
+  MCP `exec_stream` (collected transcript).
+- Resumable file transfer: chunked upload sessions
+  (`/files/upload-session/*`, keyed by path+size+sha256 so re-init
+  resumes, per-chunk and whole-file SHA256 verification, 7-day
+  expiry), `Range` support on `/files/download` (206), and
+  `GET /files/stat`. Client/CLI `upload`/`download` resume
+  automatically.
+
 ## 0.7.1 - 2026-12-11
 
 - Agent integration layer: `SKILL.md` (agent-readable skill),

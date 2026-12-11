@@ -48,6 +48,27 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
     def file_upload(path: str, base64_content: str) -> dict:
         return client.file_upload_raw(path, base64.b64decode(base64_content))
 
+    def exec_stream(program: str, args: list | None = None,
+                    cwd: str | None = None, timeout: int = 300) -> dict:
+        # MCP tool calls return once, so the stream is collected into a
+        # transcript; use the HTTP /exec/stream or the CLI --stream for
+        # truly incremental output.
+        events = list(client.exec_stream(program, args or [], cwd=cwd,
+                                         timeout=timeout))
+        exit_event = next((e for e in reversed(events)
+                           if e["type"] == "exit"), {})
+        return {
+            "task_id": exit_event.get("task_id"),
+            "returncode": exit_event.get("returncode"),
+            "status": exit_event.get("status"),
+            "error": exit_event.get("error"),
+            "stdout": "\n".join(e["line"] for e in events
+                                 if e["type"] == "stdout"),
+            "stderr": "\n".join(e["line"] for e in events
+                                 if e["type"] == "stderr"),
+            "events": len(events),
+        }
+
     return {
         "health": client.health,
         "state": client.state,
@@ -70,6 +91,11 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "files_list": client.files_list,
         "file_download": file_download,
         "file_upload": file_upload,
+        "elements": client.elements,
+        "element_click": lambda **kw: client.element_click(**kw),
+        "element_focus": lambda **kw: client.element_focus(**kw),
+        "exec_stream": exec_stream,
+        "file_stat": client.file_stat,
     }
 
 
@@ -94,7 +120,12 @@ TOOL_DESCRIPTIONS = {
     "task": "Status and output of an exec task by task_id.",
     "files_list": "List a directory on the PC.",
     "file_download": "Download a small file as base64. Large files: do not push through the tunnel.",
-    "file_upload": "Upload a small file from base64 content. Large files: use another channel.",
+    "file_upload": "Upload a small file from base64 content. Large files: resumable chunked upload via the Python client/CLI, or another channel.",
+    "elements": "Enumerate UI Automation elements of a window (hwnd/title_contains/process): name, control_type, automation_id, rect, enabled. Prefer this over screenshot coordinates. Elevated windows return 403.",
+    "element_click": "Click a UI element by name/automation_id/control_type within a window (Invoke pattern first, coordinate fallback). 404 if absent, 409 with candidates if ambiguous.",
+    "element_focus": "Give keyboard focus to a UI element by name/automation_id/control_type within a window.",
+    "exec_stream": "Run a program and collect its streamed output into a transcript (MCP returns once; HTTP /exec/stream or CLI --stream is incremental).",
+    "file_stat": "Stat a file/dir on the PC (size, mtime, optional sha256).",
 }
 
 

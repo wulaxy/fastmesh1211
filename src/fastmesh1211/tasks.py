@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+import queue
 import subprocess
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .core import logger, psutil, settings
@@ -197,3 +200,176 @@ def get_task(task_id: str):
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
     return task.to_dict()
+
+
+# ------------------------------------------------------------ streaming
+
+class ExecStreamRequest(ExecRequest):
+    heartbeat_seconds: float = 5.0
+
+
+def _stream_events(req: ExecStreamRequest):
+    """Yield NDJSON event dicts for one streamed command.
+
+    Events: start {task_id,pid} · stdout/stderr {line} · heartbeat ·
+    exit {returncode,status,error} · error {error}. The task is also
+    persisted like a normal /exec task, so GET /tasks/{id} works after
+    (or during) the stream. If the client disconnects, the generator is
+    closed and the process tree is killed rather than left running
+    unattended; the same happens on timeout.
+    """
+    task_id = uuid.uuid4().hex[:16]
+    task = TaskInfo(task_id, req.program, req.args, req.cwd,
+                    req.timeout or 300)
+    with TASKS_LOCK:
+        TASKS[task_id] = task
+    task.save()
+    heartbeat = max(1.0, min(60.0, float(req.heartbeat_seconds or 5.0)))
+    seq = 0
+
+    def event(kind: str, **fields) -> dict:
+        nonlocal seq
+        seq += 1
+        return {"seq": seq, "type": kind,
+                "ts": datetime.now(timezone.utc).isoformat(), **fields}
+
+    logger.info("exec stream start task=%s program=%s args=%s cwd=%s",
+                task_id, req.program, redact_args(req.args), req.cwd)
+    try:
+        proc = subprocess.Popen(
+            [req.program, *req.args], cwd=req.cwd, shell=False,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            close_fds=True)
+    except FileNotFoundError:
+        task.status = "failed"
+        task.error = f"program not found: {req.program}"
+        task.finished_at = datetime.now(timezone.utc).isoformat()
+        task.save()
+        yield event("error", task_id=task_id, error=task.error)
+        yield event("exit", task_id=task_id, returncode=None,
+                    status="failed", error=task.error)
+        return
+    except Exception as exc:
+        task.status = "failed"
+        task.error = str(exc)
+        task.finished_at = datetime.now(timezone.utc).isoformat()
+        task.save()
+        yield event("error", task_id=task_id, error=task.error)
+        yield event("exit", task_id=task_id, returncode=None,
+                    status="failed", error=task.error)
+        return
+
+    task.pid = proc.pid
+    task.status = "running"
+    task.save()
+    lines: queue.Queue = queue.Queue()
+
+    def reader(stream, kind: str) -> None:
+        try:
+            for raw in iter(stream.readline, b""):
+                lines.put((kind, decode_bytes(raw).rstrip("\r\n")))
+        except Exception:
+            pass
+        finally:
+            lines.put((kind, None))  # EOF sentinel
+
+    threads = [threading.Thread(target=reader, args=(proc.stdout, "stdout"),
+                                 daemon=True),
+               threading.Thread(target=reader, args=(proc.stderr, "stderr"),
+                                 daemon=True)]
+    for thread in threads:
+        thread.start()
+
+    deadline = time.monotonic() + task.timeout
+    open_streams = 2
+    timed_out = False
+    disconnected = False
+    try:
+        yield event("start", task_id=task_id, pid=proc.pid)
+        while open_streams > 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if timed_out:
+                    break  # grace period over; pipes held by a survivor
+                timed_out = True
+                _kill_tree(proc)
+                deadline = time.monotonic() + 5  # drain grace period
+                remaining = 5
+            try:
+                kind, line = lines.get(timeout=min(heartbeat, remaining))
+            except queue.Empty:
+                if proc.poll() is not None and lines.empty():
+                    break
+                yield event("heartbeat", task_id=task_id)
+                continue
+            if line is None:
+                open_streams -= 1
+                continue
+            if kind == "stdout":
+                task.stdout += line + "\n"
+            else:
+                task.stderr += line + "\n"
+            yield event(kind, task_id=task_id, line=line)
+    except GeneratorExit:
+        # Client went away mid-stream: do not leave the command running.
+        disconnected = True
+        if proc.poll() is None:
+            _kill_tree(proc)
+        raise
+    finally:
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            _kill_tree(proc)
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        task.returncode = proc.returncode
+        if timed_out:
+            task.status = "failed"
+            task.error = (f"timeout after {task.timeout}s "
+                          "(process tree killed)")
+        elif disconnected:
+            task.status = "failed"
+            task.error = "client disconnected (process tree killed)"
+        else:
+            task.status = "done" if proc.returncode == 0 else "failed"
+        task.finished_at = datetime.now(timezone.utc).isoformat()
+        try:
+            (settings.tasks_dir / f"{task_id}.stdout.txt").write_text(
+                task.stdout, encoding="utf-8")
+            (settings.tasks_dir / f"{task_id}.stderr.txt").write_text(
+                task.stderr, encoding="utf-8")
+        except Exception:
+            pass
+        task.save()
+        logger.info("exec stream finish task=%s status=%s returncode=%s",
+                    task_id, task.status, task.returncode)
+    yield event("exit", task_id=task_id, returncode=task.returncode,
+                status=task.status, error=task.error)
+
+
+@router.post("/exec/stream", dependencies=[Depends(require_token)])
+def exec_stream(req: ExecStreamRequest):
+    """Stream a command's output as NDJSON (one JSON object per line).
+
+    Long-lived response: stdout/stderr lines arrive as they are printed,
+    a heartbeat event is emitted every ``heartbeat_seconds`` while the
+    command is silent, and a final exit event carries the return code.
+    Detached mode does not apply here; use POST /exec for GUI programs.
+    """
+    if req.detached:
+        raise HTTPException(
+            status_code=400,
+            detail="detached is not supported for /exec/stream; use /exec")
+
+    def body():
+        for item in _stream_events(req):
+            yield json.dumps(item, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        body(), media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

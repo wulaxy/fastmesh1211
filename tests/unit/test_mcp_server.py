@@ -32,6 +32,16 @@ class FakeClient:
     def file_upload_raw(self, path, data, gzip=False):
         return {"path": path, "size": len(data)}
     def screenshot(self, **params): return b"\xff\xd8fake-jpeg"
+    def elements(self, **kwargs): return {"elements": []}
+    def element_click(self, **kwargs): return {"method": "invoke"}
+    def element_focus(self, **kwargs): return {"focused": True}
+    def exec_stream(self, program, args=None, cwd=None, timeout=300,
+                    heartbeat_seconds=5.0):
+        yield {"type": "start", "task_id": "t2"}
+        yield {"type": "stdout", "line": "hi"}
+        yield {"type": "exit", "task_id": "t2", "returncode": 0,
+               "status": "done", "error": None}
+    def file_stat(self, path, sha256=False): return {"path": path, "size": 5}
 
 
 def test_tool_mapping_covers_descriptions():
@@ -40,6 +50,9 @@ def test_tool_mapping_covers_descriptions():
     assert tools["health"]() == {"status": "ok"}
     assert tools["state"]()["state"] == "normal"
     assert tools["key"](["ctrl", "c"]) == {"keys": ["ctrl", "c"]}
+    assert tools["element_click"](name="OK") == {"method": "invoke"}
+    streamed = tools["exec_stream"]("prog")
+    assert streamed["stdout"] == "hi" and streamed["returncode"] == 0
 
 
 def test_screenshot_and_files_are_base64():

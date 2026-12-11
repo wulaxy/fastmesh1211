@@ -422,6 +422,165 @@
           ]
         }
       }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_elements",
+        "description": "Enumerate UI Automation elements of a window; prefer over screenshot coordinates.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "hwnd": {
+              "type": "integer"
+            },
+            "title_contains": {
+              "type": "string"
+            },
+            "process": {
+              "type": "string"
+            },
+            "max_depth": {
+              "type": "integer"
+            },
+            "max_elements": {
+              "type": "integer"
+            },
+            "include_value": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "automation_id": {
+              "type": "string"
+            },
+            "control_type": {
+              "type": "string"
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_element_click",
+        "description": "Click a UI element by name/automation_id/control_type (Invoke first, coordinate fallback).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "hwnd": {
+              "type": "integer"
+            },
+            "title_contains": {
+              "type": "string"
+            },
+            "process": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "name_contains": {
+              "type": "boolean"
+            },
+            "automation_id": {
+              "type": "string"
+            },
+            "control_type": {
+              "type": "string"
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_element_focus",
+        "description": "Focus a UI element by name/automation_id/control_type.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "hwnd": {
+              "type": "integer"
+            },
+            "title_contains": {
+              "type": "string"
+            },
+            "process": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "name_contains": {
+              "type": "boolean"
+            },
+            "automation_id": {
+              "type": "string"
+            },
+            "control_type": {
+              "type": "string"
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_exec_stream",
+        "description": "Run a program collecting streamed output into a transcript.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "program": {
+              "type": "string"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "timeout": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "program"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_file_stat",
+        "description": "Stat a file/dir (size, mtime, optional sha256).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      }
     }
   ]
 }

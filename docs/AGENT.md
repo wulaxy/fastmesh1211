@@ -45,10 +45,11 @@
 | 用途 | 接口 |
 |---|---|
 | 探活 / 系统信息 | `GET /health` · `GET /system` |
-| 执行命令 / 查任务 | `POST /exec` · `GET /tasks/{task_id}` |
-| 文件 | `POST /files/upload-raw` · `GET /files/download` · `GET /files/list` · zip 批量 `upload-archive` / `download-archive` |
+| 执行命令 / 查任务 | `POST /exec` · `POST /exec/stream`（NDJSON 实时输出） · `GET /tasks/{task_id}` |
+| 文件 | `POST /files/upload-raw` · `GET /files/download`（支持 Range 续传） · `GET /files/list` · `GET /files/stat` · 分片续传 `/files/upload-session/*` · zip 批量 `upload-archive` / `download-archive` |
 | 截图 | `POST /screenshot?format=jpeg&max_width=1280`（可裁剪、选显示器） |
 | 桌面状态 / 窗口 | `GET /gui/state` · `GET /gui/windows` · `POST /gui/focus` |
+| 元素定位 | `GET /gui/elements` · `POST /gui/element/click` · `POST /gui/element/focus`（UI Automation，优先于坐标） |
 | 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` |
 | 剪贴板 / 启动 | `GET|POST /gui/clipboard` · `POST /gui/launch` |
 
@@ -61,18 +62,23 @@
    锁屏和管理员窗口**，这是系统设计，任何 Agent 都绕不过。
 2. `GET /gui/windows` 找目标窗口，看 `rect`/`minimized`/`foreground`。
 3. `POST /gui/focus` 还原并置前台（藏托盘的窗口也能还原）。
-4. 截图确认焦点和界面状态，再 `click`/`type`/`key`。不盲打。
-5. 每步后截图验证结果；坐标是物理像素，以截图和窗口 rect 为准。
-6. 收尾恢复原状：切回主人原来的窗口、关掉自己开的测试窗口、
+4. 优先元素定位：`GET /gui/elements` 枚举窗口元素树，
+   `POST /gui/element/click|focus` 按 name/automation_id/control_type
+   操作（404 无、409 多匹配给候选、403 管理员窗口）。
+5. 截图确认焦点和界面状态，再 `click`/`type`/`key`。不盲打；
+   坐标点击是 UIA 找不到元素时的兜底。
+6. 每步后验证结果（元素或截图）；坐标是物理像素。
+7. 收尾恢复原状：切回主人原来的窗口、关掉自己开的测试窗口、
    恢复改过的剪贴板。
-7. 前台是管理员权限窗口时，普通权限服务的鼠标/键盘/切窗会被
+8. 前台是管理员权限窗口时，普通权限服务的鼠标/键盘/切窗会被
    Windows UIPI 挡住。先请主人最小化它，或点一下目标窗口。
 
 ## 命令执行安全
 
 - `/exec` 无 shell，参数用 `args` 数组传，避免拼命令字符串。
 - 长任务给足 `timeout`，用 `GET /tasks/{task_id}` 轮询结果；
-  任务落盘，服务重启后仍可查。
+  任务落盘，服务重启后仍可查。需要实时进度用 `POST /exec/stream`
+  （NDJSON：start/stdout/stderr/heartbeat/exit），断开连接会杀掉命令。
 - 开 GUI 程序用 `POST /gui/launch`（可等窗口出现）或
   `detached: true`，普通 exec 开 GUI 会因管道继承卡住。
 - 删除、覆盖、安装、改系统设置等不可逆操作，先问主人；
@@ -81,6 +87,9 @@
 ## 文件传输策略
 
 - 小文件/代码：API 传，`gzip=1` 压缩；多文件打包 zip 一次传。
+- 中等文件必须走隧道：分片续传上传（`/files/upload-session/*`，
+  同 path+size+sha256 重新 init 即续传）+ Range 续传下载；
+  Python 客户端/CLI 的 `upload`/`download` 自动处理。
 - 大文件：不要硬走隧道。让电脑自己从网上下载（Agent 只发命令），
   或走主人批准的对象存储临时链接。反方向同理。
 - 串行传，不并行；不可压缩文件压缩无收益，直接传。

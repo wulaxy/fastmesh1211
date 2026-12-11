@@ -57,7 +57,7 @@ PyInstaller first (see Development), then compile:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
-# -> dist\fastmesh1211-0.7.1-setup.exe
+# -> dist\fastmesh1211-0.8.0-setup.exe
 ```
 
 Binaries are **not code-signed**, so Windows SmartScreen will warn on
@@ -65,7 +65,7 @@ first run ("More info" → "Run anyway"). Verify downloads against the
 SHA256 published with them before running:
 
 ```powershell
-Get-FileHash .\fastmesh1211-0.7.1-setup.exe -Algorithm SHA256
+Get-FileHash .\fastmesh1211-0.8.0-setup.exe -Algorithm SHA256
 ```
 
 ### From source
@@ -114,6 +114,11 @@ fastmesh1211-client state
 fastmesh1211-client windows
 fastmesh1211-client focus --process notepad.exe
 fastmesh1211-client screenshot shot.jpg --max-width 1280
+fastmesh1211-client elements --process notepad.exe
+fastmesh1211-client element-click --title Calculator --name 7
+fastmesh1211-client exec --stream python build.py
+fastmesh1211-client upload big.zip 'D:\tmp\big.zip'    # resumable
+fastmesh1211-client download 'D:\tmp\big.zip' big.zip   # resumable
 ```
 
 Python client and full route list: [docs/API.md](docs/API.md).

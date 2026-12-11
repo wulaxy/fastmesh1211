@@ -2,7 +2,7 @@
 ;   ISCC.exe installer\fastmesh1211.iss
 ; Installs per-user (no admin), registers a logon scheduled task.
 #define MyAppName "FastMesh1211"
-#define MyAppVersion "0.7.1"
+#define MyAppVersion "0.8.0"
 #define MyAppExeName "fastmesh1211.exe"
 
 [Setup]

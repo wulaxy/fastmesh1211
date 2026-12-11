@@ -39,11 +39,17 @@ First call, always: `GET /health` → `{"status":"ok"}`. Then
 2. `GET /gui/windows` — find the target window (`rect`, `minimized`,
    `foreground`).
 3. `POST /gui/focus` — restore and foreground it.
-4. `POST /gui/screenshot` (use `format=jpeg&max_width=1280`, crop when
+4. Prefer element location over coordinates: `GET /gui/elements`
+   lists the window's UI Automation tree (name/control_type/
+   automation_id/rect); `POST /gui/element/click` and
+   `/gui/element/focus` act by name/automation_id/control_type
+   (404 absent, 409 ambiguous with candidates, 403 elevated window).
+5. `POST /gui/screenshot` (use `format=jpeg&max_width=1280`, crop when
    possible) — visually confirm focus before typing. Never type blind.
-5. `POST /gui/click` / `type` / `key` / `scroll` / `drag` — one step,
-   then screenshot again to verify the result.
-6. Restore what you changed: refocus the user's previous window, close
+   Screenshot coordinates are the fallback when UIA has no element.
+6. `POST /gui/click` / `type` / `key` / `scroll` / `drag` — one step,
+   then verify (elements or screenshot) before the next.
+7. Restore what you changed: refocus the user's previous window, close
    test windows you opened, restore clipboard content you overwrote.
 
 Coordinates are physical pixels from the screenshot/window rect.
@@ -54,15 +60,23 @@ Coordinates are physical pixels from the screenshot/window rect.
   shell; poll `GET /tasks/{task_id}` for output. Use `detached: true`
   (or `POST /gui/launch`) for GUI/long-lived programs — a normal exec
   that opens a GUI app will hang the task.
+- For long commands where live progress matters, `POST /exec/stream`
+  returns NDJSON events (start/stdout/stderr/heartbeat/exit) as lines
+  are printed. Disconnecting kills the command; do not abandon a
+  stream you still need.
 - Ask the user before destructive or irreversible actions (deleting,
   overwriting, installing, changing system settings). Prefer reversible
   steps and report what you changed.
 - File transfer over the tunnel is slow. Small files: `/files/upload-raw`
   or `/files/download` with `gzip=1`; batches: zip via
-  `/files/upload-archive` / `download-archive`. Large files: do not push
-  them through the tunnel — have the PC download from the internet
-  itself, or use an object-storage link the user approves. Never send
-  transfers in parallel; it makes the tunnel slower.
+  `/files/upload-archive` / `download-archive`. Medium files that must
+  cross the tunnel: resumable chunked upload
+  (`/files/upload-session/*`, re-init resumes) and Range download —
+  the Python client/CLI `upload`/`download` do this automatically.
+  Large files: do not push them through the tunnel — have the PC
+  download from the internet itself, or use an object-storage link
+  the user approves. Never send transfers in parallel; it makes the
+  tunnel slower.
 
 ## Recovery
 

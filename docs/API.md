@@ -18,15 +18,35 @@ schema is in `openapi.json` next to this file.
   Runs without a shell. Detached mode is for long-lived/GUI programs.
 - `GET /tasks/{task_id}` → status, return code, stdout/stderr (truncated
   in the response), pid, timestamps. Tasks persist across restarts.
+- `POST /exec/stream` `{program, args[], cwd, timeout, heartbeat_seconds}`
+  → NDJSON stream, one JSON object per line: `start` {task_id,pid},
+  `stdout`/`stderr` {line} as printed, `heartbeat` while silent, final
+  `exit` {returncode,status,error}. The task is persisted like `/exec`;
+  timeout or client disconnect kills the process tree. No detached mode.
 
 ## Files
 
 - `POST /files/upload?path=...&gzip=0|1` (multipart `file`)
 - `POST /files/upload-raw?path=...&gzip=0|1` (raw body; `Content-Encoding: gzip` also works)
 - `POST /files/upload-archive?path=...` (raw zip body, zip-slip safe)
-- `GET /files/download?path=...&gzip=0|1`
+- `GET /files/download?path=...&gzip=0|1` — without gzip, a single
+  `Range: bytes=start-end` header is honoured (206 + Content-Range)
+  for resumable downloads
 - `GET /files/download-archive?path=...` (directory as zip)
 - `GET /files/list?path=...`
+- `GET /files/stat?path=...&sha256=0|1` → size/mtime (+SHA256)
+- Resumable chunked upload:
+  - `POST /files/upload-session/init` `{path,size,sha256,chunk_size}`
+    → session + already-received chunks. Same path+size+sha256
+    re-init resumes the existing session. Chunk size default 256KB
+    (16KB–4MB), sessions expire after 7 days idle.
+  - `GET /files/upload-session/{id}` → status/received chunks
+  - `POST /files/upload-session/{id}/chunks/{index}` raw chunk bytes,
+    optional `X-Chunk-Sha256` header verified
+  - `POST /files/upload-session/{id}/complete` → merges, verifies
+    size+SHA256, atomically replaces destination (409 + missing list
+    if incomplete)
+  - `DELETE /files/upload-session/{id}` → abandon session
 
 ## Screenshot
 
@@ -48,6 +68,15 @@ schema is in `openapi.json` next to this file.
 - `POST /gui/type` `{text}` · `POST /gui/key` `{key}` or `{keys:[...]}`
 - `GET /gui/clipboard` · `POST /gui/clipboard` `{text}` (logs length only)
 - `POST /gui/launch` `{program,args,wait_title_contains,timeout}`
+- `GET /gui/elements?hwnd=|title_contains=|process=&max_depth=&max_elements=&include_value=&name=&automation_id=&control_type=`
+  → UI Automation element tree of a window (name, control_type,
+  automation_id, class_name, rect, enabled, offscreen, depth).
+  Prefer this over screenshot coordinates.
+- `POST /gui/element/click` / `POST /gui/element/focus`
+  `{hwnd|title_contains|process, name, name_contains, automation_id,
+  control_type}` → act on the single matching element (Invoke pattern
+  first, coordinate-centre fallback). 404 if absent, 409 with
+  candidates if ambiguous, 403 if the window is elevated (UIPI).
 
 Coordinates are physical pixels. An elevated foreground window blocks
 input and focus switching from this normal-integrity service (UIPI);
@@ -69,6 +98,11 @@ fastmesh1211-client windows
 fastmesh1211-client focus --process notepad.exe
 fastmesh1211-client screenshot shot.jpg --max-width 1280
 fastmesh1211-client launch notepad.exe --wait-title Notepad
+fastmesh1211-client elements --process notepad.exe
+fastmesh1211-client element-click --title Calculator --name 7
+fastmesh1211-client exec --stream python build.py
+fastmesh1211-client upload big.zip 'D:\\tmp\\big.zip'   # resumable
+fastmesh1211-client download 'D:\\tmp\\big.zip' big.zip  # resumable
 ```
 
 Token resolution for the client: `--token` > `FASTMESH1211_TOKEN` >
