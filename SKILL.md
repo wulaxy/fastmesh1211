@@ -82,9 +82,14 @@ Coordinates are physical pixels from the screenshot/window rect.
 ## Recovery
 
 - `/health` fails → the service may be stopped. If you have SSH access
-  to the PC, wake it with `schtasks /run /tn FastMesh1211`, wait, then
-  probe `/health` again. Do not install watchdogs or firewall rules
-  unless the user asks.
+  to the PC, wake it with `schtasks /run /tn FastMesh1211` (tray mode;
+  revives the service without popping the window), wait, then probe
+  `/health` again. Do not install watchdogs or firewall rules unless
+  the user asks. The user also has a desktop window + tray icon
+  (0.9.0+) showing status and start/stop — closing the window only
+  minimises to the tray; only tray 退出 stops the service. If the
+  token suddenly stops working, the user may have regenerated it in
+  the window; ask them for the new one instead of guessing.
 - `401/403` → token or IP allowlist problem. Stop and tell the user;
   do not guess tokens or scan ports.
 - Screenshot/input refused while a window is foreground → that window

@@ -1,6 +1,8 @@
 # PyInstaller spec: build on Windows with
 #   pyinstaller installer/fastmesh1211.spec --noconfirm
 # Produces dist/fastmesh1211.exe (single file, no console window).
+# Double-click opens the desktop window; --tray / --service for
+# tray and headless modes. tkinter is bundled for the shell.
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent
@@ -9,11 +11,14 @@ a = Analysis(
     [str(ROOT / "installer" / "entry.py")],
     pathex=[str(ROOT / "src")],
     binaries=[],
-    datas=[],
-    hiddenimports=["uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto", "uiautomation", "comtypes"],
+    datas=[(str(ROOT / "assets" / "icon.ico"), "assets"),
+           (str(ROOT / "assets" / "icon.png"), "assets")],
+    hiddenimports=["uvicorn.logging", "uvicorn.loops.auto",
+                   "uvicorn.protocols.http.auto", "uiautomation", "comtypes",
+                   "tkinter", "tkinter.ttk", "tkinter.messagebox"],
     hookspath=[],
     runtime_hooks=[],
-    excludes=["tkinter", "test", "unittest", "pydoc", "doctest",
+    excludes=["test", "unittest", "pydoc", "doctest",
               "pyautogui", "pyscreeze", "mouseinfo", "pygetwindow",
               "pytweening", "pyrect", "pyperclip", "mcp",
               "numpy", "matplotlib", "scipy", "pandas"],

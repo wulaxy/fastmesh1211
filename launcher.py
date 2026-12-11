@@ -1,6 +1,5 @@
-"""Launch FastMesh1211 detached so it survives the launching session."""
+"""Launch FastMesh1211 (tray shell + service) detached."""
 import subprocess
-import sys
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -8,7 +7,8 @@ BASE = Path(__file__).resolve().parent
 log = open(BASE / "logs" / "launcher.log", "ab", buffering=0)
 pythonw = BASE / ".venv" / "Scripts" / "pythonw.exe"
 exe = BASE / "fastmesh1211.exe"
-command = [str(exe)] if exe.is_file() else [str(pythonw), str(BASE / "app.py")]
+command = ([str(exe), "--tray"] if exe.is_file()
+           else [str(pythonw), str(BASE / "app.py"), "--tray"])
 flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
     subprocess, "CREATE_NEW_PROCESS_GROUP", 0
 )

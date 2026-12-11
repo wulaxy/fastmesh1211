@@ -71,12 +71,18 @@ def create_app() -> FastAPI:
         client = request.client.host if request.client else ""
         t0 = time.time()
         if settings.allowed_ips and client not in settings.allowed_ips:
-            logger.warning(
-                "audit deny ip=%s method=%s path=%s",
-                client, request.method, request.url.path)
+            # /health is probed by the desktop shell every few seconds
+            # from the same machine (not in the allowlist); logging
+            # each denial would flood the audit log.
+            if request.url.path != "/health":
+                logger.warning(
+                    "audit deny ip=%s method=%s path=%s",
+                    client, request.method, request.url.path)
             return JSONResponse(status_code=403,
                                 content=error_body(403, "forbidden"))
         response = await call_next(request)
+        if request.url.path == "/health":
+            return response
         logger.info(
             "audit ip=%s method=%s path=%s%s status=%d ms=%d",
             client,

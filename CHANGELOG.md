@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.9.0 - 2026-12-11
+
+Desktop app release: a normal launchable program with a visible
+window, a resident background service and a system-tray icon.
+
+- Double-click opens the main window (tkinter, blue/white, Chinese):
+  service status / bind address / version / uptime, start / stop /
+  restart, autostart toggle (logon scheduled task), token masked
+  with copy + regenerate (confirmation; old token dies on restart),
+  allowed-IP editor, live log tail, links to API docs and homepage.
+- Closing the window minimises to the tray (native Win32
+  Shell_NotifyIcon via ctypes, no new dependency); the service keeps
+  running. Tray menu: 打开主窗口 / 启动·停止服务 / 退出. Only 退出
+  stops the service, after an explicit confirmation.
+- GUI and service are separate processes: the shell spawns/attaches
+  via a state file (`service.json`) + health probe, so a GUI crash
+  does not kill the API. Single-instance shell; relaunching wakes
+  the existing window, `--tray` relaunch only revives the service.
+- Run modes: no args = window, `--tray` = tray + service (logon
+  task now uses this), `--service` = headless service (unchanged
+  behaviour), `--help` / `--version`. Client and MCP untouched.
+- Installer: desktop + Start-menu shortcuts, optional autostart,
+  post-install tray launch; uninstall stops shell + service, removes
+  the task and asks whether to keep config / token / logs.
+- Config lookup also checks one level above the exe (portable
+  `dist/` layout). 11 new unit tests for the headless control logic.
+
 ## 0.8.1 - 2026-12-11
 
 Optimisation round, no new features:

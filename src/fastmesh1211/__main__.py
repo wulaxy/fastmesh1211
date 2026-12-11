@@ -1,47 +1,45 @@
-"""Console entry point: python -m fastmesh1211 / fastmesh1211."""
+"""Process entry point: desktop shell by default, service on demand.
+
+- ``fastmesh1211`` / double-click: main window (starts the service)
+- ``fastmesh1211 --tray``: hidden in the system tray + service
+  (logon scheduled task)
+- ``fastmesh1211 --service``: headless HTTP service only (original
+  behaviour; the shell spawns this as a separate process)
+"""
 from __future__ import annotations
 
-import ctypes
 import sys
 
 from . import __version__
-from .app import app
-from .core import logger, settings
+from .control import parse_mode
+
+USAGE = """FastMesh1211 — 给个人 Agent 的私有内网接口
+
+用法:
+  fastmesh1211            打开主窗口（同时启动后台服务）
+  fastmesh1211 --tray     最小化到系统托盘运行（开机自启）
+  fastmesh1211 --service  仅运行后台 HTTP 服务（无窗口）
+  fastmesh1211 --version  显示版本
+  fastmesh1211 --help     显示本说明
+"""
 
 
-def main() -> None:
-    settings.ensure_dirs()
-    if sys.stdout is None or sys.stderr is None:
-        console = open(settings.log_dir / "console.log", "a", encoding="utf-8", buffering=1)
-        sys.stdout = console
-        sys.stderr = console
-    mutex = None  # noqa: F841 - handle must stay referenced (singleton)
-    if sys.platform == "win32":
-        try:
-            mutex = ctypes.windll.kernel32.CreateMutexW(
-                None, False, f"Local\\FastMesh1211-{settings.port}-singleton"
-            )
-            if ctypes.windll.kernel32.GetLastError() == 183:
-                logger.error("another FastMesh1211 instance is already running; exiting")
-                return
-        except Exception:
-            mutex = None  # noqa: F841 - handle must stay referenced (singleton)
-    import uvicorn
+def main(argv: list[str] | None = None) -> int:
+    mode = parse_mode(argv)
+    if mode == "help":
+        print(USAGE)
+        return 0
+    if mode == "version":
+        print(f"FastMesh1211 {__version__}")
+        return 0
+    if mode == "service":
+        from .service import run_service
 
-    logger.info(
-        "FastMesh1211 %s starting on %s:%d allowed_ips=%s",
-        __version__,
-        settings.host,
-        settings.port,
-        sorted(settings.allowed_ips),
-    )
-    # timeout_keep_alive: uvicorn's 5s default closes pooled connections
-    # while a large response is still trickling through a slow tunnel,
-    # which then breaks the client's next request.
-    uvicorn.run(app, host=settings.host, port=settings.port,
-                log_level="info", access_log=False,
-                timeout_keep_alive=120)
+        return run_service()
+    from .desktop import run_desktop
+
+    return run_desktop(start_hidden=(mode == "tray"))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

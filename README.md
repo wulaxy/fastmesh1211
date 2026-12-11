@@ -46,10 +46,30 @@ Agent 在云端或另一台机器上思考，FastMesh1211 在本地执行——�
 
 ### Windows installer / portable exe
 
-Build or download `fastmesh1211.exe`, put it in a folder, run it once.
+FastMesh1211 is a normal desktop app: double-click `fastmesh1211.exe`
+(or the desktop / Start-menu shortcut from the installer) and the
+main window opens — service status, start/stop/restart, autostart
+toggle, token (masked, copy, regenerate), allowed-IP list and live
+logs. Closing the window minimises to the system tray and the
+background service keeps running; right-click the tray icon for
+打开主窗口 / 启动·停止服务 / 退出. Only 退出 (with confirmation)
+stops the service. The GUI and the service are separate processes,
+so the window can close or crash without taking the API down.
+
+Run modes:
+
+```powershell
+fastmesh1211.exe            # main window (starts the service)
+fastmesh1211.exe --tray     # tray only + service (logon autostart)
+fastmesh1211.exe --service  # headless HTTP service only
+```
+
 First run creates `config.json`-adjacent data (`logs/`, `tasks/`,
-`token.txt`) — see Configuration. `installer/install-task.ps1`
-registers a logon scheduled task named `FastMesh1211`.
+`token.txt`) — see Configuration. The installer optionally registers
+a logon scheduled task named `FastMesh1211` (tray mode); the same
+toggle lives in the main window. Uninstalling stops the service,
+removes the task and shortcuts, and asks whether to keep config /
+token / logs.
 
 To build the per-user Windows installer (no admin required), install
 [Inno Setup 6](https://jrsoftware.org/isinfo.php), build the exe with
@@ -57,7 +77,7 @@ PyInstaller first (see Development), then compile:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
-# -> dist\fastmesh1211-0.8.1-setup.exe
+# -> dist\fastmesh1211-0.9.0-setup.exe
 ```
 
 Binaries are **not code-signed**, so Windows SmartScreen will warn on
@@ -65,7 +85,7 @@ first run ("More info" → "Run anyway"). Verify downloads against the
 SHA256 published with them before running:
 
 ```powershell
-Get-FileHash .\fastmesh1211-0.8.1-setup.exe -Algorithm SHA256
+Get-FileHash .\fastmesh1211-0.9.0-setup.exe -Algorithm SHA256
 ```
 
 ### From source
@@ -73,7 +93,8 @@ Get-FileHash .\fastmesh1211-0.8.1-setup.exe -Algorithm SHA256
 ```powershell
 py -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python app.py
+.venv\Scripts\python app.py          # main window
+.venv\Scripts\python app.py --tray   # tray + service
 ```
 
 Or `pip install .` and run `fastmesh1211`.
@@ -145,8 +166,10 @@ unlock / confirm the UAC prompt.
 ## Recovery
 
 No watchdog by design. If the service is stopped, SSH in and start the
-scheduled task again (`schtasks /run /tn FastMesh1211`) or relaunch the
-exe, then probe `GET /health`. Logs are in `<data_dir>/logs/agent.log`.
+scheduled task again (`schtasks /run /tn FastMesh1211`, tray mode —
+it also revives a dead service without popping the window) or
+relaunch the exe, then probe `GET /health`. On the desktop, the
+tray icon and main window show the same status. Logs are in `<data_dir>/logs/agent.log`.
 To stop it, end the task and kill the listening process tree
 (`netstat -ano | findstr :8001`, then `taskkill /PID <pid> /F /T`).
 

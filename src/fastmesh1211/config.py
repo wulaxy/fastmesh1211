@@ -42,7 +42,10 @@ def _candidate_config_paths() -> list[Path]:
         paths.append(Path(env).expanduser())
     paths.append(Path.cwd() / "config.json")
     if getattr(sys, "frozen", False):
-        paths.append(Path(sys.executable).resolve().parent / "config.json")
+        exe_dir = Path(sys.executable).resolve().parent
+        paths.append(exe_dir / "config.json")
+        # Portable layout: exe in dist/, config one level up.
+        paths.append(exe_dir.parent / "config.json")
     paths.append(Path(__file__).resolve().parents[2] / "config.json")
     paths.append(_default_data_dir() / "config.json")
     paths.append(_legacy_data_dir() / "config.json")

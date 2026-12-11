@@ -49,7 +49,11 @@ fastmesh1211/
 
 | 模块 | 职责 |
 |---|---|
-| `__main__.py` | 进程入口：单实例互斥、日志文件、起 uvicorn |
+| `__main__.py` | 进程入口：按参数分发窗口 / 托盘 / 纯服务三种模式 |
+| `desktop.py` | 主窗口（tkinter，蓝白中文）：状态、启停、自启开关、Token、允许 IP、日志；关窗最小化到托盘 |
+| `tray.py` | 原生 Win32 系统托盘图标（ctypes Shell_NotifyIcon，零新依赖）：右键菜单、气泡通知 |
+| `control.py` | 桌面外壳的无头逻辑：服务状态文件、健康探活、启停子进程、配置编辑（Token/IP）、计划任务命令；可单测 |
+| `service.py` | 纯后台服务模式（`--service`）：单实例互斥、状态文件、起 uvicorn |
 | `app.py` | FastAPI 工厂：中间件（IP 白名单、审计日志、选择性 gzip）、统一错误格式、挂载各路由 |
 | `config.py` | 配置加载：环境变量 > 配置文件 > 安全默认值；首次运行生成 Token |
 | `core.py` | 全局 settings、审计日志（轮转 2MB×3）、psutil 可选导入 |
@@ -96,13 +100,20 @@ clipboard）不依赖 FastAPI，可以单独测。Windows 专属代码只在调�
 
 ## 部署形态
 
-- **源码直跑**：venv + `python app.py`，或 `pip install .` 后
-  `fastmesh1211` 命令。计划任务登录自启、普通权限运行
-  （不要提权：UAC 安全桌面和管理员窗口本来就该由人确认）。
+- **桌面软件**（0.9.0 起）：双击打开主窗口，关闭最小化到系统
+  托盘，后台服务常驻；托盘右键可打开窗口、启停服务、退出
+  （退出才停服务，有确认）。GUI 与服务是两个进程，GUI 崩了
+  服务不受影响；重复双击只唤起已有窗口。
+- **源码直跑**：venv + `python app.py`（主窗口）/ `--tray`
+  （托盘）/ `--service`（纯后台），或 `pip install .` 后
+  `fastmesh1211` 命令。计划任务登录自启走 `--tray`、普通权限
+  运行（不要提权：UAC 安全桌面和管理员窗口本来就该由人确认）。
 - **便携 exe**：PyInstaller 单文件 `fastmesh1211.exe`，无控制台
   窗口，首次运行在 exe 旁或数据目录生成 config/token。
 - **安装包**：Inno Setup 编译的 per-user 安装包（免管理员），
-  附带计划任务注册脚本。产物未做代码签名，靠 SHA256 校验。
+  桌面/开始菜单快捷方式、可选开机自启；卸载停服务、删计划
+  任务，并询问是否保留配置/Token/日志。产物未做代码签名，
+  靠 SHA256 校验。
 - **Agent 侧**：装 Python 客户端或 MCP 适配器，配
   `FASTMESH1211_URL` / `FASTMESH1211_TOKEN` 环境变量，
   读 `SKILL.md` 即可操作。Token 等于整机权限，按密码保管。
