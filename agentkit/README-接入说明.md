@@ -1,0 +1,30 @@
+# FastMesh Agent 接入包
+
+把这个文件夹（或压缩包）拖给你的 AI Agent（Muse 等），它读完
+SKILL.md 和 docs/AGENT.md 就能学会连接并操作这台电脑。
+
+## 需要你提供给 Agent 的两样东西
+
+1. 服务地址：电脑的内网 IP 加端口，如 http://100.x.y.z:8001
+   （在 FastMesh 面板概览页能看到监听地址）
+2. Token：在 FastMesh 面板「设置」页复制
+
+通过环境变量给 Agent，不要写进文件、不要发到公开渠道：
+FASTMESH1211_URL、FASTMESH1211_TOKEN
+
+## 前提
+
+- Agent 所在设备与电脑在同一个内网（Tailscale 等）里
+- 电脑上 FastMesh 服务运行中（面板显示「运行中」）
+- 电脑的允许 IP 名单里有 Agent 设备的内网 IP（面板设置页）
+
+## 包内文件
+
+- SKILL.md：Agent 技能说明（先读这个）
+- docs/AGENT.md：完整接入指南
+- docs/API.md：接口参考
+- examples/：MCP 配置、Python 客户端、curl 示例
+- mcp_server.py：MCP 适配器（21 个工具）
+- client.py：Python 客户端库
+
+第一次连接先 GET /health，返回 {"status":"ok"} 即通。

@@ -133,6 +133,57 @@ class PanelApi:
             subprocess.Popen(["xdg-open", str(settings.log_dir)])
         return {"ok": True}
 
+    def export_agentkit(self, include_config: bool = False) -> dict:
+        """Write FastMesh-AgentKit.zip to the Desktop for drag-and-drop
+        into another agent. No token/IP inside; user supplies those."""
+        import zipfile
+        roots = []
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            roots.append(Path(meipass))
+        roots.append(Path(__file__).resolve().parents[2])
+        files = {
+            "README-接入说明.md": "agentkit/README-接入说明.md",
+            "SKILL.md": "SKILL.md",
+            "docs/AGENT.md": "docs/AGENT.md",
+            "docs/API.md": "docs/API.md",
+            "mcp_server.py": "src/fastmesh1211/mcp_server.py",
+            "client.py": "src/fastmesh1211/client.py",
+        }
+        desktop = Path.home() / "Desktop"
+        out = desktop / "FastMesh-AgentKit.zip"
+        try:
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+                for arc, rel in files.items():
+                    for root in roots:
+                        src = root / rel
+                        if src.is_file():
+                            z.write(src, f"FastMesh-AgentKit/{arc}")
+                            break
+                if include_config:
+                    self._app.refresh_settings()
+                    cfg = {
+                        "FASTMESH1211_URL":
+                            f"http://{settings.host}:{settings.port}",
+                        "FASTMESH1211_TOKEN": settings.token,
+                    }
+                    z.writestr(
+                        "FastMesh-AgentKit/connection.json",
+                        __import__("json").dumps(cfg, indent=2))
+                    z.writestr(
+                        "FastMesh-AgentKit/.env",
+                        "\n".join(f"{k}={v}" for k, v in cfg.items()) + "\n")
+                for root in roots:
+                    ex = root / "examples"
+                    if ex.is_dir():
+                        for f in sorted(ex.iterdir()):
+                            if f.is_file():
+                                z.write(f, f"FastMesh-AgentKit/examples/{f.name}")
+                        break
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "path": str(out)}
+
     def open_url(self, which: str) -> dict:
         url = {"repo": REPO_URL, "docs": API_DOC_URL}.get(which)
         if url:
@@ -546,6 +597,19 @@ div.log .empty{color:#64748b;padding:8px 6px}
    </div>
    <p class="hint" style="margin-top:22px">开源软件 · MIT License · © wulaxy</p>
   </div>
+  <div class="card">
+   <div class="label">Agent 接入包</div>
+   <p class="sub" style="line-height:1.7;margin:8px 0 14px">
+    内含 Skills、MCP 适配器与接入文档。导出后把压缩包拖给其他
+    Agent，它即可学会连接本机（Token 需另行提供，包内不含）。</p>
+   <label style="display:flex;gap:8px;align-items:center;margin-bottom:14px;
+    font-size:13px;color:#334155;cursor:pointer">
+    <input type="checkbox" id="kit-config" checked>
+    包含连接配置（地址 + Token），一键拖过去即可连通</label>
+   <button class="btn primary" onclick="exportKit()">__ICON_folder__导出到桌面</button>
+   <p class="hint" style="margin-top:12px">含 Token 的压缩包等同于本机控制权，
+    只拖给自己的 Agent；Token 重置或 IP 变化后重新导出即可。</p>
+  </div>
  </section>
 </main>
 <div id="toast"></div>
@@ -629,6 +693,8 @@ function renderLog(){const q=document.getElementById('log-q').value.trim().toLow
  document.getElementById('log-count').textContent=
   rows.length+' / '+logLines.length+' 行';
  e.scrollTop=e.scrollHeight;}
+async function exportKit(){const r=await api().export_agentkit(document.getElementById('kit-config').checked);
+ toast(r.ok?'已导出到桌面，拖给 Agent 即可':'导出失败');}
 async function loadLog(){const t=await api().get_log();
  logLines=t?t.split(/\r?\n/).filter(x=>x.trim()):[];renderLog();}
 window.addEventListener('pywebviewready',()=>{refresh();
