@@ -31,23 +31,23 @@ from .tray import TrayIcon
 REPO_URL = "https://github.com/wulaxy/fastmesh1211"
 API_DOC_URL = REPO_URL + "/blob/main/docs/API.md"
 
-BLUE = "#1565c0"
-BLUE_LIGHT = "#e3f0fb"
-BG = "#f4f8fc"
+BLUE = "#c15f3c"
+BLUE_LIGHT = "#f0efec"
+BG = "#faf9f7"
 CARD = "#ffffff"
-TEXT = "#1a2b3c"
-MUTED = "#607d8b"
+TEXT = "#1f1e1d"
+MUTED = "#6b6966"
 GREEN = "#2e7d32"
-GREY = "#90a4ae"
+GREY = "#b8b5b0"
 FONT = ("Microsoft YaHei UI", 10)
 FONT_SMALL = ("Microsoft YaHei UI", 9)
 FONT_TITLE = ("Microsoft YaHei UI", 16, "bold")
 # Tray menu colours are explicit in both states so hover/selected
 # text can never vanish into the highlight (real-desktop bug).
 MENU_BG = "#ffffff"
-MENU_FG = "#1a2b3c"
-MENU_ACTIVE_BG = "#d8e8f5"
-MENU_ACTIVE_FG = "#1a2b3c"
+MENU_FG = "#1f1e1d"
+MENU_ACTIVE_BG = "#f0efec"
+MENU_ACTIVE_FG = "#1f1e1d"
 
 _gui_mutex = None  # keep referenced for the process lifetime
 
@@ -75,7 +75,7 @@ class DesktopApp:
             settings, control.ENSURE_FLAG)
         self._log_cache = ""
 
-        root.title("FastMesh1211")
+        root.title("FastMesh")
         root.geometry("780x560")
         root.minsize(700, 500)
         root.configure(bg=BG)
@@ -88,7 +88,7 @@ class DesktopApp:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._style_titlebar(root)
 
-        self.tray = TrayIcon(icon, "FastMesh1211 — 个人 Agent 私有内网接口",
+        self.tray = TrayIcon(icon, "FastMesh",
                              is_running=lambda: self.status.get("running"))
         self.tray_ok = self.tray.start()
 
@@ -121,7 +121,7 @@ class DesktopApp:
     # ------------------------------------------------------------------ UI
     def _nav_button(self, parent, text, page):
         btn = tk.Label(parent, text=text, font=FONT, fg=TEXT,
-                       bg="#f7f7f5", anchor="w", padx=14, pady=8,
+                       bg="#f0efec", anchor="w", padx=14, pady=8,
                        cursor="hand2")
         btn.pack(fill="x", padx=10, pady=2)
         btn.bind("<Button-1>", lambda _e: self._show_page(page))
@@ -134,82 +134,82 @@ class DesktopApp:
         self._pages[page].pack(fill="both", expand=True, padx=24, pady=20)
         for name, btn in self._nav.items():
             active = name == page
-            btn.configure(bg="#e8e8e6" if active else "#f7f7f5",
+            btn.configure(bg="#e3e1dc" if active else "#f7f7f5",
                           fg=TEXT)
 
     def _primary(self, parent, text, command):
         btn = tk.Button(parent, text=text, command=command, font=FONT,
-                        bg=BLUE, fg="white", activebackground="#0d47a1",
+                        bg=BLUE, fg="white", activebackground="#a84e30",
                         activeforeground="white", relief="flat",
                         padx=18, pady=6, cursor="hand2", bd=0)
         return btn
 
     def _ghost(self, parent, text, command):
         return tk.Button(parent, text=text, command=command, font=FONT,
-                         bg="white", fg=TEXT, activebackground=BLUE_LIGHT,
+                         bg="#faf9f7", fg=TEXT, activebackground=BLUE_LIGHT,
                          activeforeground=TEXT, relief="solid", bd=1,
                          padx=14, pady=5, cursor="hand2")
 
     def _build_ui(self) -> None:
         self._nav, self._pages = {}, {}
-        sidebar = tk.Frame(self.root, bg="#f7f7f5", width=176)
+        sidebar = tk.Frame(self.root, bg="#f0efec", width=176)
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
-        tk.Label(sidebar, text="FastMesh1211", font=("Microsoft YaHei UI", 13, "bold"),
-                 fg=TEXT, bg="#f7f7f5").pack(anchor="w", padx=18, pady=(20, 2))
+        tk.Label(sidebar, text="FastMesh", font=("Microsoft YaHei UI", 14, "bold"),
+                 fg=TEXT, bg="#f0efec").pack(anchor="w", padx=18, pady=(20, 2))
         tk.Label(sidebar, text=f"v{__version__}", font=FONT_SMALL,
-                 fg=MUTED, bg="#f7f7f5").pack(anchor="w", padx=18, pady=(0, 18))
+                 fg=MUTED, bg="#f0efec").pack(anchor="w", padx=18, pady=(0, 18))
         for text, page in [("概览", "home"), ("设置", "settings"),
                            ("日志", "logs"), ("关于", "about")]:
             self._nav_button(sidebar, text, page)
         tk.Button(sidebar, text="退出程序", command=self.on_exit, font=FONT_SMALL,
-                  bg="#f7f7f5", fg=MUTED, activebackground="#ececea",
+                  bg="#f0efec", fg=MUTED, activebackground="#e3e1dc",
                   activeforeground=TEXT, relief="flat", bd=0,
                   cursor="hand2").pack(side="bottom", anchor="w", padx=12, pady=16)
 
-        content = tk.Frame(self.root, bg="white")
+        content = tk.Frame(self.root, bg="#faf9f7")
         content.pack(side="left", fill="both", expand=True)
         for page in ("home", "settings", "logs", "about"):
-            self._pages[page] = tk.Frame(content, bg="white")
+            self._pages[page] = tk.Frame(content, bg="#faf9f7")
 
         # ---- 概览
         page = self._pages["home"]
-        row = tk.Frame(page, bg="white"); row.pack(fill="x", pady=(6, 4))
+        row = tk.Frame(page, bg="#faf9f7"); row.pack(fill="x", pady=(6, 4))
         self.dot = tk.Label(row, text="●", font=("Microsoft YaHei UI", 20),
-                            fg=GREY, bg="white")
+                            fg=GREY, bg="#faf9f7")
         self.dot.pack(side="left")
         self.status_label = tk.Label(row, text="正在检测…",
                                      font=("Microsoft YaHei UI", 20, "bold"),
-                                     fg=TEXT, bg="white")
+                                     fg=TEXT, bg="#faf9f7")
         self.status_label.pack(side="left", padx=(6, 0))
         self.info_label = tk.Label(page, text="", font=FONT, fg=MUTED,
-                                   bg="white", anchor="w")
+                                   bg="#faf9f7", anchor="w")
         self.info_label.pack(fill="x", pady=(0, 22))
-        btns = tk.Frame(page, bg="white"); btns.pack(fill="x")
+        btns = tk.Frame(page, bg="#faf9f7"); btns.pack(fill="x")
         self.start_btn = self._primary(btns, "启动", self.on_start)
         self.stop_btn = self._ghost(btns, "停止", self.on_stop)
         self.restart_btn = self._ghost(btns, "重启", self.on_restart)
         for btn in (self.start_btn, self.stop_btn, self.restart_btn):
             btn.pack(side="left", padx=(0, 10))
         tk.Label(page, text="关闭窗口后在托盘继续运行",
-                 font=FONT_SMALL, fg=GREY, bg="white").pack(anchor="w", pady=(26, 0))
+                 font=FONT_SMALL, fg=GREY, bg="#faf9f7").pack(anchor="w", pady=(26, 0))
 
         # ---- 设置
         page = self._pages["settings"]
         tk.Label(page, text="设置", font=("Microsoft YaHei UI", 16, "bold"),
-                 fg=TEXT, bg="white").pack(anchor="w", pady=(0, 18))
+                 fg=TEXT, bg="#faf9f7").pack(anchor="w", pady=(0, 18))
         self.autostart_var = tk.BooleanVar(value=control.autostart_enabled())
         ttk.Checkbutton(page, text="开机自启", variable=self.autostart_var,
                         command=self.on_autostart).pack(anchor="w", pady=(0, 20))
-        tk.Label(page, text="Token", font=FONT, fg=TEXT, bg="white").pack(anchor="w")
-        row = tk.Frame(page, bg="white"); row.pack(fill="x", pady=(6, 20))
+        tk.Label(page, text="Token", font=FONT, fg=TEXT, bg="#faf9f7").pack(anchor="w")
+        row = tk.Frame(page, bg="#faf9f7"); row.pack(fill="x", pady=(6, 20))
         self.token_label = tk.Label(row, text="", font=("Consolas", 11),
                                     fg=TEXT, bg=BLUE_LIGHT, padx=10, pady=5)
         self.token_label.pack(side="left")
         self._ghost(row, "复制", self.on_copy_token).pack(side="left", padx=(10, 0))
         self._ghost(row, "重新生成", self.on_regen_token).pack(side="left", padx=(8, 0))
         tk.Label(page, text="允许访问的 IP（每行一个）", font=FONT,
-                 fg=TEXT, bg="white").pack(anchor="w")
+                 fg=TEXT, bg="#faf9f7").pack(anchor="w")
         self.ips_text = tk.Text(page, height=4, font=("Consolas", 11),
                                 relief="solid", bd=1)
         self.ips_text.pack(fill="x", pady=(6, 10))
@@ -217,16 +217,16 @@ class DesktopApp:
 
         # ---- 日志
         page = self._pages["logs"]
-        head = tk.Frame(page, bg="white"); head.pack(fill="x", pady=(0, 12))
+        head = tk.Frame(page, bg="#faf9f7"); head.pack(fill="x", pady=(0, 12))
         tk.Label(head, text="日志", font=("Microsoft YaHei UI", 16, "bold"),
-                 fg=TEXT, bg="white").pack(side="left")
+                 fg=TEXT, bg="#faf9f7").pack(side="left")
         self._ghost(head, "打开目录", self.on_open_log_dir).pack(side="right")
         self._ghost(head, "刷新", self._refresh_log).pack(side="right", padx=(0, 8))
-        log_frame = tk.Frame(page, bg="white")
+        log_frame = tk.Frame(page, bg="#faf9f7")
         log_frame.pack(fill="both", expand=True)
         self.log_text = tk.Text(log_frame, font=("Consolas", 9), relief="solid",
                                 bd=1, state="disabled", wrap="none",
-                                bg="#f8fafc", fg=TEXT)
+                                bg="#ffffff", fg=TEXT)
         scrollbar = ttk.Scrollbar(log_frame, command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=scrollbar.set)
         self.log_text.pack(side="left", fill="both", expand=True)
@@ -234,22 +234,22 @@ class DesktopApp:
 
         # ---- 关于
         page = self._pages["about"]
-        tk.Label(page, text="FastMesh1211",
+        tk.Label(page, text="FastMesh",
                  font=("Microsoft YaHei UI", 22, "bold"), fg=TEXT,
-                 bg="white").pack(anchor="w", pady=(10, 4))
+                 bg="#faf9f7").pack(anchor="w", pady=(10, 4))
         tk.Label(page, text=f"版本 {__version__}", font=FONT, fg=MUTED,
-                 bg="white").pack(anchor="w")
+                 bg="#faf9f7").pack(anchor="w")
         tk.Label(page, text="给个人 Agent 的私有内网接口。\n"
                             "Overlay VPN 组内网，FastAPI 本地执行，SSH 兜底。",
-                 font=FONT, fg=TEXT, bg="white", justify="left").pack(
+                 font=FONT, fg=TEXT, bg="#faf9f7", justify="left").pack(
                      anchor="w", pady=(18, 22))
         for text, url in [("GitHub 仓库", REPO_URL), ("API 文档", API_DOC_URL)]:
-            link = tk.Label(page, text=text, font=FONT, fg=BLUE, bg="white",
+            link = tk.Label(page, text=text, font=FONT, fg=BLUE, bg="#faf9f7",
                             cursor="hand2")
             link.pack(anchor="w", pady=3)
             link.bind("<Button-1>", lambda _e, u=url: webbrowser.open(u))
         tk.Label(page, text="MIT License · wulaxy", font=FONT_SMALL,
-                 fg=GREY, bg="white").pack(anchor="w", pady=(22, 0))
+                 fg=GREY, bg="#faf9f7").pack(anchor="w", pady=(22, 0))
 
         self._show_page("home")
 
@@ -291,7 +291,7 @@ class DesktopApp:
     def _async_done(self, error, quiet: bool) -> None:
         self.busy = False
         if error is not None and not quiet:
-            messagebox.showerror("FastMesh1211", str(error))
+            messagebox.showerror("FastMesh", str(error))
         self._refresh_status_async()
         self._refresh_log()
 
@@ -447,7 +447,7 @@ class DesktopApp:
             if not self._notified_minimise:
                 self._notified_minimise = True
                 self.tray.notify(
-                    "FastMesh1211",
+                    "FastMesh",
                     "已最小化到托盘，后台服务继续运行。")
         else:
             self.on_exit()
@@ -455,7 +455,7 @@ class DesktopApp:
     def on_exit(self) -> None:
         if self.status.get("running"):
             if not messagebox.askyesno(
-                    "退出 FastMesh1211",
+                    "退出 FastMesh",
                     "退出将停止后台服务，Agent 将无法再操作这台电脑。\n\n"
                     "确定退出吗？"):
                 return
