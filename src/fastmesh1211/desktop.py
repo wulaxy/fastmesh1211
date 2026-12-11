@@ -42,6 +42,12 @@ GREY = "#90a4ae"
 FONT = ("Microsoft YaHei UI", 10)
 FONT_SMALL = ("Microsoft YaHei UI", 9)
 FONT_TITLE = ("Microsoft YaHei UI", 16, "bold")
+# Tray menu colours are explicit in both states so hover/selected
+# text can never vanish into the highlight (real-desktop bug).
+MENU_BG = "#ffffff"
+MENU_FG = "#1a2b3c"
+MENU_ACTIVE_BG = "#d8e8f5"
+MENU_ACTIVE_FG = "#1a2b3c"
 
 _gui_mutex = None  # keep referenced for the process lifetime
 
@@ -424,10 +430,31 @@ class DesktopApp:
         self.tray.stop()
         self.root.destroy()
 
+    def _show_tray_menu(self) -> None:
+        menu = tk.Menu(
+            self.root, tearoff=0, bg=MENU_BG, fg=MENU_FG,
+            activebackground=MENU_ACTIVE_BG,
+            activeforeground=MENU_ACTIVE_FG, font=FONT,
+            bd=1, relief="solid")
+        menu.add_command(label="打开主窗口", command=self.show_window)
+        menu.add_command(
+            label="停止服务" if self.status.get("running") else "启动服务",
+            command=self.on_stop if self.status.get("running")
+            else self.on_start)
+        menu.add_separator()
+        menu.add_command(label="退出", command=self.on_exit)
+        x, y = self.root.winfo_pointerxy()
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
     def _poll_events(self) -> None:
         while not self.tray.events.empty():
             event = self.tray.events.get_nowait()
-            if event == "open":
+            if event == "menu":
+                self._show_tray_menu()
+            elif event == "open":
                 self.show_window()
             elif event == "toggle":
                 if self.status.get("running"):

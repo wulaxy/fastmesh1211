@@ -77,7 +77,7 @@ PyInstaller first (see Development), then compile:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
-# -> dist\fastmesh1211-0.9.0-setup.exe
+# -> dist\fastmesh1211-0.9.1-setup.exe
 ```
 
 Binaries are **not code-signed**, so Windows SmartScreen will warn on
@@ -85,7 +85,7 @@ first run ("More info" → "Run anyway"). Verify downloads against the
 SHA256 published with them before running:
 
 ```powershell
-Get-FileHash .\fastmesh1211-0.9.0-setup.exe -Algorithm SHA256
+Get-FileHash .\fastmesh1211-0.9.1-setup.exe -Algorithm SHA256
 ```
 
 ### From source

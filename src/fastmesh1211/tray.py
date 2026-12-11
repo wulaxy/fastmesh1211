@@ -2,6 +2,12 @@
 
 Runs its own message-loop thread; menu actions are delivered to the
 GUI through a queue so tkinter stays single-threaded.
+
+Right-click only queues a "menu" event: the GUI thread shows a
+tkinter menu with explicit colours.  A native TrackPopupMenu in this
+process renders blank item text under the Windows 11 dark theme on
+the real desktop (normal and hover/selected states), so the native
+popup is not used for the menu itself.
 """
 from __future__ import annotations
 
@@ -19,7 +25,6 @@ WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
 WM_TRAY_CALLBACK = 0x8001  # WM_APP + 1
-
 NIM_ADD = 0x00000000
 NIM_MODIFY = 0x00000001
 NIM_DELETE = 0x00000002
@@ -28,11 +33,6 @@ NIF_ICON = 0x00000002
 NIF_TIP = 0x00000004
 NIF_INFO = 0x00000010
 NIIF_INFO = 0x00000001
-
-MF_STRING = 0x00000000
-MF_SEPARATOR = 0x00000800
-TPM_RIGHTBUTTON = 0x0002
-TPM_RETURNCMD = 0x0100
 
 IMAGE_ICON = 1
 LR_LOADFROMFILE = 0x00000010
@@ -166,30 +166,18 @@ class TrayIcon:
                 return handle
         return user32.LoadIconW(None, ctypes.cast(IDI_APPLICATION, wintypes.LPCWSTR))
 
-    def _show_menu(self) -> None:
-        user32 = ctypes.windll.user32
-        menu = user32.CreatePopupMenu()
-        running = False
+    def _menu_items(self) -> list[tuple[int, str]]:
         try:
             running = bool(self._is_running())
         except Exception:
             running = False
-        user32.AppendMenuW(menu, MF_STRING, ID_OPEN, "打开主窗口")
-        user32.AppendMenuW(menu, MF_STRING, ID_TOGGLE,
-                           "停止服务" if running else "启动服务")
-        user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-        user32.AppendMenuW(menu, MF_STRING, ID_EXIT, "退出")
-        point = wintypes.POINT()
-        user32.GetCursorPos(ctypes.byref(point))
-        user32.SetForegroundWindow(self._hwnd)
-        cmd = user32.TrackPopupMenu(
-            menu, TPM_RIGHTBUTTON | TPM_RETURNCMD,
-            point.x, point.y, 0, self._hwnd, None)
-        user32.PostMessageW(self._hwnd, WM_NULL, 0, 0)
-        user32.DestroyMenu(menu)
-        action = {ID_OPEN: "open", ID_TOGGLE: "toggle", ID_EXIT: "exit"}.get(cmd)
-        if action:
-            self.events.put(action)
+        return [(ID_OPEN, "打开主窗口"),
+                (ID_TOGGLE, "停止服务" if running else "启动服务"),
+                (ID_EXIT, "退出")]
+
+    def _show_menu(self) -> None:
+        # GUI thread builds the visible menu (see desktop.py).
+        self.events.put("menu")
 
     def _run(self) -> None:
         user32 = ctypes.windll.user32

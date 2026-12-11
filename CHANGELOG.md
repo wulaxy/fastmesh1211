@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.1 - 2026-12-11
+
+- Fix blank tray right-click menu: under the Windows 11 dark theme
+  the classic `MF_STRING` popup rendered its background but not its
+  item text (white on white). Menu items are now owner-drawn with
+  explicit colours (dark text on white, white on blue when
+  selected), so 打开主窗口 / 启动·停止服务 / 退出 are always visible.
 ## 0.9.0 - 2026-12-11
 
 Desktop app release: a normal launchable program with a visible

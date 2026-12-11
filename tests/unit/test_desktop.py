@@ -154,3 +154,27 @@ def test_autostart_script_allows_parallel_wake(tmp_path):
     script = control.autostart_script(settings)
     assert "-MultipleInstances Parallel" in script
     assert "--tray" in script
+
+
+def test_tray_menu_items_and_colours():
+    """Tray menu: labels + readable explicit colours.
+
+    Regression: classic MF_STRING menus rendered blank (white text
+    on white) under the Windows 11 dark theme on the real desktop.
+    """
+    from fastmesh1211 import tray
+
+    running = tray.TrayIcon(None, "tip", lambda: True)
+    assert running._menu_items() == [
+        (tray.ID_OPEN, "打开主窗口"),
+        (tray.ID_TOGGLE, "停止服务"),
+        (tray.ID_EXIT, "退出"),
+    ]
+    stopped = tray.TrayIcon(None, "tip", lambda: False)
+    assert stopped._menu_items()[1] == (tray.ID_TOGGLE, "启动服务")
+    # The visible menu is a tkinter menu with explicit colours;
+    # text must contrast with its background in both states.
+    from fastmesh1211 import desktop
+
+    assert desktop.MENU_FG != desktop.MENU_BG
+    assert desktop.MENU_ACTIVE_FG != desktop.MENU_ACTIVE_BG
