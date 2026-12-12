@@ -1,198 +1,88 @@
 # FastMesh1211
 
-![FastMesh1211 icon](assets/icon.png)
+![FastMesh](assets/icon.png)
 
-**给个人 Agent 的私有内网接口。**
+让你的 Agent 控制你的 Windows 电脑：跑命令、传文件、截图、点鼠标、打字。
 
-FastMesh1211 把一台 Windows 电脑变成个人 Agent 可调用的 HTTP API：
-Agent 在云端或另一台机器上思考，FastMesh1211 在本地执行——跑命令、
-传文件、截图、操作桌面 GUI。
+原理很简单：电脑和 Agent 先用 VPN 组一个私有内网，FastMesh 在内网里开一个 HTTP 接口，Agent 调接口，电脑执行。公网不开任何端口。
 
-方案三层，缺一不可：
+## 快速开始
 
-1. **Overlay VPN 组内网**：Tailscale、ZeroTier、WireGuard、Headscale
-   等任意一种，把 Agent 所在机器和这台电脑放进同一张私有虚拟内网。
-2. **FastAPI 只绑内网**：服务只监听内网地址（或回环），公网不开任何
-   端口；再加 Token 鉴权和来源 IP 白名单。
-3. **SSH 兜底**：服务停了，用 SSH 登录把计划任务重新唤醒。
+### 1. 组内网
 
-不绑任何 Agent 平台：只要能发 HTTP 请求、进得了你的私有内网，
-任何个人 Agent（云端助理、自托管 Agent、脚本）都能接入。
+装 [Tailscale](https://tailscale.com/download)：电脑装一份，Agent 所在机器装一份，登录同一个账号。两台机器会各拿到一个 `100.x.x.x` 地址，能互相 ping 通就行。
 
-> 1211 是定名日期后缀，用于和同名项目区分。本项目原名 muse-agent，
-> 0.7.0 起改名；旧环境变量 `MUSE_AGENT_*` 和旧请求头 `X-Muse-Token`
-> 仍兼容，新代码请用 `FASTMESH1211_*` 和 `X-FastMesh-Token`。
+ZeroTier、WireGuard、Headscale 也可以，能组内网就行。
 
-## Security model — read this first
+### 2. 装 FastMesh
 
-- **The token is full control of the machine.** Anyone with the token can
-  run arbitrary commands as the logged-on user. Treat it like a password.
-- Default bind is `127.0.0.1` only. To reach it from another machine,
-  bind a private-network address explicitly (for example a Tailscale
-  address) and set `allowed_ips`. Never bind `0.0.0.0` on an untrusted
-  network; there is no TLS in the service itself — the overlay VPN
-  provides the encrypted transport.
-- Every route except `GET /health` requires `X-FastMesh-Token`
-  (legacy `X-Muse-Token` also accepted). `/docs`, `/redoc`,
-  `/openapi.json` are disabled at runtime.
-- The service runs with **normal privileges** in the user's logon
-  session. It cannot interact with UAC secure-desktop prompts, the lock
-  screen, or elevated foreground windows (Windows UIPI). That is by
-  design: a human confirms admin prompts. Do not run it elevated.
-- Audit log records source IP, method, path, status and duration, with
-  secret-looking parameters redacted. Clipboard content is never logged.
+到 [Releases](https://github.com/wulaxy/fastmesh1211/releases) 下载安装包，装完打开。面板里能看到服务状态、Token、允许访问的 IP。
 
-## Install
+在设置里把监听地址改成电脑的 Tailscale 地址（`100.x.x.x`），允许 IP 填 Agent 机器的 Tailscale 地址。保存，重启服务。
 
-### Windows installer / portable exe
+安装包暂未签名，SmartScreen 拦的话点「更多信息 → 仍要运行」。
 
-FastMesh1211 is a normal desktop app: double-click `fastmesh1211.exe`
-(or the desktop / Start-menu shortcut from the installer) and the
-main window opens — service status, start/stop/restart, autostart
-toggle, token (masked, copy, regenerate), allowed-IP list and live
-logs. Closing the window minimises to the system tray and the
-background service keeps running; right-click the tray icon for
-打开主窗口 / 启动·停止服务 / 退出. Only 退出 (with confirmation)
-stops the service. The GUI and the service are separate processes,
-so the window can close or crash without taking the API down.
+### 3. 把接入包给 Agent
 
-Run modes:
+面板左侧「接入」页，点导出，桌面上会生成 `FastMesh-AgentKit.zip`，里面有接口说明、客户端代码和你的连接配置（地址 + Token）。
 
-```powershell
-fastmesh1211.exe            # main window (starts the service)
-fastmesh1211.exe --tray     # tray only + service (logon autostart)
-fastmesh1211.exe --service  # headless HTTP service only
-```
+把这个 zip 拖给你的 Agent，跟它说一句「解压，按里面的说明连我的电脑」。它读完就会自己连。
 
-First run creates `config.json`-adjacent data (`logs/`, `tasks/`,
-`token.txt`) — see Configuration. The installer optionally registers
-a logon scheduled task named `FastMesh1211` (tray mode); the same
-toggle lives in the main window. Uninstalling stops the service,
-removes the task and shortcuts, and asks whether to keep config /
-token / logs.
+Token 重置了、IP 变了，重新导出一份就行。
 
-To build the per-user Windows installer (no admin required), install
-[Inno Setup 6](https://jrsoftware.org/isinfo.php), build the exe with
-PyInstaller first (see Development), then compile:
+## 安全
 
-```powershell
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
-# -> dist\fastmesh1211-0.9.1-setup.exe
-```
+- Token 等于这台电脑的完整控制权，当密码保管。接入包里有 Token，别发给别人。
+- 默认只监听 `127.0.0.1`。改成内网地址后，只有允许 IP 里的机器能连，还要带 Token。
+- 不要绑 `0.0.0.0`，不要把端口映射到公网。接口本身没有 TLS，加密靠 VPN 隧道。
+- 服务用普通权限跑。UAC 弹窗、锁屏它碰不了，要你自己点，这是故意的。
+- Agent 操作时屏幕边缘有光晕、顶部有「Agent 控制中」气泡，设置里可以关。
 
-Binaries are **not code-signed**, so Windows SmartScreen will warn on
-first run ("More info" → "Run anyway"). Verify downloads against the
-SHA256 published with them before running:
+## 配置
 
-```powershell
-Get-FileHash .\fastmesh1211-0.9.1-setup.exe -Algorithm SHA256
-```
-
-### From source
-
-```powershell
-py -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python app.py          # main window
-.venv\Scripts\python app.py --tray   # tray + service
-```
-
-Or `pip install .` and run `fastmesh1211`.
-
-## Configuration
-
-Config file search order: `$FASTMESH1211_CONFIG`, `./config.json`,
-next to the exe, then `%LOCALAPPDATA%\FastMesh1211\config.json`
-(pre-rename `%LOCALAPPDATA%\muse-agent\config.json` is read as a
-migration fallback). Environment variables (`FASTMESH1211_HOST`,
-`_PORT`, `_TOKEN`, `_ALLOWED_IPS` comma-separated, `_DATA_DIR`,
-`_LOG_DIR`, `_TASKS_DIR`, `_TOKEN_FILE`) override the file; the legacy
-`MUSE_AGENT_*` prefix is honoured when the new one is unset.
-See `config.example.json`.
+配置文件 `config.json`，在安装目录里：
 
 ```json
 {
-  "host": "127.0.0.1",
+  "host": "100.x.x.x",
   "port": 8001,
   "token": "",
-  "allowed_ips": ["127.0.0.1"]
+  "allowed_ips": ["127.0.0.1", "100.y.y.y"]
 }
 ```
 
-Empty `token` on first run generates one and stores it in
-`token.txt` under the data directory. Legacy configs with only
-`host`/`port`/`token`/`allowed_ips` keep working unchanged.
+`token` 留空首次启动会自动生成。环境变量 `FASTMESH1211_HOST`、`_PORT`、`_TOKEN`、`_ALLOWED_IPS` 可以覆盖配置文件。
 
-For the overlay setup, set `host` to the machine's private-network
-address (for example its Tailscale `100.x` address) and `allowed_ips`
-to the agent machine's private address plus `127.0.0.1`.
+## 接口
 
-## Use
+常用几个：
 
-```bash
-fastmesh1211-client health
-fastmesh1211-client state
-fastmesh1211-client windows
-fastmesh1211-client focus --process notepad.exe
-fastmesh1211-client screenshot shot.jpg --max-width 1280
-fastmesh1211-client elements --process notepad.exe
-fastmesh1211-client element-click --title Calculator --name 7
-fastmesh1211-client exec --stream python build.py
-fastmesh1211-client upload big.zip 'D:\tmp\big.zip'    # resumable
-fastmesh1211-client download 'D:\tmp\big.zip' big.zip   # resumable
+- `GET /health` 健康检查，不用 Token
+- `POST /exec` 跑命令，`/exec/stream` 流式输出
+- `POST /files/upload`、`GET /files/download` 传文件，支持断点续传
+- `GET /screenshot` 截图
+- `POST /gui/click`、`/gui/type`、`/gui/key` 鼠标键盘
+- `GET /gui/windows`、`/gui/elements` 窗口和控件列表
+
+全部接口见 [docs/API.md](docs/API.md)，Agent 接入说明见 [docs/AGENT.md](docs/AGENT.md)，也可以用 MCP（`fastmesh1211-mcp`）或 Python 客户端，示例在 `examples/`。
+
+## 服务停了怎么办
+
+没有看门狗，停了就是停了。SSH 登录电脑，跑 `schtasks /run /tn FastMesh1211` 重新拉起来；或者直接双击桌面图标。日志在安装目录 `logs/agent.log`。
+
+## 从源码跑
+
+```powershell
+py -m venv .venv
+.venv\Scripts\pip install -e ".[desktop]"
+.venv\Scripts\python app.py
 ```
 
-Python client and full route list: [docs/API.md](docs/API.md).
-Offline OpenAPI schema: [docs/openapi.json](docs/openapi.json).
-Project structure for maintainers: [docs/STRUCTURE.md](docs/STRUCTURE.md).
-
-## Agent 接入
-
-电脑端装好服务后，Agent 侧接入见 [docs/AGENT.md](docs/AGENT.md)，
-技能版说明在 [SKILL.md](SKILL.md)（可直接给 Agent 读）。三种接法：
-
-- **Python 客户端 / CLI**：配置 `FASTMESH1211_URL` 与
-  `FASTMESH1211_TOKEN` 环境变量（模板 `examples/.env.example`）。
-- **MCP**：`pip install ".[mcp]"` 后启动 `fastmesh1211-mcp`（stdio），
-  把接口包成 MCP 工具；客户端配置示例 `examples/mcp.json`。
-- **裸 HTTP / 工具调用**：示例在 `examples/`（curl、Python、
-  OpenAI 风格工具 JSON）。
-
-GUI guidance: check `state` first, confirm the target window with
-`windows`/`focus`, screenshot to confirm focus, then type. If state is
-`locked` or `secure_desktop_or_unavailable`, stop and let the user
-unlock / confirm the UAC prompt.
-
-## Recovery
-
-No watchdog by design. If the service is stopped, SSH in and start the
-scheduled task again (`schtasks /run /tn FastMesh1211`, tray mode —
-it also revives a dead service without popping the window) or
-relaunch the exe, then probe `GET /health`. On the desktop, the
-tray icon and main window show the same status. Logs are in `<data_dir>/logs/agent.log`.
-To stop it, end the task and kill the listening process tree
-(`netstat -ano | findstr :8001`, then `taskkill /PID <pid> /F /T`).
-
-## Development
-
-```bash
-pip install -e ".[dev]"
-pytest            # unit tests (tests/unit)
-ruff check src/ tests/   # lint
-python scripts/generate_openapi.py
-pyinstaller installer/fastmesh1211.spec --noconfirm   # Windows only
-```
-
-Icon source and renders live in `assets/` (`icon.svg`, `icon.png`,
-multi-size `icon.ico` embedded in the exe and the installer).
-
-Real-desktop integration scripts live in `tests/integration/` and are
-not run by default. Personal deployment helpers belong in `local/`
-(git-ignored) and are not part of the distributable.
+打包：`pyinstaller installer/fastmesh1211.spec --noconfirm`，安装包用 Inno Setup 编译 `installer/fastmesh1211.iss`。
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT
 
 ## Code signing policy
 

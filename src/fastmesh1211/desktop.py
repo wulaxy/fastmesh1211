@@ -79,6 +79,7 @@ class PanelApi:
             "pid": status.get("pid"),
             "autostart": control.autostart_enabled(),
             "overlay_glow": settings.overlay_glow,
+            "host": settings.host,
             "overlay_badge": settings.overlay_badge,
             "token_masked": control.mask_token(settings.token),
             "allowed_ips": sorted(settings.allowed_ips),
@@ -120,6 +121,15 @@ class PanelApi:
         control.regenerate_token(settings)
         return {"ok": True,
                 "token_masked": control.mask_token(settings.token),
+                "running": bool(self._app.status.get("running"))}
+
+    def save_host(self, host: str) -> dict:
+        host = (host or "").strip()
+        if not host:
+            return {"ok": False, "error": "监听地址不能为空"}
+        settings.host = host
+        control.save_config(settings, {"host": host})
+        return {"ok": True, "host": host,
                 "running": bool(self._app.status.get("running"))}
 
     def save_ips(self, text: str) -> dict:
@@ -587,6 +597,14 @@ div.log .empty{color:#64748b;padding:8px 6px}
      <button class="btn" onclick="askRegen()">重新生成</button></div></div>
   </div>
   <div class="card">
+   <div class="label" style="margin-bottom:12px">监听地址</div>
+   <div style="display:flex;gap:8px">
+    <input id="host" spellcheck="false" placeholder="127.0.0.1 或 Tailscale 地址 100.x.x.x"
+     style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font:inherit">
+    <button class="btn primary" onclick="saveHost()">保存</button></div>
+   <p class="hint">Agent 在另一台机器上时，填这台电脑的内网地址。不要填 0.0.0.0。</p>
+  </div>
+  <div class="card">
    <div class="label" style="margin-bottom:12px">__ICON_shield__允许访问的 IP</div>
    <textarea id="ips" spellcheck="false"></textarea>
    <div class="btns" style="justify-content:flex-end">
@@ -688,6 +706,8 @@ function apply(s){
  document.getElementById('btn-restart').disabled=busy||!s.running;
  document.getElementById('autostart').checked=s.autostart;
  document.getElementById('ov-glow').checked=s.overlay_glow;
+ if(document.activeElement.id!=='host')
+  document.getElementById('host').value=s.host;
  document.getElementById('ov-badge').checked=s.overlay_badge;
  document.getElementById('token').textContent=s.token_masked;
  const ips=document.getElementById('ips');
@@ -710,6 +730,11 @@ function askRegen(){ask('重新生成 Token',
  document.getElementById('token').textContent=r.token_masked;
  if(r.running)ask('重新生成 Token','新 Token 已保存。现在重启服务使其生效吗？',
   ()=>act('restart_service'));else toast('新 Token 已保存');});}
+async function saveHost(){const r=await api().save_host(
+ document.getElementById('host').value);
+ if(!r.ok){toast(r.error);return;}
+ if(r.running)ask('监听地址','已保存。现在重启服务使其生效吗？',
+  ()=>act('restart_service'));else toast('已保存，重启服务后生效');}
 async function saveIps(){const r=await api().save_ips(
  document.getElementById('ips').value);
  if(!r.ok){toast(r.error);return;}
