@@ -1,0 +1,611 @@
+"""Agent activity display state and user-takeover lock.
+
+The service process owns this state.  It classifies every HTTP request
+into the operation shown in the top bubble, tracks in-flight work (so
+long exec/file transfers keep their label until the response body has
+actually finished), and implements the user-grabs-control lock:
+
+* physical mouse/keyboard input during an Agent GUI session flips the
+  state to ``user_takeover``;
+* GUI-mutating routes then fail with HTTP 423 / ``USER_TAKEOVER`` and
+  an instruction the Agent can act on;
+* clicking the bubble (or the tray fallback) resumes after a short
+  grace period and wakes ``/gui/wait-resume`` long-pollers.
+
+Everything except the ASGI middleware and the FastAPI gate dependency
+is pure logic with an injectable clock, so it is unit-testable on any
+platform.  The Win32 overlay/hooks live in overlay.py and only feed
+events into / read display state out of this module.
+"""
+from __future__ import annotations
+
+import itertools
+import threading
+import time
+import urllib.parse
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+
+from fastapi import HTTPException
+
+USER_TAKEOVER_INSTRUCTION = (
+    "用户正在接管桌面。停止鼠标和键盘操作，不要重试，"
+    "等待用户点击气泡恢复。恢复后先截图确认界面状态，不要沿用旧坐标。"
+)
+RESUMED_INSTRUCTION = (
+    "用户已让 Agent 继续。先截图确认界面状态，不要沿用旧坐标。"
+)
+WAIT_ENDPOINT = "/gui/wait-resume"
+
+# Display kinds.  ``agent_takeover`` is mouse/keyboard input (the only
+# class that gets the flashing blue ring); ``user_takeover`` is the
+# lock state after the human grabs the mouse/keyboard.
+IDLE = "idle"
+VIEW = "view"
+DESKTOP = "desktop"
+FILE = "file"
+EXEC = "exec"
+SYSTEM = "system"
+AGENT_TAKEOVER = "agent_takeover"
+FAILED = "failed"
+UNAUTHORIZED = "unauthorized"
+USER_TAKEOVER = "user_takeover"
+RESUMING = "resuming"
+
+# Concurrent-operation display priority (higher wins):
+# takeover > exec > file > desktop > view/system.
+_PRIORITY = {
+    VIEW: 10,
+    SYSTEM: 10,
+    DESKTOP: 20,
+    FILE: 30,
+    EXEC: 40,
+    AGENT_TAKEOVER: 50,
+}
+
+_LABELS = {
+    VIEW: "Agent 查看屏幕",
+    DESKTOP: "Agent 操作桌面",
+    FILE: "Agent 操作文件",
+    EXEC: "Agent 执行命令",
+    SYSTEM: "Agent 读取系统信息",
+    AGENT_TAKEOVER: "Agent 正在接管",
+}
+
+
+def _basename(path: str) -> str:
+    name = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    if len(name) > 28:
+        name = name[:25] + "…"
+    return name
+
+
+@dataclass(frozen=True)
+class OperationSpec:
+    kind: str
+    label: str
+    gate: bool = False       # blocked while the user has taken over
+    gui_input: bool = False  # mouse/keyboard: starts a GUI session
+
+
+def _spec(kind: str, detail: str = "", *, gate: bool = False,
+          gui_input: bool = False) -> OperationSpec:
+    label = _LABELS[kind]
+    if detail:
+        label = f"{label} · {detail}"
+    return OperationSpec(kind, label, gate=gate, gui_input=gui_input)
+
+
+def classify(method: str, path: str,
+             query: Mapping[str, str] | None = None) -> OperationSpec | None:
+    """Map an HTTP request to its bubble operation, or None for
+    requests that must not change the display (/health, the control
+    endpoints themselves, unknown paths)."""
+    method = (method or "").upper()
+    path = "/" + (path or "").strip("/")
+    query = query or {}
+
+    if path in ("/health", "/gui/control-state", "/gui/wait-resume"):
+        return None
+    if path == "/system":
+        return _spec(SYSTEM)
+    if path == "/screenshot":
+        return _spec(VIEW)
+    if path in ("/exec", "/exec/stream") or path.startswith("/tasks/"):
+        return _spec(EXEC)
+    if path.startswith("/files/"):
+        return _classify_file(method, path, query)
+    if path in ("/gui/screen", "/gui/windows", "/gui/state",
+                "/gui/elements"):
+        return _spec(VIEW)
+    if path in ("/gui/move", "/gui/click", "/gui/drag", "/gui/scroll",
+                "/gui/type", "/gui/key", "/gui/element/click"):
+        return _spec(AGENT_TAKEOVER, gate=True, gui_input=True)
+    if path in ("/gui/focus", "/gui/launch", "/gui/element/focus"):
+        return _spec(DESKTOP, gate=True)
+    if path == "/gui/clipboard":
+        # Reading the clipboard does not fight the user; writing it
+        # does (it can clobber what they just copied).
+        return _spec(DESKTOP, gate=(method == "POST"))
+    return None
+
+
+def _classify_file(method: str, path: str,
+                   query: Mapping[str, str]) -> OperationSpec:
+    name = _basename(query.get("path", ""))
+    if path in ("/files/upload", "/files/upload-raw",
+                "/files/upload-archive"):
+        action = "上传"
+    elif path in ("/files/download", "/files/download-archive"):
+        action = "下载"
+    elif path == "/files/list":
+        action = "查看目录"
+    elif path == "/files/stat":
+        action = "查看"
+    elif path.startswith("/files/upload-session"):
+        if method == "DELETE":
+            return _spec(FILE, "删除上传会话")
+        action = "上传"
+        name = ""  # destination lives in the session, not the URL
+    else:
+        action = ""
+    detail = " ".join(part for part in (action, name) if part)
+    return _spec(FILE, detail)
+
+
+@dataclass
+class Operation:
+    id: int
+    spec: OperationSpec
+    started_at: float
+    label: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.label:
+            self.label = self.spec.label
+
+
+@dataclass(frozen=True)
+class DisplayState:
+    kind: str
+    text: str
+    dot: str = "blue"    # blue | red | amber | white_red
+    ring: str = "none"   # none | blue | amber
+    clickable: bool = False
+    idle: bool = False
+
+
+IDLE_DISPLAY = DisplayState(IDLE, "Agent 等待操作", dot="blue", idle=True)
+
+
+def should_trigger_takeover(event: str, *, injected: bool,
+                            session_active: bool,
+                            move_distance: float = 0.0,
+                            move_threshold: float = 12.0) -> bool:
+    """Pure trigger decision for one physical-input event.
+
+    Injected events (the Agent's own SendInput) never trigger, and
+    neither does the user using their own computer outside an Agent
+    GUI session.  Clicks/keys/scroll trigger immediately; mouse move
+    must travel beyond the threshold so a bumped desk does not lock
+    the Agent out.
+    """
+    if injected or not session_active:
+        return False
+    if event in ("click", "key", "scroll"):
+        return True
+    if event == "move":
+        return move_distance >= move_threshold
+    return False
+
+
+class ActivityManager:
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic,
+                 hold_seconds: float = 1.5, alert_hold_seconds: float = 2.5,
+                 breath_seconds: float = 1.2, session_window: float = 60.0,
+                 move_threshold: float = 12.0,
+                 resume_grace: float = 1.0) -> None:
+        self._clock = clock
+        self.hold_seconds = hold_seconds
+        self.alert_hold_seconds = alert_hold_seconds
+        self.breath_seconds = breath_seconds
+        self.session_window = session_window
+        self.move_threshold = move_threshold
+        self.resume_grace = resume_grace
+
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        self._ids = itertools.count(1)
+        self._ops: dict[int, Operation] = {}
+        self._recent: tuple[DisplayState, float] | None = None
+        self._alert: tuple[DisplayState, float] | None = None
+
+        self._state = "normal"  # normal | user_takeover | resuming
+        self._lock_since_wall: float | None = None
+        self._resume_deadline: float | None = None
+        self._resume_generation = 0
+        self._takeover_enabled = True
+
+        self._last_gui_input_at = float("-inf")
+        self._move_anchor: tuple[float, float] | None = None
+        self._move_anchor_at = float("-inf")
+
+        self._listeners: list[Callable[[ActivityManager], None]] = []
+        self.on_user_takeover: Callable[[], None] | None = None
+
+    # ------------------------------------------------------------ listeners
+    def add_listener(self, fn: Callable[[ActivityManager], None]) -> None:
+        with self._lock:
+            self._listeners.append(fn)
+
+    def _notify(self) -> None:
+        for fn in list(self._listeners):
+            try:
+                fn(self)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------ operations
+    def begin(self, spec: OperationSpec | None) -> Operation | None:
+        if spec is None:
+            return None
+        with self._lock:
+            op = Operation(next(self._ids), spec, self._clock())
+            self._ops[op.id] = op
+            if spec.gui_input:
+                self._last_gui_input_at = op.started_at
+                self._reset_move_anchor()
+        self._notify()
+        return op
+
+    def begin_request(self, method: str, path: str,
+                      query: Mapping[str, str] | None = None,
+                      ) -> Operation | None:
+        return self.begin(classify(method, path, query))
+
+    def begin_background(self, kind: str, label: str = "") -> Operation:
+        return self.begin(OperationSpec(kind, label or _LABELS[kind]))
+
+    def update_label(self, op: Operation | None, label: str) -> None:
+        if op is None:
+            return
+        with self._lock:
+            if op.id in self._ops:
+                op.label = label
+        self._notify()
+
+    def finish(self, op: Operation | None, status: int | None = None,
+               *, path: str = "") -> None:
+        if op is None:
+            return
+        now = self._clock()
+        with self._lock:
+            if self._ops.pop(op.id, None) is None:
+                return  # already finished (streaming double-signal)
+            if op.spec.gui_input:
+                self._last_gui_input_at = now
+                self._reset_move_anchor()
+            if status in (401, 429) or (
+                    status == 403 and not path.startswith("/gui/element")):
+                self._alert = (
+                    DisplayState(UNAUTHORIZED, "未授权请求被拒绝",
+                                 dot="red"),
+                    now + self.alert_hold_seconds)
+            elif status is not None and status >= 400 and status != 423:
+                self._alert = (
+                    DisplayState(FAILED, "Agent 操作失败", dot="red"),
+                    now + self.alert_hold_seconds)
+            else:
+                hold = self.hold_seconds
+                if op.spec.kind == AGENT_TAKEOVER:
+                    # At least one full breath of the ring, even for a
+                    # single instantaneous click.
+                    hold = max(hold, self.breath_seconds,
+                               op.started_at + self.breath_seconds - now)
+                self._recent = (self._display_for(op),
+                                now + max(hold, 0.0))
+        self._notify()
+
+    def _display_for(self, op: Operation) -> DisplayState:
+        if op.spec.kind == AGENT_TAKEOVER:
+            return DisplayState(AGENT_TAKEOVER, op.label,
+                                dot="white_red", ring="blue")
+        return DisplayState(op.spec.kind, op.label, dot="blue")
+
+    # ------------------------------------------------------------ display
+    def display(self, now: float | None = None) -> DisplayState:
+        now = self._clock() if now is None else now
+        self.tick(now)
+        with self._lock:
+            if self._state == "user_takeover":
+                return DisplayState(
+                    USER_TAKEOVER, "用户接管中 · 点击让 Agent 继续",
+                    dot="amber", ring="amber", clickable=True)
+            if self._state == "resuming":
+                return DisplayState(RESUMING, "Agent 即将继续",
+                                    dot="blue", ring="amber")
+            if self._alert is not None and now < self._alert[1]:
+                return self._alert[0]
+            if self._ops:
+                op = max(self._ops.values(),
+                         key=lambda o: (_PRIORITY.get(o.spec.kind, 0),
+                                        o.started_at, o.id))
+                return self._display_for(op)
+            if self._recent is not None and now < self._recent[1]:
+                return self._recent[0]
+            return IDLE_DISPLAY
+
+    # ------------------------------------------------------------ lock state
+    @property
+    def state_name(self) -> str:
+        with self._lock:
+            return self._state
+
+    @property
+    def takeover_enabled(self) -> bool:
+        with self._lock:
+            return self._takeover_enabled
+
+    @property
+    def lock_since_wall(self) -> float | None:
+        with self._lock:
+            return self._lock_since_wall
+
+    def is_locked(self) -> bool:
+        """True while GUI-mutating requests must be rejected
+        (including the 1s resume grace)."""
+        with self._lock:
+            return self._state != "normal"
+
+    def set_takeover_enabled(self, enabled: bool) -> None:
+        with self._cond:
+            self._takeover_enabled = bool(enabled)
+            if not enabled and self._state != "normal":
+                # Turning the feature off must never leave the Agent
+                # locked out with no bubble to click.
+                self._state = "normal"
+                self._lock_since_wall = None
+                self._resume_deadline = None
+                self._resume_generation += 1
+                self._cond.notify_all()
+        self._notify()
+
+    def _session_active_locked(self, now: float) -> bool:
+        if any(op.spec.gui_input for op in self._ops.values()):
+            return True
+        return now - self._last_gui_input_at <= self.session_window
+
+    def _reset_move_anchor(self) -> None:
+        self._move_anchor = None
+        self._move_anchor_at = float("-inf")
+
+    def note_physical_input(self, event: str, *, injected: bool = False,
+                            x: float | None = None,
+                            y: float | None = None,
+                            now: float | None = None) -> bool:
+        """Feed one low-level-hook event.  Returns True when this
+        event flipped the lock into user_takeover."""
+        now = self._clock() if now is None else now
+        triggered = False
+        with self._lock:
+            if not self._takeover_enabled or injected:
+                return False
+            if self._state == "user_takeover":
+                return False
+            if self._state == "resuming":
+                # A deliberate click/key during the grace period means
+                # the user changed their mind; mouse drift away from
+                # the bubble does not.
+                if event in ("click", "key"):
+                    self._state = "user_takeover"
+                    self._resume_deadline = None
+                    self._resume_generation += 1
+                    triggered = True
+                else:
+                    return False
+            else:
+                distance = 0.0
+                if event == "move" and x is not None and y is not None:
+                    if (self._move_anchor is None
+                            or now - self._move_anchor_at > 1.0):
+                        self._move_anchor = (x, y)
+                        self._move_anchor_at = now
+                    else:
+                        ax, ay = self._move_anchor
+                        distance = ((x - ax) ** 2 + (y - ay) ** 2) ** 0.5
+                if not should_trigger_takeover(
+                        event, injected=injected,
+                        session_active=self._session_active_locked(now),
+                        move_distance=distance,
+                        move_threshold=self.move_threshold):
+                    return False
+                self._state = "user_takeover"
+                triggered = True
+            if triggered:
+                self._lock_since_wall = time.time()
+                self._reset_move_anchor()
+        if triggered:
+            self._notify()
+            if self.on_user_takeover is not None:
+                try:
+                    self.on_user_takeover()
+                except Exception:
+                    pass
+        return triggered
+
+    def request_resume(self, now: float | None = None) -> bool:
+        """Bubble/tray click: unlock after the grace period."""
+        now = self._clock() if now is None else now
+        with self._lock:
+            if self._state != "user_takeover":
+                return False
+            self._state = "resuming"
+            self._resume_deadline = now + self.resume_grace
+            self._resume_generation += 1
+            generation = self._resume_generation
+        timer = threading.Timer(self.resume_grace,
+                                self._complete_resume, args=(generation,))
+        timer.daemon = True
+        timer.start()
+        self._notify()
+        return True
+
+    def tick(self, now: float | None = None) -> None:
+        """Finalise a due resume (also driven by a timer, so waiters
+        wake even when nothing is rendering)."""
+        now = self._clock() if now is None else now
+        with self._lock:
+            due = (self._state == "resuming"
+                   and self._resume_deadline is not None
+                   and now >= self._resume_deadline)
+            generation = self._resume_generation
+        if due:
+            self._complete_resume(generation)
+
+    def _complete_resume(self, generation: int) -> None:
+        with self._cond:
+            if (self._state != "resuming"
+                    or generation != self._resume_generation):
+                return
+            self._state = "normal"
+            self._lock_since_wall = None
+            self._resume_deadline = None
+            # The GUI session is over: the user moving their own mouse
+            # before the Agent's next input must not re-lock it.
+            self._last_gui_input_at = float("-inf")
+            self._reset_move_anchor()
+            self._recent = None
+            self._alert = None
+            self._cond.notify_all()
+        self._notify()
+
+    def control_state(self) -> dict:
+        with self._lock:
+            state = self._state
+            out = {
+                "ok": True,
+                "state": state,
+                "locked": state != "normal",
+                "takeover_pause_enabled": self._takeover_enabled,
+                "locked_since": self._lock_since_wall,
+                "wait_endpoint": WAIT_ENDPOINT,
+            }
+            if state != "normal":
+                out["code"] = "USER_TAKEOVER"
+                out["instruction"] = USER_TAKEOVER_INSTRUCTION
+            return out
+
+    def wait_resume(self, timeout: float = 30.0) -> dict:
+        """Long-poll until the user lets the Agent continue."""
+        timeout = max(0.0, min(60.0, float(timeout)))
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while self._state != "normal":
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(timeout=remaining)
+            state = self._state
+        resumed = state == "normal"
+        return {
+            "ok": True,
+            "state": state,
+            "resumed": resumed,
+            "instruction": (RESUMED_INSTRUCTION if resumed
+                            else USER_TAKEOVER_INSTRUCTION),
+            "wait_endpoint": WAIT_ENDPOINT,
+        }
+
+    def reset(self) -> None:
+        """Test helper: back to a pristine normal state."""
+        with self._cond:
+            self._ops.clear()
+            self._recent = None
+            self._alert = None
+            self._state = "normal"
+            self._lock_since_wall = None
+            self._resume_deadline = None
+            self._resume_generation += 1
+            self._last_gui_input_at = float("-inf")
+            self._reset_move_anchor()
+            self._cond.notify_all()
+        self._notify()
+
+
+# Process-wide manager: the service process is the authority.
+manager = ActivityManager()
+
+
+def user_takeover_error() -> HTTPException:
+    return HTTPException(status_code=423, detail={
+        "ok": False,
+        "code": "USER_TAKEOVER",
+        "message": USER_TAKEOVER_INSTRUCTION,
+        "instruction": USER_TAKEOVER_INSTRUCTION,
+        "wait_endpoint": WAIT_ENDPOINT,
+    })
+
+
+async def require_agent_control() -> None:
+    """FastAPI dependency for GUI-mutating routes.  Listed after
+    require_token so unauthenticated callers still get 401, never
+    lock-state details."""
+    if manager.is_locked():
+        raise user_takeover_error()
+
+
+class ActivityMiddleware:
+    """Pure ASGI middleware: classify, track in-flight until the
+    response body is fully sent (streaming exec / file downloads keep
+    their label), and stamp the control state on every response."""
+
+    def __init__(self, app, mgr: ActivityManager | None = None) -> None:
+        self.app = app
+        self.manager = mgr or manager
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        query = {
+            k: v[0] for k, v in urllib.parse.parse_qs(
+                scope.get("query_string", b"").decode("utf-8", "replace")
+            ).items() if v
+        }
+        op = self.manager.begin_request(scope.get("method", ""), path, query)
+        if op is not None:
+            scope["fastmesh_activity_op"] = op
+            scope.setdefault("state", {})["fastmesh_activity_op"] = op
+        status: int | None = None
+        finished = False
+
+        def finish(code: int | None) -> None:
+            nonlocal finished
+            if not finished:
+                finished = True
+                self.manager.finish(op, code, path=path)
+
+        async def send_wrapper(message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                headers = [(k, v) for k, v in message.get("headers", [])
+                           if k.lower() != b"x-fastmesh-control-state"]
+                headers.append((b"x-fastmesh-control-state",
+                                self.manager.state_name.encode()))
+                message = {**message, "headers": headers}
+            await send(message)
+            if (message["type"] == "http.response.body"
+                    and not message.get("more_body", False)):
+                finish(status)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception:
+            finish(status if status is not None else 500)
+            raise
+        finally:
+            # Disconnects can end the cycle without a final body
+            # message reaching us.
+            finish(status)

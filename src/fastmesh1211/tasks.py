@@ -13,6 +13,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from .activity import EXEC
+from .activity import manager as activity
 from .core import logger, psutil, settings
 from .security import redact_args, require_token
 from .util import decode_bytes, truncate
@@ -122,6 +124,9 @@ def _kill_tree(proc):
     except Exception: pass
 
 def run_task(task: TaskInfo):
+    # /exec returns immediately; the bubble must keep showing
+    # 执行命令 until the command itself finishes.
+    _activity_op = activity.begin_background(EXEC)
     task.status = "running"; task.save()
     logger.info("exec start task=%s program=%s args=%s cwd=%s detached=%s",
                 task.task_id, task.program, redact_args(task.args), task.cwd, task.detached)
@@ -177,6 +182,7 @@ def run_task(task: TaskInfo):
         else:
             task.finished_at = datetime.now(UTC).isoformat()
         task.save()
+        activity.finish(_activity_op)
         logger.info("exec finish task=%s status=%s returncode=%s pid=%s",
                     task.task_id, task.status, task.returncode, task.pid)
 

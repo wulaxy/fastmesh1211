@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.8.1"
+    "version": "0.10.17"
   },
   "paths": {
     "/health": {
@@ -2165,6 +2165,138 @@
         "summary": "Gui State",
         "operationId": "gui_state_gui_state_get",
         "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/gui/control-state": {
+      "get": {
+        "summary": "Gui Control State",
+        "description": "Who owns the desktop right now: normal / user_takeover /\nresuming.  Read-only; safe to poll while locked.",
+        "operationId": "gui_control_state_gui_control_state_get",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/gui/wait-resume": {
+      "get": {
+        "summary": "Gui Wait Resume",
+        "description": "Long-poll (timeout capped at 60s) until the user clicks the\nbubble / tray item to let the Agent continue.  Returns\n``resumed: true`` plus the re-screenshot instruction, or\n``resumed: false`` if still locked at timeout — call again to\nkeep waiting, never retry GUI input meanwhile.",
+        "operationId": "gui_wait_resume_gui_wait_resume_get",
+        "parameters": [
+          {
+            "name": "timeout",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "default": 30.0,
+              "title": "Timeout"
+            }
+          },
           {
             "name": "X-FastMesh-Token",
             "in": "header",

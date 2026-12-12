@@ -41,11 +41,16 @@ class FastMesh1211Error(RuntimeError):
         # Parsed unified error fields when the server provides them.
         self.code = None
         self.message = None
+        self.instruction = None
+        self.wait_endpoint = None
         try:
             parsed = json.loads(body)
             if isinstance(parsed, dict):
                 self.code = parsed.get("code")
                 self.message = parsed.get("message")
+                # USER_TAKEOVER (423): what the Agent must do next.
+                self.instruction = parsed.get("instruction")
+                self.wait_endpoint = parsed.get("wait_endpoint")
         except Exception:
             pass
 
@@ -323,6 +328,10 @@ class FastMesh1211Client:
     def key(self, *keys: str): return self.request("POST", "/gui/key", {"keys": list(keys)})
     def launch(self, program: str, args: list[str] | None = None, wait_title_contains: str | None = None, timeout: float = 15):
         return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout}, timeout=max(self.timeout, timeout + 30))
+    def control_state(self): return self.request("GET", "/gui/control-state", timeout=min(self.timeout, 30))
+    def wait_resume(self, timeout: float = 30):
+        # Long-poll: HTTP timeout must exceed the server-side wait.
+        return self.request("GET", "/gui/wait-resume?" + urllib.parse.urlencode({"timeout": timeout}), timeout=max(self.timeout, timeout + 30))
     def clipboard_get(self): return self.request("GET", "/gui/clipboard", timeout=min(self.timeout, 30))
     def clipboard_set(self, text: str): return self.request("POST", "/gui/clipboard", {"text": text})
     def exec(self, program: str, args: list[str] | None = None, cwd: str | None = None, timeout: int = 300, detached: bool = False):

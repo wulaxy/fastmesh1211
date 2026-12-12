@@ -581,6 +581,32 @@
           ]
         }
       }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_control_state",
+        "description": "Who owns the desktop: normal / user_takeover / resuming. If user_takeover, stop GUI input and call wait_resume.",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_wait_resume",
+        "description": "Long-poll until the user lets you continue after grabbing the mouse/keyboard. After resumed, screenshot before acting; never reuse old coordinates.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "timeout": {
+              "type": "number"
+            }
+          }
+        }
+      }
     }
   ]
 }

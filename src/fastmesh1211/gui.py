@@ -11,10 +11,12 @@ import subprocess
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from . import clipboard, win_input
+from .activity import manager as activity
+from .activity import require_agent_control, user_takeover_error
 from .core import logger
 from .screenshot import _monitors
 from .security import redact_args, require_token
@@ -28,6 +30,15 @@ from .windows import (
 
 router = APIRouter()
 AUTH = [Depends(require_token)]
+# GUI-mutating routes: auth first, then the user-takeover lock gate.
+GATED = [Depends(require_token), Depends(require_agent_control)]
+
+
+def _takeover_http(**extra) -> HTTPException:
+    exc = user_takeover_error()
+    if extra:
+        exc.detail = {**exc.detail, **extra}
+    return exc
 
 
 def _screen_size() -> tuple[int, int]:
@@ -127,7 +138,7 @@ def gui_screen():
             "monitors": _monitors()}
 
 
-@router.post("/gui/move", dependencies=AUTH)
+@router.post("/gui/move", dependencies=GATED)
 def gui_move(req: GuiMove):
     w, h = _check_xy(req.x, req.y)
     _input(lambda: win_input.move_to(req.x, req.y))
@@ -136,7 +147,7 @@ def gui_move(req: GuiMove):
     return {"x": pos[0], "y": pos[1], "width": w, "height": h}
 
 
-@router.post("/gui/click", dependencies=AUTH)
+@router.post("/gui/click", dependencies=GATED)
 def gui_click(req: GuiClick):
     button = _check_button(req.button)
     if req.clicks not in (1, 2):
@@ -150,19 +161,35 @@ def gui_click(req: GuiClick):
             "clicks": req.clicks, "width": w, "height": h}
 
 
-@router.post("/gui/type", dependencies=AUTH)
+@router.post("/gui/type", dependencies=GATED)
 def gui_type(req: GuiType):
     if not req.text:
         raise HTTPException(status_code=400, detail="text must not be empty")
     method = "sendinput"
-    if not win_input.type_unicode(req.text):
+    try:
+        typed = win_input.type_unicode_abortable(
+            req.text, should_abort=activity.is_locked)
+    except InterruptedError as exc:
+        logger.info("gui type aborted by user takeover chars_typed=%d",
+                    getattr(exc, "chars_typed", 0))
+        raise _takeover_http(
+            chars_typed=getattr(exc, "chars_typed", 0)) from None
+    if typed < 0:
+        if activity.is_locked():
+            raise _takeover_http(chars_typed=0)
         _input(lambda: clipboard.type_via_clipboard(req.text))
         method = "clipboard"
+    elif typed < len(req.text):
+        # Partial SendInput failure after some characters: do not
+        # retype the whole text via clipboard (would duplicate).
+        raise HTTPException(
+            status_code=500,
+            detail=f"typing stopped after {typed}/{len(req.text)} chars")
     logger.info("gui type chars=%d method=%s", len(req.text), method)
     return {"chars": len(req.text), "method": method}
 
 
-@router.post("/gui/key", dependencies=AUTH)
+@router.post("/gui/key", dependencies=GATED)
 def gui_key(req: GuiKey):
     if req.keys:
         keys = [win_input.normalize_key(k) for k in req.keys]
@@ -185,7 +212,7 @@ def gui_windows():
     return {"windows": titles, "count": len(titles)}
 
 
-@router.post("/gui/focus", dependencies=AUTH)
+@router.post("/gui/focus", dependencies=GATED)
 def gui_focus(req: GuiFocus):
     if req.hwnd is None and not req.title_contains and not req.process:
         raise HTTPException(
@@ -217,7 +244,7 @@ def gui_focus(req: GuiFocus):
     return {"window": info, "foreground": achieved}
 
 
-@router.post("/gui/scroll", dependencies=AUTH)
+@router.post("/gui/scroll", dependencies=GATED)
 def gui_scroll(req: GuiScroll):
     if req.amount == 0 or abs(req.amount) > 10000:
         raise HTTPException(
@@ -236,7 +263,7 @@ def gui_scroll(req: GuiScroll):
             "horizontal": req.horizontal, "width": w, "height": h}
 
 
-@router.post("/gui/drag", dependencies=AUTH)
+@router.post("/gui/drag", dependencies=GATED)
 def gui_drag(req: GuiDrag):
     button = _check_button(req.button)
     if not (0 <= req.duration <= 10):
@@ -244,8 +271,18 @@ def gui_drag(req: GuiDrag):
                             detail="duration must be 0..10 seconds")
     _check_xy(req.x1, req.y1)
     w, h = _check_xy(req.x2, req.y2)
-    _input(lambda: win_input.drag_to(req.x1, req.y1, req.x2, req.y2,
-                                     req.duration, button))
+    try:
+        win_input.drag_to(req.x1, req.y1, req.x2, req.y2,
+                          req.duration, button,
+                          should_abort=activity.is_locked)
+    except InterruptedError:
+        logger.info("gui drag aborted by user takeover")
+        raise _takeover_http() from None
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500,
+                            detail=f"input failed: {exc}") from exc
     pos = win_input.cursor_pos()
     logger.info("gui drag (%d,%d)->(%d,%d) button=%s duration=%.2f",
                 req.x1, req.y1, req.x2, req.y2, button, req.duration)
@@ -264,7 +301,7 @@ def gui_clipboard_get():
             "chars": len(text or ""), "formats": formats}
 
 
-@router.post("/gui/clipboard", dependencies=AUTH)
+@router.post("/gui/clipboard", dependencies=GATED)
 def gui_clipboard_set(req: GuiClipboard):
     clipboard.set_text(req.text)
     time.sleep(0.1)
@@ -278,7 +315,7 @@ def gui_clipboard_set(req: GuiClipboard):
     return {"chars": len(req.text), "ok": True}
 
 
-@router.post("/gui/launch", dependencies=AUTH)
+@router.post("/gui/launch", dependencies=GATED)
 def gui_launch(req: GuiLaunch):
     if not req.program.strip():
         raise HTTPException(status_code=400,
@@ -361,3 +398,23 @@ def gui_state():
     return {"state": state, "detail": detail, "desktop_name": desktop_name,
             "foreground_window": foreground, "screen": screen,
             "monitors": _monitors()}
+
+
+@router.get("/gui/control-state", dependencies=AUTH)
+def gui_control_state():
+    """Who owns the desktop right now: normal / user_takeover /
+    resuming.  Read-only; safe to poll while locked."""
+    return activity.control_state()
+
+
+@router.get("/gui/wait-resume", dependencies=AUTH)
+def gui_wait_resume(timeout: float = Query(default=30.0)):
+    """Long-poll (timeout capped at 60s) until the user clicks the
+    bubble / tray item to let the Agent continue.  Returns
+    ``resumed: true`` plus the re-screenshot instruction, or
+    ``resumed: false`` if still locked at timeout — call again to
+    keep waiting, never retry GUI input meanwhile."""
+    result = activity.wait_resume(timeout)
+    logger.info("gui wait-resume state=%s resumed=%s",
+                result["state"], result["resumed"])
+    return result

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import webbrowser
+from pathlib import Path
 
 from . import __version__, control
 from .config import load_settings
@@ -61,7 +62,7 @@ def _copy_to_clipboard(text: str) -> bool:
 class PanelApi:
     """JS bridge. Token never reaches JS except masked."""
 
-    def __init__(self, app: "DesktopApp"):
+    def __init__(self, app: DesktopApp):
         self._app = app
 
     def get_state(self) -> dict:
@@ -79,8 +80,8 @@ class PanelApi:
             "pid": status.get("pid"),
             "autostart": control.autostart_enabled(),
             "overlay_glow": settings.overlay_glow,
-            "host": settings.host,
             "overlay_badge": settings.overlay_badge,
+            "takeover_pause": settings.takeover_pause,
             "token_masked": control.mask_token(settings.token),
             "allowed_ips": sorted(settings.allowed_ips),
         }
@@ -99,11 +100,15 @@ class PanelApi:
         control.wait_healthy(settings, timeout=30)
         return self.get_state()
 
-    def set_overlay(self, glow: bool, badge: bool) -> dict:
+    def set_overlay(self, glow: bool, badge: bool,
+                    takeover_pause: bool = True) -> dict:
         settings.overlay_glow = bool(glow)
         settings.overlay_badge = bool(badge)
-        control.save_config(settings, {"overlay_glow": bool(glow),
-                                       "overlay_badge": bool(badge)})
+        settings.takeover_pause = bool(takeover_pause)
+        control.save_config(settings, {
+            "overlay_glow": bool(glow),
+            "overlay_badge": bool(badge),
+            "takeover_pause": bool(takeover_pause)})
         return {"ok": True}
 
     def set_autostart(self, enabled: bool) -> dict:
@@ -220,15 +225,13 @@ class DesktopApp:
         self.exiting = False
         self._notified = False
         self._show_mtime = control.flag_mtime(settings, control.SHOW_FLAG)
-        self._active_mtime = control.flag_mtime(settings, control.ACTIVE_FLAG)
-        self._overlay_until = 0.0
-        from .overlay import Overlay
-        self.overlay = Overlay()
         self._ensure_mtime = control.flag_mtime(settings, control.ENSURE_FLAG)
         self.window = None
         icon = control.icon_path()
-        self.tray = TrayIcon(icon, "FastMesh",
-                             is_running=lambda: self.status.get("running"))
+        self.tray = TrayIcon(
+            icon, "FastMesh",
+            is_running=lambda: self.status.get("running"),
+            is_locked=self._agent_locked)
         self.tray_ok = self.tray.start()
         self.start_hidden = start_hidden
 
@@ -241,10 +244,22 @@ class DesktopApp:
             settings.allowed_ips = fresh.allowed_ips
             settings.overlay_glow = fresh.overlay_glow
             settings.overlay_badge = fresh.overlay_badge
+            settings.takeover_pause = fresh.takeover_pause
             if fresh.config_path:
                 settings.config_path = fresh.config_path
         except Exception:
             pass
+
+    def _agent_locked(self) -> bool:
+        """Tray resume fallback visibility: service alive and its
+        control-state heartbeat says the user-takeover lock is on."""
+        if not self.status.get("running"):
+            return False
+        state = control.read_control_state(settings)
+        import time
+
+        fresh = time.time() - float(state.get("updated_at") or 0) < 10
+        return bool(fresh and state.get("locked"))
 
     def ensure_service(self) -> None:
         if not control.probe_health(settings):
@@ -290,6 +305,8 @@ class DesktopApp:
                         else:
                             self.ensure_service()
                         self.status = control.service_status(settings)
+                    elif event == "resume":
+                        control.touch_flag(settings, control.RESUME_FLAG)
                     elif event == "exit":
                         self.show_window()
                         if self.window:
@@ -298,15 +315,6 @@ class DesktopApp:
                 if show > self._show_mtime:
                     self._show_mtime = show
                     self.show_window()
-                active = control.flag_mtime(settings, control.ACTIVE_FLAG)
-                if active > self._active_mtime:
-                    self._active_mtime = active
-                    self._overlay_until = time.time() + 4
-                    self.overlay.show(settings.overlay_glow,
-                                      settings.overlay_badge)
-                elif self._overlay_until and time.time() > self._overlay_until:
-                    self._overlay_until = 0.0
-                    self.overlay.hide()
                 ensure = control.flag_mtime(settings, control.ENSURE_FLAG)
                 if ensure > self._ensure_mtime:
                     self._ensure_mtime = ensure
@@ -582,12 +590,16 @@ div.log .empty{color:#64748b;padding:8px 6px}
     <label class="switch"><input type="checkbox" id="autostart"
      onchange="setAutostart(this)"><i></i></label></div>
    <div class="row"><div><div class="label">控制光晕</div>
-    <div class="sub">Agent 操作时屏幕边缘亮起光晕</div></div>
+    <div class="sub">Agent 接管鼠标键盘时屏幕边缘闪蓝光；你接管时变琥珀色</div></div>
     <label class="switch"><input type="checkbox" id="ov-glow"
      onchange="setOverlay()"><i></i></label></div>
    <div class="row"><div><div class="label">控制标识</div>
-    <div class="sub">Agent 操作时顶部显示「Agent 控制中」</div></div>
+    <div class="sub">顶部气泡一直显示 Agent 状态（等待操作/操作类型）</div></div>
     <label class="switch"><input type="checkbox" id="ov-badge"
+     onchange="setOverlay()"><i></i></label></div>
+   <div class="row"><div><div class="label">用户接管暂停</div>
+    <div class="sub">你抢鼠标键盘时暂停 Agent，点顶部气泡或托盘菜单继续</div></div>
+    <label class="switch"><input type="checkbox" id="ov-takeover"
      onchange="setOverlay()"><i></i></label></div>
    <div class="row"><div><div class="label">__ICON_key__Token</div>
     <div class="sub">重新生成后旧 Token 失效</div></div>
@@ -709,6 +721,7 @@ function apply(s){
  if(document.activeElement.id!=='host')
   document.getElementById('host').value=s.host;
  document.getElementById('ov-badge').checked=s.overlay_badge;
+ document.getElementById('ov-takeover').checked=s.takeover_pause;
  document.getElementById('token').textContent=s.token_masked;
  const ips=document.getElementById('ips');
  if(document.activeElement!==ips)ips.value=s.allowed_ips.join('\n');
@@ -719,7 +732,8 @@ async function act(name){if(busy)return;busy=true;refresh();
  busy=false;refresh();}
 async function setOverlay(){await api().set_overlay(
  document.getElementById('ov-glow').checked,
- document.getElementById('ov-badge').checked);toast('已保存');}
+ document.getElementById('ov-badge').checked,
+ document.getElementById('ov-takeover').checked);toast('已保存');}
 async function setAutostart(el){const r=await api().set_autostart(el.checked);
  if(!r.ok){el.checked=!el.checked;toast(r.error||'设置失败');}}
 async function copyToken(){const r=await api().copy_token();

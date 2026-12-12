@@ -24,7 +24,11 @@ FASTMESH1211_URL、FASTMESH1211_TOKEN
 - docs/AGENT.md：完整接入指南
 - docs/API.md：接口参考
 - examples/：MCP 配置、Python 客户端、curl 示例
-- mcp_server.py：MCP 适配器（21 个工具）
+- mcp_server.py：MCP 适配器（28 个工具）
 - client.py：Python 客户端库
 
 第一次连接先 GET /health，返回 {"status":"ok"} 即通。
+
+主人抢鼠标键盘时 Agent 会被暂停（HTTP 423 `USER_TAKEOVER`）：
+停止桌面输入，用 `/gui/wait-resume` 等主人点气泡恢复，
+恢复后先截图确认，不要沿用旧坐标。细节见 SKILL.md。

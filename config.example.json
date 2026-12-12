@@ -6,5 +6,8 @@
   "data_dir": "",
   "log_dir": "",
   "tasks_dir": "",
-  "token_file": ""
+  "token_file": "",
+  "overlay_glow": true,
+  "overlay_badge": true,
+  "takeover_pause": true
 }

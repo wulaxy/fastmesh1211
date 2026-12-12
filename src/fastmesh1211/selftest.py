@@ -36,6 +36,21 @@ def _check_pil() -> str:
     return "PIL import + JPEG/PNG encode ok"
 
 
+def _check_overlay() -> str:
+    # Bubble rendering + activity state machine: PIL font/draw path
+    # the always-visible bubble depends on.
+    from .activity import classify
+    from .overlay import DOT_BLUE, _render_badge
+
+    img = _render_badge("Agent 等待操作", DOT_BLUE, idle=True)
+    if img.size[0] < 100 or img.size[1] != 38:
+        raise RuntimeError(f"badge render wrong size: {img.size}")
+    spec = classify("POST", "/gui/click")
+    if spec is None or spec.kind != "agent_takeover":
+        raise RuntimeError("activity classification broken")
+    return "overlay badge render + activity manager ok"
+
+
 def _check_mss() -> str:
     import mss  # noqa: F401
 
@@ -79,6 +94,7 @@ def _check_icon() -> str:
 
 CHECKS = (
     ("pil", _check_pil),
+    ("overlay", _check_overlay),
     ("mss", _check_mss),
     ("webview", _check_webview),
     ("uia", _check_uia),

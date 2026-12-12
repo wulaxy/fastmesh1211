@@ -55,6 +55,26 @@ First call, always: `GET /health` → `{"status":"ok"}`. Then
 
 Coordinates are physical pixels from the screenshot/window rect.
 
+## User takeover (mandatory)
+
+The PC shows an always-visible bubble with your current operation.
+If the user grabs the mouse/keyboard while you are controlling the
+desktop, FastMesh pauses you: GUI-mutating calls return HTTP 423
+with `code: "USER_TAKEOVER"` and an `instruction`. When that happens:
+
+1. **Stop all mouse/keyboard/GUI input immediately. Do not retry.**
+2. Wait with `GET /gui/wait-resume?timeout=60` (long-poll; call again
+   if it returns `resumed: false`). `GET /gui/control-state` reports
+   `normal` / `user_takeover` / `resuming` without waiting.
+3. The user resumes you by clicking the top bubble (or tray menu).
+   After `resumed: true`, **screenshot and re-confirm the UI state
+   before acting — never reuse old coordinates or focus assumptions**,
+   because the user may have changed everything meanwhile.
+
+File/exec/read-only calls still work while locked and carry an
+`X-FastMesh-Control-State` header, but do not use them to circumvent
+the pause (e.g. launching GUI programs via exec).
+
 ## Commands and files
 
 - `POST /exec` `{program, args, cwd, timeout, detached}` runs without a

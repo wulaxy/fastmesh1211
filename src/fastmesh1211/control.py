@@ -31,6 +31,11 @@ STATE_FILENAME = "service.json"
 SHOW_FLAG = ".show-window"
 ENSURE_FLAG = ".ensure-service"
 ACTIVE_FLAG = ".agent-active"
+# Tray -> service: "let the Agent continue" after a user takeover.
+RESUME_FLAG = ".resume-agent"
+# Service -> tray/panel: current control state (normal/user_takeover/
+# resuming), so the tray menu can offer the resume fallback.
+CONTROL_STATE_FILENAME = ".control-state.json"
 
 MODES = ("window", "tray", "service", "help", "version", "selftest")
 
@@ -111,6 +116,37 @@ def flag_mtime(settings: Settings, name: str) -> float:
         return (settings.data_dir / name).stat().st_mtime
     except OSError:
         return 0.0
+
+
+def flag_value(settings: Settings, name: str) -> float:
+    """Numeric flag content (touch_flag writes a timestamp), 0 if absent."""
+    try:
+        return float((settings.data_dir / name).read_text(
+            encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0.0
+
+
+def write_control_state(settings: Settings, state: dict) -> None:
+    try:
+        settings.ensure_dirs()
+        path = settings.data_dir / CONTROL_STATE_FILENAME
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False),
+                       encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def read_control_state(settings: Settings) -> dict:
+    try:
+        data = json.loads((settings.data_dir
+                           / CONTROL_STATE_FILENAME).read_text(
+                               encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 # ------------------------------------------------------------------- probing

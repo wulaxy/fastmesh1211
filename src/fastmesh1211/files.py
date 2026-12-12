@@ -18,13 +18,28 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+from .activity import manager as activity
 from .core import logger, settings
 from .security import require_token
 
 router = APIRouter()
 
+
+def _show_progress(request: Request, action: str, name: str,
+                   done: int, total: int | None) -> None:
+    """Bubble progress, only where the server really knows both
+    numbers — never a fabricated percent."""
+    op = getattr(request.state, "fastmesh_activity_op", None)
+    if op is None or not total:
+        return
+    pct = max(0, min(100, round(done * 100 / total)))
+    if len(name) > 28:
+        name = name[:25] + "…"
+    label = f"Agent 操作文件 · {action} {name} {pct}%".strip()
+    activity.update_label(op, label)
+
 @router.post("/files/upload", dependencies=[Depends(require_token)])
-async def upload_file(path: str = Query(...), gzip: int = Query(default=0), file: UploadFile = File(...)):
+async def upload_file(request: Request, path: str = Query(...), gzip: int = Query(default=0), file: UploadFile = File(...)):
     dest = Path(path)
     if dest.is_dir() or path.endswith(("\\", "/")):
         dest = dest / file.filename
@@ -38,6 +53,8 @@ async def upload_file(path: str = Query(...), gzip: int = Query(default=0), file
             wire += len(chunk)
             data = decomp.decompress(chunk) if decomp else chunk
             out.write(data); size += len(data)
+            _show_progress(request, "上传", dest.name, wire,
+                           file.size if not gzip else None)
         if decomp:
             data = decomp.flush(); out.write(data); size += len(data)
     logger.info("upload path=%s size=%d wire=%d gzip=%d", str(dest), size, wire, gzip)
@@ -59,6 +76,9 @@ async def upload_raw(request: Request, path: str = Query(...), gzip: int = Query
             wire += len(chunk)
             data = decomp.decompress(chunk) if decomp else chunk
             out.write(data); size += len(data)
+            total = request.headers.get("content-length")
+            _show_progress(request, "上传", dest.name, wire,
+                           int(total) if total and total.isdigit() else None)
         if decomp:
             data = decomp.flush(); out.write(data); size += len(data)
     logger.info("upload-raw path=%s size=%d wire=%d gzip=%d", str(dest), size, wire, gzip)
@@ -77,6 +97,10 @@ async def upload_archive(request: Request, path: str = Query(...)):
             async for chunk in request.stream():
                 if chunk:
                     tf.write(chunk); wire += len(chunk)
+                    total = request.headers.get("content-length")
+                    _show_progress(
+                        request, "上传", dest_dir.name, wire,
+                        int(total) if total and total.isdigit() else None)
         extracted=[]; total=0
         with zipfile.ZipFile(tmp) as zf:
             for info in zf.infolist():
@@ -366,6 +390,8 @@ def upload_session_status(session_id: str):
              dependencies=[Depends(require_token)])
 async def upload_session_chunk(session_id: str, index: int, request: Request):
     meta = _load_meta(session_id)
+    _show_progress(request, "上传", Path(meta["path"]).name,
+                   _session_status(meta)["received_bytes"], meta["size"])
     if not 0 <= index < meta["total_chunks"]:
         raise HTTPException(status_code=400, detail="chunk index out of range")
     expected = _chunk_len(meta, index)
@@ -383,6 +409,8 @@ async def upload_session_chunk(session_id: str, index: int, request: Request):
     tmp.replace(part)
     _save_meta(meta)  # refresh expiry
     status = _session_status(meta)
+    _show_progress(request, "上传", Path(meta["path"]).name,
+                   status["received_bytes"], meta["size"])
     logger.info("upload chunk id=%s index=%d received=%d/%d",
                 session_id, index, len(status["received_chunks"]),
                 meta["total_chunks"])

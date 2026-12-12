@@ -18,6 +18,7 @@ _CODES = {
     405: "method_not_allowed",
     409: "conflict",
     422: "validation_error",
+    423: "locked",
     429: "rate_limited",
     500: "internal_error",
     501: "not_implemented",
@@ -35,6 +36,8 @@ def error_body(status: int, detail: Any) -> dict:
     else:
         message = str(detail)
         body = {"detail": detail}
-    body["code"] = _CODES.get(status, "error")
+    # A structured detail may carry its own stable code (e.g.
+    # USER_TAKEOVER on 423); never overwrite it with the generic name.
+    body["code"] = body.get("code") or _CODES.get(status, "error")
     body["message"] = message
     return body

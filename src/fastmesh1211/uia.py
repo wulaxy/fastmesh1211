@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from . import win_input
+from .activity import require_agent_control
 from .core import logger
 from .security import require_token
 from .windows import enum_windows, window_info
@@ -338,7 +339,9 @@ def _try_patterns(control, names: tuple[str, ...]) -> str | None:
     return None
 
 
-@router.post("/gui/element/click", dependencies=[Depends(require_token)])
+@router.post("/gui/element/click",
+             dependencies=[Depends(require_token),
+                           Depends(require_agent_control)])
 def gui_element_click(req: ElementAction):
     window, info, control = _find_element(req)
     method = _try_patterns(control, (
@@ -362,7 +365,9 @@ def gui_element_click(req: ElementAction):
     return {"window": window, "element": info, "method": method}
 
 
-@router.post("/gui/element/focus", dependencies=[Depends(require_token)])
+@router.post("/gui/element/focus",
+             dependencies=[Depends(require_token),
+                           Depends(require_agent_control)])
 def gui_element_focus(req: ElementAction):
     window, info, control = _find_element(req)
     try:

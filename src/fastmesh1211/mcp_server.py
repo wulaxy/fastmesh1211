@@ -15,7 +15,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from .client import FastMesh1211Client
+from .client import FastMesh1211Client, FastMesh1211Error
 
 
 def _proxy_from_env() -> str | None:
@@ -25,6 +25,25 @@ def _proxy_from_env() -> str | None:
 
 def make_client() -> FastMesh1211Client:
     return FastMesh1211Client(proxy=_proxy_from_env())
+
+
+def _guard(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Surface USER_TAKEOVER (HTTP 423) as readable tool output with
+    the instruction, not a bare error the Agent might retry."""
+    def wrapped(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except FastMesh1211Error as exc:
+            if exc.code == "USER_TAKEOVER":
+                return {
+                    "ok": False,
+                    "code": "USER_TAKEOVER",
+                    "instruction": exc.instruction or exc.message,
+                    "wait_endpoint": exc.wait_endpoint
+                    or "/gui/wait-resume",
+                }
+            raise
+    return wrapped
 
 
 def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
@@ -70,7 +89,7 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
             "events": len(events),
         }
 
-    return {
+    tools = {
         "health": client.health,
         "state": client.state,
         "system": client.system,
@@ -97,7 +116,10 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "element_focus": lambda **kw: client.element_focus(**kw),
         "exec_stream": exec_stream,
         "file_stat": client.file_stat,
+        "control_state": client.control_state,
+        "wait_resume": client.wait_resume,
     }
+    return {name: _guard(fn) for name, fn in tools.items()}
 
 
 TOOL_DESCRIPTIONS = {
@@ -127,7 +149,19 @@ TOOL_DESCRIPTIONS = {
     "element_focus": "Give keyboard focus to a UI element by name/automation_id/control_type within a window.",
     "exec_stream": "Run a program and collect its streamed output into a transcript (MCP returns once; HTTP /exec/stream or CLI --stream is incremental).",
     "file_stat": "Stat a file/dir on the PC (size, mtime, optional sha256).",
+    "control_state": "Who owns the desktop: normal / user_takeover / resuming. If user_takeover, the human grabbed the mouse/keyboard: stop GUI input and call wait_resume.",
+    "wait_resume": "Long-poll until the user clicks the bubble/tray to let you continue. After resumed=true, screenshot to re-confirm the UI before acting; never reuse old coordinates.",
 }
+
+_TAKEOVER_NOTE = (
+    " If the result is USER_TAKEOVER, the user grabbed the mouse/"
+    "keyboard: stop, do not retry, call wait_resume, then screenshot "
+    "to re-confirm state before continuing (never reuse old "
+    "coordinates).")
+for _gated in ("focus", "click", "move", "scroll", "drag", "type_text",
+               "key", "clipboard_set", "launch", "element_click",
+               "element_focus"):
+    TOOL_DESCRIPTIONS[_gated] += _TAKEOVER_NOTE
 
 
 def build_server(client: FastMesh1211Client | None = None):

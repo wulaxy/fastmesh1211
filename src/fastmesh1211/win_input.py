@@ -2,8 +2,11 @@
 
 Replaces the pyautogui dependency (which pulled in Pillow-adjacent GUI
 stack, mouseinfo, pygetwindow, pytweening, pyscreeze, ...) with direct
-SendInput / SetCursorPos calls. Importing is safe on any platform;
-calling raises RuntimeError off Windows.
+SendInput calls.  Mouse moves go through SendInput (not SetCursorPos)
+so the low-level hook in overlay.py sees the LLMHF_INJECTED flag and
+never mistakes the Agent's own cursor movement for the user grabbing
+the mouse.  Importing is safe on any platform; calling raises
+RuntimeError off Windows.
 """
 from __future__ import annotations
 
@@ -130,6 +133,7 @@ _MOUSEEVENTF_MIDDLEUP = 0x0040
 _MOUSEEVENTF_WHEEL = 0x0800
 _MOUSEEVENTF_HWHEEL = 0x1000
 _MOUSEEVENTF_ABSOLUTE = 0x8000
+_MOUSEEVENTF_VIRTUALDESK = 0x4000
 _KEYEVENTF_EXTENDEDKEY = 0x0001
 _KEYEVENTF_KEYUP = 0x0002
 _KEYEVENTF_UNICODE = 0x0004
@@ -185,9 +189,46 @@ def cursor_pos() -> tuple[int, int]:
     return int(pt.x), int(pt.y)
 
 
+def absolute_mouse_coords(x: int, y: int, vx: int, vy: int,
+                          vw: int, vh: int) -> tuple[int, int]:
+    """Physical pixel -> SendInput absolute coordinate (0..65535
+    across the virtual desktop).  Pure; unit-testable anywhere."""
+    if vw <= 1 or vh <= 1:
+        return 0, 0
+    ax = round((int(x) - vx) * 65535 / (vw - 1))
+    ay = round((int(y) - vy) * 65535 / (vh - 1))
+    return max(0, min(65535, ax)), max(0, min(65535, ay))
+
+
+def _virtual_screen() -> tuple[int, int, int, int]:
+    user32 = _user32()
+    # SM_XVIRTUALSCREEN / Y / CX / CY
+    vx = int(user32.GetSystemMetrics(76))
+    vy = int(user32.GetSystemMetrics(77))
+    vw = int(user32.GetSystemMetrics(78))
+    vh = int(user32.GetSystemMetrics(79))
+    if vw <= 0 or vh <= 0:
+        w, h = screen_size()
+        return 0, 0, w, h
+    return vx, vy, vw, vh
+
+
 def move_to(x: int, y: int) -> None:
-    if not _user32().SetCursorPos(int(x), int(y)):
-        raise RuntimeError("SetCursorPos failed (UIPI?)")
+    ax, ay = absolute_mouse_coords(int(x), int(y), *_virtual_screen())
+    _send(_mouse_input(
+        _MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE
+        | _MOUSEEVENTF_VIRTUALDESK, dx=ax, dy=ay))
+
+
+def release_all_buttons() -> None:
+    """Release every mouse button (user grabbed control mid-drag).
+    Best-effort: never raises."""
+    if sys.platform != "win32":
+        return
+    try:
+        _send(*[_mouse_input(up) for _down, up in _BUTTON_FLAGS.values()])
+    except Exception:
+        pass
 
 
 def click(x: int, y: int, button: str = "left", clicks: int = 1) -> None:
@@ -206,13 +247,19 @@ def scroll(amount: int, horizontal: bool = False) -> None:
 
 
 def drag_to(x1: int, y1: int, x2: int, y2: int,
-            duration: float = 0.5, button: str = "left") -> None:
+            duration: float = 0.5, button: str = "left",
+            should_abort=None) -> None:
+    """Drag; if should_abort() turns true mid-drag (user grabbed the
+    mouse), release the button and raise InterruptedError instead of
+    fighting the user for the cursor."""
     down, up = _BUTTON_FLAGS[button]
     move_to(x1, y1)
     _send(_mouse_input(down))
     try:
         steps = max(1, int(duration / 0.02)) if duration > 0 else 1
         for i in range(1, steps + 1):
+            if should_abort is not None and should_abort():
+                raise InterruptedError("drag aborted: user took over")
             move_to(round(x1 + (x2 - x1) * i / steps),
                     round(y1 + (y2 - y1) * i / steps))
             if duration > 0:
@@ -235,30 +282,64 @@ def press_keys(keys: list[str]) -> None:
             for vk, ext in reversed(resolved)])
 
 
-def type_unicode(text: str) -> bool:
+def type_unicode_abortable(text: str, should_abort=None) -> int:
     """Type Unicode text via SendInput KEYEVENTF_UNICODE.
 
-    Handles surrogate pairs (emoji etc.) by sending UTF-16 code units.
-    Returns False instead of raising so callers can fall back to the
-    clipboard path.
+    Returns the number of characters typed, or -1 when SendInput
+    failed before typing anything (caller may fall back to the
+    clipboard path).  Raises InterruptedError when should_abort()
+    turns true mid-text (user grabbed the keyboard); the exception's
+    ``chars_typed`` attribute says how much already went in.  Batches
+    are per-character groups so the abort check stays responsive.
     """
     if sys.platform != "win32":
-        return False
+        return -1
+    # Group UTF-16 code units by character so surrogate pairs are
+    # never split across an abort boundary.
+    char_units = [ch.encode("utf-16-le") for ch in text]
+    typed = 0
     try:
-        units = text.encode("utf-16-le")
-        inputs = []
-        for i in range(0, len(units), 2):
-            code = units[i] | (units[i + 1] << 8)
-            for flags in (_KEYEVENTF_UNICODE,
-                          _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP):
-                inp = _INPUT()
-                inp.type = _INPUT_KEYBOARD
-                inp.u.ki.wScan = code
-                inp.u.ki.dwFlags = flags
-                inputs.append(inp)
-        # Send in batches; one giant array can be refused.
-        for start in range(0, len(inputs), 100):
-            _send(*inputs[start:start + 100])
-        return True
+        batch: list[_INPUT] = []
+        batch_chars = 0
+
+        def flush() -> None:
+            nonlocal batch, batch_chars, typed
+            if batch:
+                _send(*batch)
+                typed += batch_chars
+                batch = []
+                batch_chars = 0
+
+        for units in char_units:
+            if should_abort is not None and should_abort():
+                # Drop the unsent batch: typing more after the user
+                # grabbed the keyboard is exactly what we must not do.
+                exc = InterruptedError("typing aborted: user took over")
+                exc.chars_typed = typed  # type: ignore[attr-defined]
+                raise exc
+            for i in range(0, len(units), 2):
+                code = units[i] | (units[i + 1] << 8)
+                for flags in (_KEYEVENTF_UNICODE,
+                              _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP):
+                    inp = _INPUT()
+                    inp.type = _INPUT_KEYBOARD
+                    inp.u.ki.wScan = code
+                    inp.u.ki.dwFlags = flags
+                    batch.append(inp)
+            batch_chars += 1
+            if len(batch) >= 40:  # ~20 chars per SendInput
+                flush()
+        flush()
+        return typed
+    except InterruptedError:
+        raise
     except Exception:
+        return typed if typed else -1
+
+
+def type_unicode(text: str) -> bool:
+    """Back-compat wrapper: True when the whole text was typed."""
+    try:
+        return type_unicode_abortable(text) == len(text)
+    except InterruptedError:
         return False

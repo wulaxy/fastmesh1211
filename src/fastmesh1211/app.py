@@ -10,7 +10,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
 from . import __version__
-from . import control
+from .activity import ActivityMiddleware
 from .core import logger, settings
 from .errors import error_body
 from .files import router as files_router
@@ -81,8 +81,6 @@ def create_app() -> FastAPI:
                     client, request.method, request.url.path)
             return JSONResponse(status_code=403,
                                 content=error_body(403, "forbidden"))
-        if request.url.path != "/health":
-            control.touch_flag(settings, control.ACTIVE_FLAG)
         response = await call_next(request)
         if request.url.path == "/health":
             return response
@@ -96,6 +94,10 @@ def create_app() -> FastAPI:
             int((time.time() - t0) * 1000),
         )
         return response
+
+    # Outermost: sees allowlist 403s too, and tracks each request
+    # until its response body has fully streamed (bubble state).
+    app.add_middleware(ActivityMiddleware)
 
     @app.get("/health")
     def health():

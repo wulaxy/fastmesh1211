@@ -52,6 +52,7 @@
 | 元素定位 | `GET /gui/elements` · `POST /gui/element/click` · `POST /gui/element/focus`（UI Automation，优先于坐标） |
 | 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` |
 | 剪贴板 / 启动 | `GET|POST /gui/clipboard` · `POST /gui/launch` |
+| 接管状态 | `GET /gui/control-state` · `GET /gui/wait-resume?timeout=60`（长轮询等主人恢复） |
 
 除 `/health` 外都要 Token 头；来源 IP 不在白名单返回 403。
 
@@ -72,6 +73,21 @@
    恢复改过的剪贴板。
 8. 前台是管理员权限窗口时，普通权限服务的鼠标/键盘/切窗会被
    Windows UIPI 挡住。先请主人最小化它，或点一下目标窗口。
+
+## 主人抢鼠标键盘时（USER_TAKEOVER）
+
+顶部气泡一直显示 Agent 当前操作（等待操作/查看屏幕/操作文件/
+执行命令/正在接管…），只有鼠标键盘接管时屏幕边缘闪蓝光。主人
+在 Agent 接管期间动鼠标键盘，FastMesh 会立刻暂停 Agent：鼠标、
+键盘、切窗、启动、写剪贴板等接口返回 HTTP 423，
+`code: "USER_TAKEOVER"`，并带明确 `instruction`。
+
+Agent 收到后必须：**立即停止桌面输入，不要重试**；用
+`GET /gui/wait-resume?timeout=60` 长轮询等待（返回
+`resumed: false` 就再调一次）；主人点顶部气泡（或托盘菜单
+「让 Agent 继续」）后恢复，**恢复后先截图重新确认界面状态，
+不要沿用旧坐标**。锁定期间文件/命令/只读接口仍可用，响应带
+`X-FastMesh-Control-State` 头，但不要用它们绕过暂停。
 
 ## 命令执行安全
 

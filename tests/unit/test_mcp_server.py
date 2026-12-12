@@ -42,6 +42,8 @@ class FakeClient:
         yield {"type": "exit", "task_id": "t2", "returncode": 0,
                "status": "done", "error": None}
     def file_stat(self, path, sha256=False): return {"path": path, "size": 5}
+    def control_state(self): return {"state": "normal", "locked": False}
+    def wait_resume(self, timeout=30): return {"resumed": True}
 
 
 def test_tool_mapping_covers_descriptions():

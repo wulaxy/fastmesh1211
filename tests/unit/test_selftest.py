@@ -18,7 +18,7 @@ def test_selftest_report_shape():
     report = selftest.run_selftest()
     assert report["version"]
     assert set(report["checks"]) == {
-        "pil", "mss", "webview", "uia", "service", "icon"}
+        "pil", "overlay", "mss", "webview", "uia", "service", "icon"}
     for result in report["checks"].values():
         assert isinstance(result["ok"], bool)
         assert result["detail"]

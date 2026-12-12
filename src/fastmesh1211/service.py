@@ -1,16 +1,28 @@
-"""Headless service mode (``--service``): the HTTP API only.
+"""Headless service mode (``--service``): the HTTP API plus the
+activity overlay.
 
-This is the original behaviour. The desktop shell spawns this as a
-separate process and controls it via the state file, so the GUI can
-come and go without disturbing the service.
+The desktop shell spawns this as a separate process and controls it
+via the state file, so the GUI can come and go without disturbing the
+service.  The bubble/ring/hooks live here (not in the GUI) because
+this process owns request state and the user-takeover lock: the
+bubble is visible exactly while the service runs, and the lock gate
+and the physical-input hooks share one activity manager.
 """
 from __future__ import annotations
 
 import ctypes
 import sys
+import threading
+import time
 
 from . import __version__
-from .control import clear_state, write_state
+from .control import (
+    RESUME_FLAG,
+    clear_state,
+    flag_value,
+    write_control_state,
+    write_state,
+)
 from .core import logger, settings
 
 _mutex = None  # handle must stay referenced for the process lifetime
@@ -30,6 +42,107 @@ def _acquire_singleton() -> bool:
     return True
 
 
+def _start_activity_runtime():
+    """Overlay + hooks + cross-process glue (panel settings reload,
+    tray resume flag, control-state file for the tray menu).
+
+    Returns a stop callable.  Never raises: the API must come up
+    even if the overlay cannot (non-interactive session, etc.)."""
+    from .activity import manager
+    from .config import find_config_path, load_settings
+
+    manager.set_takeover_enabled(settings.takeover_pause)
+    last_written: dict = {}
+
+    def publish_state(_mgr=None) -> None:
+        state = manager.control_state()
+        state["updated_at"] = time.time()
+        key = (state["state"], state["locked_since"],
+               state["takeover_pause_enabled"])
+        if last_written.get("key") != key:
+            last_written["key"] = key
+            write_control_state(settings, state)
+
+    manager.add_listener(publish_state)
+    publish_state()
+
+    def on_user_takeover() -> None:
+        logger.info("user grabbed mouse/keyboard; Agent paused "
+                    "until bubble/tray resume")
+
+        def release() -> None:
+            from . import win_input
+
+            win_input.release_all_buttons()
+
+        threading.Thread(target=release, daemon=True).start()
+
+    manager.on_user_takeover = on_user_takeover
+
+    overlay = None
+    try:
+        from .overlay import Overlay
+
+        overlay = Overlay(
+            manager,
+            settings_getter=lambda: (settings.overlay_glow,
+                                     settings.overlay_badge),
+            log=logger.info)
+        overlay.start()
+    except Exception:
+        logger.exception("overlay failed to start; API continues")
+
+    stop_event = threading.Event()
+
+    def poll() -> None:
+        config_mtime = 0.0
+        last_publish = 0.0
+        while not stop_event.wait(0.5):
+            try:
+                # Panel toggles land in the config file; pick them up
+                # live instead of requiring a service restart.
+                path = find_config_path()
+                mtime = path.stat().st_mtime if path else 0.0
+                if mtime != config_mtime:
+                    config_mtime = mtime
+                    fresh = load_settings(generate_token=False)
+                    settings.overlay_glow = fresh.overlay_glow
+                    settings.overlay_badge = fresh.overlay_badge
+                    settings.takeover_pause = fresh.takeover_pause
+                    manager.set_takeover_enabled(fresh.takeover_pause)
+                # Tray "让 Agent 继续" fallback (bubble hidden etc.).
+                if manager.is_locked():
+                    resume_at = flag_value(settings, RESUME_FLAG)
+                    locked_since = manager.lock_since_wall or 0.0
+                    if resume_at > locked_since:
+                        logger.info("resume requested from tray")
+                        manager.request_resume()
+                # Heartbeat so the tray can tell a live lock state
+                # from a stale file left by a dead service.
+                if time.time() - last_publish > 2.0:
+                    last_publish = time.time()
+                    state = manager.control_state()
+                    state["updated_at"] = last_publish
+                    write_control_state(settings, state)
+            except Exception:
+                logger.exception("activity runtime poll failed")
+
+    thread = threading.Thread(target=poll, name="fastmesh-activity",
+                              daemon=True)
+    thread.start()
+
+    def stop() -> None:
+        stop_event.set()
+        if overlay is not None:
+            overlay.stop()
+        write_control_state(settings, {
+            "ok": True, "state": "stopped", "locked": False,
+            "locked_since": None, "updated_at": time.time(),
+        })
+
+    return stop
+
+
 def run_service() -> int:
     settings.ensure_dirs()
     if sys.stdout is None or sys.stderr is None:
@@ -47,6 +160,7 @@ def run_service() -> int:
         "FastMesh1211 %s starting on %s:%d allowed_ips=%s",
         __version__, settings.host, settings.port,
         sorted(settings.allowed_ips))
+    stop_activity = _start_activity_runtime()
     import uvicorn
 
     try:
@@ -59,5 +173,6 @@ def run_service() -> int:
     finally:
         import os
 
+        stop_activity()
         clear_state(settings, pid=os.getpid())
     return 0

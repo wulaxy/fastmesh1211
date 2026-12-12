@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.10.17 - 2026-12-12
+
+- Floating bubble redesign: always visible while the service runs,
+  showing the current operation (Agent 等待操作 / 查看屏幕 /
+  操作桌面 / 操作文件 with filename and real upload progress /
+  执行命令 / 读取系统信息 / 操作失败 / 未授权请求被拒绝).
+  No connection/heartbeat states; /health does not trigger display.
+- Screen-edge ring only for mouse/keyboard takeover (breathing
+  blue, at least one full cycle) and the user-takeover lock
+  (steady amber).
+- User-grabs-control lock: low-level mouse/keyboard hooks ignore
+  injected Agent input; physical input during an Agent GUI session
+  pauses the Agent. GUI-mutating routes return HTTP 423
+  USER_TAKEOVER with an instruction; new GET /gui/control-state and
+  GET /gui/wait-resume long-poll. Click the bubble (or tray
+  让 Agent 继续) to resume after a 1s grace; agents must
+  re-screenshot before acting. Panel toggle `takeover_pause`
+  (default on); bubble/ring toggles unchanged.
+- Mouse moves now go through SendInput (injected flag) instead of
+  SetCursorPos; drag/typing abort mid-operation on user takeover.
+  MCP adapter surfaces USER_TAKEOVER as readable tool output and
+  gains control_state/wait_resume tools (28 total).
+
 ## 0.10.0 - 2026-12-11
 
 - Panel rebuilt on pywebview (WebView2) + HTML/CSS with Lucide

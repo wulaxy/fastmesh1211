@@ -55,6 +55,7 @@ MENU_ACTIVE_FG = 0x00EB6325
 ID_OPEN = 1001
 ID_TOGGLE = 1002
 ID_EXIT = 1003
+ID_RESUME = 1004
 
 
 # Handle types missing from ctypes.wintypes on non-Windows.
@@ -131,17 +132,21 @@ class _DRAWITEMSTRUCT(ctypes.Structure):
 
 
 class TrayIcon:
-    """Tray icon with right-click menu: 打开主窗口 / 启动·停止服务 / 退出.
+    """Tray icon with right-click menu: 打开主窗口 / 启动·停止服务 /
+    退出, plus 让 Agent 继续 while the user-takeover lock is active
+    (the resume fallback when the bubble is hidden in settings).
 
-    ``events`` receives "open" / "toggle" / "exit". ``is_running`` is
-    called when the menu opens to label the toggle entry.
+    ``events`` receives "open" / "toggle" / "exit" / "resume".
+    ``is_running`` / ``is_locked`` are called when the menu opens.
     """
 
-    def __init__(self, icon: Path | None, tooltip: str, is_running):
+    def __init__(self, icon: Path | None, tooltip: str, is_running,
+                 is_locked=None):
         self.events: queue.Queue[str] = queue.Queue()
         self._icon_path = icon
         self._tooltip = tooltip
         self._is_running = is_running
+        self._is_locked = is_locked or (lambda: False)
         self._thread: threading.Thread | None = None
         self._hwnd = None
         self._hicon = None
@@ -203,9 +208,16 @@ class TrayIcon:
             running = bool(self._is_running())
         except Exception:
             running = False
-        return [(ID_OPEN, "打开主窗口"),
-                (ID_TOGGLE, "停止服务" if running else "启动服务"),
-                (ID_EXIT, "退出")]
+        items = [(ID_OPEN, "打开主窗口"),
+                 (ID_TOGGLE, "停止服务" if running else "启动服务")]
+        try:
+            locked = bool(self._is_locked())
+        except Exception:
+            locked = False
+        if locked:
+            items.append((ID_RESUME, "让 Agent 继续"))
+        items.append((ID_EXIT, "退出"))
+        return items
 
     def _show_menu(self) -> None:
         user32 = ctypes.windll.user32
@@ -224,7 +236,7 @@ class TrayIcon:
         user32.PostMessageW(self._hwnd, WM_NULL, 0, 0)
         user32.DestroyMenu(menu)
         action = {ID_OPEN: "open", ID_TOGGLE: "toggle",
-                  ID_EXIT: "exit"}.get(cmd)
+                  ID_EXIT: "exit", ID_RESUME: "resume"}.get(cmd)
         if action:
             self.events.put(action)
 

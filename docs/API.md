@@ -90,6 +90,33 @@ Coordinates are physical pixels. An elevated foreground window blocks
 input and focus switching from this normal-integrity service (UIPI);
 minimise it or ask the user to click the target window first.
 
+### User takeover lock
+
+The top bubble always shows the current operation (`Agent 等待操作`
+when idle); the screen-edge ring flashes blue only during
+mouse/keyboard takeover. If the user grabs the mouse/keyboard during
+an Agent GUI session, the service locks GUI mutation: move/click/
+drag/scroll/type/key, focus, launch, element click/focus and
+clipboard-write return HTTP 423:
+
+```json
+{"ok": false, "code": "USER_TAKEOVER",
+ "instruction": "用户正在接管桌面。停止鼠标和键盘操作，不要重试，等待用户点击气泡恢复。恢复后先截图确认界面状态，不要沿用旧坐标。",
+ "wait_endpoint": "/gui/wait-resume"}
+```
+
+- `GET /gui/control-state` → `{state: normal|user_takeover|resuming,
+  locked, takeover_pause_enabled, locked_since, wait_endpoint}`
+- `GET /gui/wait-resume?timeout=30` → long-poll (timeout capped at
+  60s) until the user clicks the bubble/tray resume item; returns
+  `{resumed, state, instruction}`. On resume, screenshot and
+  re-confirm the UI before acting; never reuse old coordinates.
+- Every response carries `X-FastMesh-Control-State`. File, exec and
+  read-only routes keep working while locked; do not use them to
+  circumvent the pause. The feature can be disabled in panel
+  settings (`takeover_pause: false`); the bubble/ring have separate
+  toggles (`overlay_badge` / `overlay_glow`).
+
 ## Python client and CLI
 
 ```python
