@@ -7,10 +7,13 @@ from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent
 
+from PyInstaller.utils.hooks import collect_all
+_pil_datas, _pil_binaries, _pil_hidden = collect_all("PIL")
+
 a = Analysis(
     [str(ROOT / "installer" / "entry.py")],
     pathex=[str(ROOT / "src")],
-    binaries=[],
+    binaries=_pil_binaries,
     datas=[(str(ROOT / "assets" / "icon.ico"), "assets"),
            (str(ROOT / "assets" / "icon.png"), "assets"),
            (str(ROOT / "agentkit" / "README.md"), "agentkit"),
@@ -21,10 +24,10 @@ a = Analysis(
            (str(ROOT / "src" / "fastmesh1211" / "mcp_server.py"),
             "src/fastmesh1211"),
            (str(ROOT / "src" / "fastmesh1211" / "client.py"),
-            "src/fastmesh1211")],
+            "src/fastmesh1211")] + _pil_datas,
     hiddenimports=["uvicorn.logging", "uvicorn.loops.auto",
                    "uvicorn.protocols.http.auto", "uiautomation", "comtypes",
-                   "webview", "webview.platforms.winforms", "clr"],
+                   "webview", "webview.platforms.winforms", "clr"] + _pil_hidden,
     hookspath=[],
     runtime_hooks=[],
     excludes=["test", "unittest", "pydoc", "doctest",
