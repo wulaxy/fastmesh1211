@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.10.18 - 2026-12-12
+
+- Fix panel stop/restart doing nothing: the service process is
+  `FastMesh.exe --service`, which the PID guard did not recognise,
+  so stop never killed it and restart spawned a second service
+  that could not bind. Identification now requires `--service`
+  (window/tray processes and reused PIDs never match) and checks
+  process creation time against the state file.
+- Panel start/stop/restart now report real results: transitional
+  status （正在启动/停止/重启…), buttons lock with a spinner on
+  click, success/failure toasts with the failure reason. Restart
+  aborts if the old service cannot be stopped and verifies the
+  new PID replaced the old one.
+- Overview polish: friendlier uptime （2 小时 13 分 instead of a
+  ticking clock), tabular/mono listen address, PID pill, refined
+  card/button/toast states.
+
 ## 0.10.17 - 2026-12-12
 
 - Floating bubble redesign: always visible while the service runs,

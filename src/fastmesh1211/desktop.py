@@ -87,18 +87,19 @@ class PanelApi:
         }
 
     def start_service(self) -> dict:
-        self._app.ensure_service()
-        return self.get_state()
+        result = control.start_service_detailed(settings)
+        return {**self.get_state(), "ok": result["ok"],
+                "error": result.get("error")}
 
     def stop_service(self) -> dict:
-        control.stop_service(settings)
-        return self.get_state()
+        result = control.stop_service_detailed(settings)
+        return {**self.get_state(), "ok": result["ok"],
+                "error": result.get("error")}
 
     def restart_service(self) -> dict:
-        control.stop_service(settings)
-        control.start_service(settings)
-        control.wait_healthy(settings, timeout=30)
-        return self.get_state()
+        result = control.restart_service_detailed(settings)
+        return {**self.get_state(), "ok": result["ok"],
+                "error": result.get("error")}
 
     def set_overlay(self, glow: bool, badge: bool,
                     takeover_pause: bool = True) -> dict:
@@ -478,27 +479,57 @@ nav button.active{background:#eff6ff;color:#2563eb;font-weight:600}
 main{flex:1;padding:28px 32px;overflow-y:auto}
 .page{display:none}.page.active{display:block}
 h1{font-size:20px;margin-bottom:20px}
-.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;
- box-shadow:0 1px 3px rgba(15,23,42,.05);padding:22px;margin-bottom:16px}
+.card{background:#fff;border:1px solid #e6edf5;border-radius:16px;
+ box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px -16px rgba(37,99,235,.18);
+ padding:24px;margin-bottom:16px}
 .status{display:flex;align-items:center;gap:12px}
-.dot{width:12px;height:12px;border-radius:50%;background:#94a3b8}
-.dot.on{background:#22c55e;box-shadow:0 0 0 4px #dcfce7}
-.status b{font-size:24px}
-.metrics{display:flex;gap:12px;margin-top:20px}
-.metric{flex:1;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;
- padding:12px 14px}
-.metric span{display:block;color:#64748b;font-size:12px;margin-bottom:4px}
-.metric strong{font-size:15px;font-weight:600}
-.btns{display:flex;gap:10px;margin-top:20px}
-button.btn{display:inline-flex;align-items:center;gap:7px;padding:9px 18px;
- border-radius:9px;border:1px solid #e2e8f0;background:#fff;color:#0f172a;
- font:inherit;cursor:pointer}
+.dot{width:11px;height:11px;border-radius:50%;background:#cbd5e1;flex-shrink:0;
+ transition:background .25s,box-shadow .25s}
+.dot.on{background:#22c55e;box-shadow:0 0 0 5px #dcfce7}
+.dot.busy{background:#f59e0b;box-shadow:0 0 0 5px #fef3c7;
+ animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 8px rgba(245,158,11,.12)}}
+.status b{font-size:22px;font-weight:650;letter-spacing:.01em}
+.pid{margin-left:auto;color:#94a3b8;font-size:12px;background:#f8fafc;
+ border:1px solid #eef2f7;border-radius:999px;padding:3px 10px;
+ font-variant-numeric:tabular-nums}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:22px}
+.metric{background:linear-gradient(180deg,#fbfdff,#f6f9fd);
+ border:1px solid #e6edf5;border-radius:12px;padding:14px 16px;min-width:0}
+.metric span{display:block;color:#8494a7;font-size:12px;letter-spacing:.06em;
+ margin-bottom:6px}
+.metric strong{font-size:16px;font-weight:600;white-space:nowrap;
+ font-variant-numeric:tabular-nums}
+.metric strong.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;
+ font-size:14.5px;font-weight:550}
+.btns{display:flex;gap:10px;margin-top:22px}
+button.btn{display:inline-flex;align-items:center;gap:7px;padding:10px 20px;
+ border-radius:10px;border:1px solid #dbe4ef;background:#fff;color:#1e293b;
+ font:inherit;font-weight:550;cursor:pointer;
+ transition:background .15s,border-color .15s,box-shadow .15s,transform .05s}
 button.btn svg{width:16px;height:16px}
-button.btn:hover{background:#f1f5f9}
-button.btn.primary{background:#2563eb;border-color:#2563eb;color:#fff}
-button.btn.primary:hover{background:#1d4ed8}
-button.btn:disabled{opacity:.45;cursor:default}
-.hint{color:#94a3b8;font-size:12px;margin-top:16px}
+button.btn:hover:not(:disabled){background:#f4f8fd;border-color:#c3d5ec;
+ box-shadow:0 2px 8px -4px rgba(37,99,235,.35)}
+button.btn:active:not(:disabled){transform:scale(.98)}
+button.btn:focus-visible{outline:none;border-color:#2563eb;
+ box-shadow:0 0 0 3px #dbeafe}
+button.btn.primary{background:linear-gradient(180deg,#2f6df0,#2563eb);
+ border-color:#2563eb;color:#fff;
+ box-shadow:0 4px 14px -6px rgba(37,99,235,.6)}
+button.btn.primary:hover:not(:disabled){background:linear-gradient(180deg,#2a63dd,#1d4ed8);
+ border-color:#1d4ed8}
+button.btn.danger:hover:not(:disabled){background:#fef2f2;border-color:#fecaca;
+ color:#dc2626;box-shadow:0 2px 8px -4px rgba(220,38,38,.3)}
+button.btn:disabled{opacity:.45;cursor:default;box-shadow:none}
+button.btn .spinner{display:none;width:15px;height:15px;border-radius:50%;
+ border:2px solid rgba(37,99,235,.25);border-top-color:#2563eb;
+ animation:spin .7s linear infinite}
+button.btn.primary .spinner{border-color:rgba(255,255,255,.35);
+ border-top-color:#fff}
+button.btn.loading .spinner{display:block}
+button.btn.loading svg{display:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.hint{color:#a3b1c2;font-size:12px;margin-top:16px}
 .row{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .row+.row{margin-top:20px;padding-top:20px;border-top:1px solid #f1f5f9}
 .label{font-weight:600;display:flex;align-items:center;gap:8px}
@@ -541,10 +572,14 @@ div.log .empty{color:#64748b;padding:8px 6px}
  padding:6px 0;width:fit-content}
 .link svg{width:15px;height:15px}
 .link:hover{text-decoration:underline}
-#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);
- background:#0f172a;color:#fff;padding:10px 20px;border-radius:9px;
- opacity:0;pointer-events:none;transition:.2s;font-size:13px}
-#toast.show{opacity:1}
+#toast{position:fixed;bottom:24px;left:50%;
+ transform:translateX(-50%) translateY(6px);
+ background:#0f172a;color:#fff;padding:11px 20px;border-radius:11px;
+ box-shadow:0 10px 30px -8px rgba(15,23,42,.45);
+ opacity:0;pointer-events:none;transition:.22s;font-size:13px;z-index:50;
+ max-width:80vw;text-align:center}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+#toast.error{background:#b91c1c}
 #modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;
  align-items:center;justify-content:center}
 #modal.show{display:flex}
@@ -568,16 +603,17 @@ div.log .empty{color:#64748b;padding:8px 6px}
 <main>
  <section class="page active" id="page-home">
   <div class="card">
-   <div class="status"><span class="dot" id="dot"></span><b id="status">检测中…</b></div>
+   <div class="status"><span class="dot" id="dot"></span><b id="status">检测中…</b>
+    <span class="pid" id="m-pid" hidden></span></div>
    <div class="metrics">
-    <div class="metric"><span>监听</span><strong id="m-listen">—</strong></div>
+    <div class="metric"><span>监听</span><strong class="mono" id="m-listen">—</strong></div>
     <div class="metric"><span>版本</span><strong id="m-version">—</strong></div>
     <div class="metric"><span>运行时长</span><strong id="m-uptime">—</strong></div>
    </div>
    <div class="btns">
-    <button class="btn primary" id="btn-start" onclick="act('start_service')">__ICON_play__启动</button>
-    <button class="btn" id="btn-stop" onclick="act('stop_service')">__ICON_stop__停止</button>
-    <button class="btn" id="btn-restart" onclick="act('restart_service')">__ICON_restart__重启</button>
+    <button class="btn primary" id="btn-start" onclick="act('start_service')">__ICON_play__<span>启动</span><span class="spinner"></span></button>
+    <button class="btn danger" id="btn-stop" onclick="act('stop_service')">__ICON_stop__<span>停止</span><span class="spinner"></span></button>
+    <button class="btn" id="btn-restart" onclick="act('restart_service')">__ICON_restart__<span>重启</span><span class="spinner"></span></button>
    </div>
   </div>
   <p class="hint">关闭窗口后在托盘继续运行</p>
@@ -694,8 +730,11 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
  document.getElementById('page-'+b.dataset.page).classList.add('active');
  if(b.dataset.page==='logs')loadLog();
 });
-function toast(t){const e=document.getElementById('toast');e.textContent=t;
- e.classList.add('show');setTimeout(()=>e.classList.remove('show'),2200);}
+let toastTimer=null;
+function toast(t,isError){const e=document.getElementById('toast');
+ e.textContent=t;e.className='show'+(isError?' error':'');
+ clearTimeout(toastTimer);
+ toastTimer=setTimeout(()=>{e.className='';},isError?4200:2200);}
 function ask(title,text,cb){document.getElementById('m-title').textContent=title;
  document.getElementById('m-text').textContent=text;modalCb=cb;
  document.getElementById('modal').classList.add('show');}
@@ -706,8 +745,13 @@ function showExit(){ask('退出 FastMesh','退出将停止后台服务，Agent �
 function apply(s){
  document.getElementById('ver').textContent='v'+s.version;
  document.getElementById('about-ver').textContent='版本 '+s.version;
- document.getElementById('dot').className='dot'+(s.running?' on':'');
- document.getElementById('status').textContent=s.running?'运行中':'已停止';
+ if(!busy){
+  document.getElementById('dot').className='dot'+(s.running?' on':'');
+  document.getElementById('status').textContent=s.running?'运行中':'已停止';
+ }
+ const pid=document.getElementById('m-pid');
+ pid.hidden=!(s.running&&s.pid);
+ if(s.pid)pid.textContent='PID '+s.pid;
  document.getElementById('m-listen').textContent=s.host+':'+s.port;
  document.getElementById('m-version').textContent='v'+s.service_version;
  isRunning=s.running;
@@ -726,10 +770,30 @@ function apply(s){
  const ips=document.getElementById('ips');
  if(document.activeElement!==ips)ips.value=s.allowed_ips.join('\n');
 }
-async function refresh(){try{apply(await api().get_state());}catch(e){}}
-async function act(name){if(busy)return;busy=true;refresh();
- try{apply(await api()[name]());}catch(e){toast('操作失败');}
- busy=false;refresh();}
+async function refresh(){if(busy)return;
+ try{apply(await api().get_state());}catch(e){}}
+const ACT_UI={start_service:['btn-start','正在启动…','已启动'],
+ stop_service:['btn-stop','正在停止…','已停止'],
+ restart_service:['btn-restart','正在重启…','已重启']};
+async function act(name){if(busy)return;
+ const [btnId,doing,done]=ACT_UI[name]||[null,'处理中…','完成'];
+ busy=true;
+ // Synchronous busy state: buttons lock and status changes on the
+ // click itself, before any bridge round-trip or refresh tick.
+ ['btn-start','btn-stop','btn-restart'].forEach(id=>{
+  const b=document.getElementById(id);
+  b.disabled=true;b.classList.toggle('loading',id===btnId);});
+ document.getElementById('dot').className='dot busy';
+ document.getElementById('status').textContent=doing;
+ let r=null;
+ try{r=await api()[name]();}catch(e){r={ok:false,error:String(e)};}
+ busy=false;
+ document.querySelectorAll('.btn.loading').forEach(
+  b=>b.classList.remove('loading'));
+ if(r&&r.running!==undefined)apply(r);else refresh();
+ if(r&&r.ok)toast(done);
+ else toast('操作失败'+(r&&r.error?'：'+r.error:''),true);
+ refresh();}
 async function setOverlay(){await api().set_overlay(
  document.getElementById('ov-glow').checked,
  document.getElementById('ov-badge').checked,
@@ -755,10 +819,12 @@ async function saveIps(){const r=await api().save_ips(
  if(r.running)ask('允许 IP','已保存。现在重启服务使其生效吗？',
   ()=>act('restart_service'));else toast('已保存，重启服务后生效');}
 function fmtUp(sec){sec=Math.max(0,Math.floor(sec));
+ if(sec<60)return sec+' 秒';
  const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),
- m=Math.floor(sec%3600/60),x=sec%60;
- const p=n=>String(n).padStart(2,'0');
- return (d?d+' 天 ':'')+p(h)+':'+p(m)+':'+p(x);}
+ m=Math.floor(sec%3600/60);
+ if(d)return d+' 天 '+h+' 小时';
+ if(h)return h+' 小时 '+m+' 分';
+ return m+' 分钟';}
 function tickUptime(){const e=document.getElementById('m-uptime');
  e.textContent=(isRunning&&upBase!=null)
   ?fmtUp(upBase+(Date.now()-upAt)/1000):'—';}

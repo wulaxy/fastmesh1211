@@ -50,9 +50,9 @@ def test_mask_token():
 def test_format_uptime():
     assert control.format_uptime(None) == "—"
     assert control.format_uptime(5) == "5 秒"
-    assert control.format_uptime(125) == "2 分 5 秒"
-    assert control.format_uptime(3725) == "1 小时 2 分 5 秒"
-    assert control.format_uptime(90061) == "1 天 1 小时 1 分"
+    assert control.format_uptime(125) == "2 分钟"
+    assert control.format_uptime(3725) == "1 小时 2 分"
+    assert control.format_uptime(90061) == "1 天 1 小时"
 
 
 def test_validate_allowed_ips():
@@ -187,3 +187,147 @@ def test_panel_html_icons_and_colours():
     for colour in ("#f8fafc", "#0f172a", "#64748b", "#2563eb", "#eff6ff"):
         assert colour in html
     assert "FastMesh1211" not in html  # display name is FastMesh
+
+
+@pytest.mark.parametrize("name,cmdline,expected", [
+    # Shipped exe: service mode only. Regression for the panel
+    # stop/restart silently doing nothing (name has no "1211").
+    ("FastMesh.exe", ["D:\\tool\\FastMesh\\FastMesh.exe", "--service"], True),
+    ("FastMesh.exe", ["D:\\tool\\FastMesh\\FastMesh.exe", "--tray"], False),
+    ("FastMesh.exe", ["D:\\tool\\FastMesh\\FastMesh.exe"], False),
+    ("fastmesh1211.exe", ["fastmesh1211.exe", "--service"], True),
+    ("fastmesh1211.exe", ["fastmesh1211.exe", "--tray"], False),
+    # Source deployment.
+    ("python.exe", ["python.exe", "app.py", "--service"], True),
+    ("pythonw.exe", ["pythonw.exe", "D:\\app\\app.py", "--service"], True),
+    ("python.exe", ["python.exe", "-m", "fastmesh1211", "--service"], True),
+    ("python.exe", ["python.exe", "app.py"], False),
+    ("python.exe", ["python.exe", "other.py", "--service"], False),
+    # Unrelated processes / PID reuse must never match.
+    ("notepad.exe", ["notepad.exe", "--service"], False),
+    ("FastMeshHelper.exe", ["FastMeshHelper.exe", "--service"], False),
+    ("", [], False),
+])
+def test_is_service_process(name, cmdline, expected):
+    assert control._is_service_process(name, cmdline) is expected
+
+
+def test_is_service_process_renamed_exe_matches_self():
+    assert control._is_service_process(
+        "renamed.exe", ["renamed.exe", "--service"],
+        exe_path="D:\\tool\\FastMesh\\renamed.exe",
+        self_exe="d:\\tool\\fastmesh\\RENAMED.EXE") is True
+    assert control._is_service_process(
+        "renamed.exe", ["renamed.exe", "--tray"],
+        exe_path="D:\\tool\\FastMesh\\renamed.exe",
+        self_exe="D:\\tool\\FastMesh\\renamed.exe") is False
+
+
+def _fake_psutil(monkeypatch, terminated):
+    import sys
+    import types
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def children(self, recursive=True):
+            return []
+
+        def terminate(self):
+            terminated.append(self.pid)
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            terminated.append(("kill", self.pid))
+
+    fake = types.SimpleNamespace(Process=FakeProc)
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+
+
+def test_stop_service_detailed_kills_fastmesh_exe(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path)
+    control.write_state(settings)
+    state = control.read_state(settings)
+    state["pid"] = 4242
+    control.state_path(settings).write_text(
+        json.dumps(state), encoding="utf-8")
+    terminated = []
+    _fake_psutil(monkeypatch, terminated)
+    probes = iter([True, False])
+    monkeypatch.setattr(control, "probe_health",
+                        lambda s, timeout=2.0: next(probes, False))
+    monkeypatch.setattr(control, "pid_alive", lambda pid: pid == 4242)
+    monkeypatch.setattr(control, "_looks_like_service", lambda pid: True)
+    monkeypatch.setattr(control, "_pid_matches_state",
+                        lambda pid, started: True)
+    result = control.stop_service_detailed(settings, timeout=2)
+    assert result["ok"] is True and result["was_running"] is True
+    assert terminated == [4242]
+    assert control.read_state(settings) is None
+
+
+def test_stop_service_detailed_refuses_unrelated_pid(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path)
+    control.write_state(settings)
+    state = control.read_state(settings)
+    state["pid"] = 4242
+    control.state_path(settings).write_text(
+        json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(control, "probe_health",
+                        lambda s, timeout=2.0: True)
+    monkeypatch.setattr(control, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(control, "_looks_like_service", lambda pid: False)
+    result = control.stop_service_detailed(settings, timeout=0.1)
+    assert result["ok"] is False
+    assert result["error"]
+
+
+def test_restart_aborts_when_stop_fails(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path)
+    monkeypatch.setattr(control, "service_pid", lambda s: 111)
+    monkeypatch.setattr(
+        control, "stop_service_detailed",
+        lambda s, timeout=8.0: {"ok": False, "was_running": True,
+                                "pid": 111, "error": "停止未生效"})
+    spawned = []
+    monkeypatch.setattr(control, "start_service",
+                        lambda s: spawned.append(s))
+    result = control.restart_service_detailed(settings)
+    assert result["ok"] is False
+    assert result["error"] == "停止未生效"
+    assert spawned == []  # never spawn a second, unbindable service
+
+
+def test_restart_verifies_new_pid(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path)
+    pids = iter([111, 222])
+    monkeypatch.setattr(control, "service_pid", lambda s: next(pids))
+    monkeypatch.setattr(
+        control, "stop_service_detailed",
+        lambda s, timeout=8.0: {"ok": True, "was_running": True,
+                                "pid": 111, "error": None})
+    monkeypatch.setattr(
+        control, "start_service_detailed",
+        lambda s, timeout=30.0: {"ok": True, "pid": 222, "error": None})
+    result = control.restart_service_detailed(settings)
+    assert result == {"ok": True, "pid": 222, "old_pid": 111,
+                      "error": None}
+
+
+def test_panel_api_surfaces_stop_result(monkeypatch):
+    from fastmesh1211 import desktop
+
+    api = desktop.PanelApi.__new__(desktop.PanelApi)
+    monkeypatch.setattr(
+        desktop.PanelApi, "get_state",
+        lambda self: {"running": True, "pid": 111})
+    monkeypatch.setattr(
+        desktop.control, "stop_service_detailed",
+        lambda s: {"ok": False, "error": "服务仍在响应，停止未生效"})
+    result = api.stop_service()
+    assert result["ok"] is False
+    assert "停止未生效" in result["error"]
+    assert result["running"] is True

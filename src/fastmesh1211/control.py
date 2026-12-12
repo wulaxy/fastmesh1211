@@ -264,51 +264,161 @@ def start_service(settings: Settings) -> subprocess.Popen:
     return subprocess.Popen(service_command(settings), cwd=str(cwd), **kwargs)
 
 
+def _is_service_process(name: str, cmdline: list[str],
+                        exe_path: str | None = None,
+                        self_exe: str | None = None) -> bool:
+    """True only for a headless ``--service`` process of this app.
+
+    The shipped binary is ``FastMesh.exe`` (GUI, tray and service are
+    the same exe, told apart by arguments), so the name alone must
+    never match: the window/tray process must not be killed, and an
+    unrelated process reusing the PID must not match either.
+    """
+    name = (name or "").lower()
+    args = [str(a).lower() for a in (cmdline or [])[1:]]
+    if "--service" not in args:
+        return False
+    if name == "fastmesh.exe" or (
+            name.startswith("fastmesh1211") and name.endswith(".exe")):
+        return True
+    if exe_path and self_exe:
+        def norm(p: str) -> str:
+            return os.path.normpath(p.replace("\\", "/")).lower()
+
+        if norm(exe_path) == norm(self_exe):
+            return True
+    if "python" in name:
+        joined = " ".join(args)
+        return "app.py" in joined or "fastmesh1211" in joined
+    return False
+
+
 def _looks_like_service(pid: int) -> bool:
     """Guard against killing an unrelated process reusing the PID."""
     try:
         import psutil
 
         proc = psutil.Process(pid)
-        name = (proc.name() or "").lower()
-        cmdline = " ".join(proc.cmdline() or []).lower()
+        return _is_service_process(
+            proc.name() or "", proc.cmdline() or [],
+            exe_path=proc.exe(),
+            self_exe=sys.executable if getattr(sys, "frozen", False)
+            else None)
     except Exception:
         return False
-    if "fastmesh1211" in name:
+
+
+def _pid_matches_state(pid: int, started_at: object) -> bool:
+    """PID-reuse guard: the process must have been created shortly
+    before the service wrote its state file."""
+    if not isinstance(started_at, (int, float)):
         return True
-    return ("app.py" in cmdline or "fastmesh1211" in cmdline) and (
-        "python" in name)
+    try:
+        import psutil
+
+        created = psutil.Process(pid).create_time()
+    except Exception:
+        return False
+    return -5.0 <= started_at - created <= 300.0
 
 
-def stop_service(settings: Settings, timeout: float = 8.0) -> bool:
-    """Stop the service by PID from the state file. Returns True when
-    the health probe confirms it is down (or it was never up)."""
-    pid = service_pid(settings)
-    if pid and pid != os.getpid() and pid_alive(pid) and _looks_like_service(pid):
+def stop_service_detailed(settings: Settings,
+                          timeout: float = 8.0) -> dict:
+    """Stop the service by PID from the state file.
+
+    Returns {ok, was_running, pid, error}: ok only when the health
+    probe confirms the service is down (or it was never up), so the
+    panel can tell the user the truth instead of failing silently.
+    """
+    state = read_state(settings) or {}
+    pid = state.get("pid") if isinstance(state.get("pid"), int) else None
+    was_running = probe_health(settings)
+    if not was_running and not (pid and pid_alive(pid)):
+        clear_state(settings)
+        return {"ok": True, "was_running": False, "pid": None,
+                "error": None}
+    killed = False
+    if pid and pid != os.getpid() and pid_alive(pid):
+        if not _looks_like_service(pid):
+            return {"ok": False, "was_running": was_running, "pid": pid,
+                    "error": "状态文件里的进程不是 FastMesh 服务，未停止"}
+        if not _pid_matches_state(pid, state.get("started_at")):
+            return {"ok": False, "was_running": was_running, "pid": pid,
+                    "error": "进程启动时间与状态文件不符，未停止"}
         try:
             import psutil
 
             proc = psutil.Process(pid)
-            children = proc.children(recursive=True)
-            for child in children:
+            for child in proc.children(recursive=True):
                 try:
                     child.terminate()
                 except Exception:
                     pass
             proc.terminate()
+            killed = True
             try:
                 proc.wait(timeout=timeout)
             except Exception:
                 proc.kill()
-        except Exception:
-            pass
+        except Exception as exc:
+            return {"ok": False, "was_running": was_running, "pid": pid,
+                    "error": f"停止进程失败：{exc}"}
     deadline = time.time() + timeout
     while time.time() < deadline:
         if not probe_health(settings, timeout=1.0):
             clear_state(settings)
-            return True
+            return {"ok": True, "was_running": was_running, "pid": pid,
+                    "error": None}
         time.sleep(0.3)
-    return not probe_health(settings, timeout=1.0)
+    if not probe_health(settings, timeout=1.0):
+        clear_state(settings)
+        return {"ok": True, "was_running": was_running, "pid": pid,
+                "error": None}
+    return {"ok": False, "was_running": was_running, "pid": pid,
+            "error": "服务仍在响应，停止未生效" if killed
+            else "找不到服务进程，但端口仍在响应"}
+
+
+def stop_service(settings: Settings, timeout: float = 8.0) -> bool:
+    return bool(stop_service_detailed(settings, timeout=timeout)["ok"])
+
+
+def start_service_detailed(settings: Settings,
+                           timeout: float = 30.0) -> dict:
+    """Start the service and verify it answers. {ok, pid, error}."""
+    if probe_health(settings):
+        return {"ok": True, "pid": service_pid(settings),
+                "already_running": True, "error": None}
+    try:
+        start_service(settings)
+    except Exception as exc:
+        return {"ok": False, "pid": None, "error": f"启动失败：{exc}"}
+    if not wait_healthy(settings, timeout=timeout):
+        return {"ok": False, "pid": service_pid(settings),
+                "error": "服务启动后无响应"}
+    return {"ok": True, "pid": service_pid(settings),
+            "already_running": False, "error": None}
+
+
+def restart_service_detailed(settings: Settings) -> dict:
+    """Stop then start, verifying the new process really replaced
+    the old one (new PID). If stopping fails, do not spawn a second
+    service that cannot bind while the old one keeps running."""
+    old_pid = service_pid(settings)
+    stopped = stop_service_detailed(settings)
+    if not stopped["ok"]:
+        return {"ok": False, "pid": old_pid, "old_pid": old_pid,
+                "error": stopped["error"] or "停止旧服务失败"}
+    started = start_service_detailed(settings)
+    if not started["ok"]:
+        return {"ok": False, "pid": started.get("pid"),
+                "old_pid": old_pid, "error": started["error"]}
+    new_pid = started.get("pid")
+    if stopped["was_running"] and old_pid and new_pid == old_pid:
+        return {"ok": False, "pid": new_pid, "old_pid": old_pid,
+                "error": "旧服务进程仍在运行，重启未生效"}
+    return {"ok": True, "pid": new_pid, "old_pid": old_pid,
+            "error": None}
 
 
 def wait_healthy(settings: Settings, timeout: float = 30.0) -> bool:
@@ -476,19 +586,21 @@ def mask_token(token: str) -> str:
 
 
 def format_uptime(seconds: float | None) -> str:
+    """Human uptime for the panel: minute granularity once past the
+    first minute, so the overview does not tick distractingly."""
     if seconds is None:
         return "—"
     seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} 秒"
     days, rem = divmod(seconds, 86400)
     hours, rem = divmod(rem, 3600)
-    minutes, secs = divmod(rem, 60)
+    minutes = rem // 60
     if days:
-        return f"{days} 天 {hours} 小时 {minutes} 分"
+        return f"{days} 天 {hours} 小时"
     if hours:
-        return f"{hours} 小时 {minutes} 分 {secs} 秒"
-    if minutes:
-        return f"{minutes} 分 {secs} 秒"
-    return f"{secs} 秒"
+        return f"{hours} 小时 {minutes} 分"
+    return f"{minutes} 分钟"
 
 
 def tail_log(settings: Settings, lines: int = 200) -> str:

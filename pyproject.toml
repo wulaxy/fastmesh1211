@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastmesh1211"
-version = "0.10.17"
+version = "0.10.18"
 description = "FastMesh1211: a private-network API endpoint that lets a personal agent operate a Windows PC"
 readme = "README.md"
 requires-python = ">=3.11"
