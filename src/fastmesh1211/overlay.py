@@ -63,32 +63,32 @@ class Overlay:
                         inset, inset, sw - inset, sh - inset,
                         outline=color, width=3)
             if badge:
+                # Supersampled pill rendered with PIL for smooth edges
+                # (tkinter shapes have no antialiasing).
+                from PIL import Image, ImageDraw, ImageFont, ImageTk
+                scale = 4
                 tw, th = 168, 38
+                img = Image.new("RGB", (tw * scale, th * scale),
+                                (1, 2, 3))
+                d = ImageDraw.Draw(img)
+                d.rounded_rectangle(
+                    [scale, scale, tw * scale - scale, th * scale - scale],
+                    radius=th * scale // 2, fill=(15, 23, 42),
+                    outline=(37, 99, 235), width=scale)
+                try:
+                    font = ImageFont.truetype(
+                        "C:/Windows/Fonts/msyhbd.ttc", 11 * scale)
+                except Exception:
+                    font = ImageFont.load_default()
+                d.text((42 * scale, th * scale // 2), "Agent 控制中",
+                       anchor="lm", fill=(255, 255, 255), font=font)
+                img = img.resize((tw, th), Image.LANCZOS)
+                photo = ImageTk.PhotoImage(img)
+                canvas._badge_photo = photo
                 x0, y0 = (sw - tw) // 2, 14
-                r = th // 2
-                # Rounded pill bubble.
-                canvas.create_polygon(
-                    x0 + r, y0, x0 + tw - r, y0, x0 + tw, y0 + r,
-                    x0 + tw, y0 + th - r, x0 + tw - r, y0 + th,
-                    x0 + r, y0 + th, x0, y0 + th - r, x0, y0 + r,
-                    smooth=True, fill="#0f172a", outline=GLOW, width=1)
+                canvas.create_image(x0, y0, anchor="nw", image=photo)
                 canvas.create_oval(x0 + 18, y0 + 13, x0 + 30, y0 + 25,
                                    fill="#ffffff", outline="", tags="dot")
-                canvas.create_text(x0 + 42, y0 + th // 2,
-                                   text="Agent 控制中", anchor="w",
-                                   fill="#ffffff",
-                                   font=("Microsoft YaHei UI", 11, "bold"))
-
-        def apply_win32() -> None:
-            hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
-            if not hwnd:
-                hwnd = win.winfo_id()
-            user32 = ctypes.windll.user32
-            style = user32.GetWindowLongPtrW(hwnd, -20)  # GWL_EXSTYLE
-            # WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
-            user32.SetWindowLongPtrW(hwnd, -20, style | 0x80000 | 0x20 | 0x80)
-            # WDA_EXCLUDEFROMCAPTURE = 0x11: invisible to screenshots.
-            user32.SetWindowDisplayAffinity(hwnd, 0x11)
 
         blink = [False]
 
