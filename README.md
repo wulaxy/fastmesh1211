@@ -13,8 +13,8 @@
 1. 电脑和 Agent 所在机器都装 [Tailscale](https://tailscale.com/download)，登录**同一个账号**。
 2. 登录后每台机器会分配一个 `100.x.x.x` 地址。在 Tailscale 客户端里点开就能看到自己的地址；也可以打开 [管理后台](https://login.tailscale.com/admin/machines)，所有机器和地址都在列表里。
 3. 记下两个地址，后面要用：
-   - **电脑的地址**（比如 `100.69.77.15`）：FastMesh 的监听地址填这个。
-   - **Agent 机器的地址**（比如 `100.110.227.32`）：填进 FastMesh 的允许 IP 白名单。
+   - **电脑的地址**（比如 `100.64.0.10`）：FastMesh 的监听地址填这个。
+   - **Agent 机器的地址**（比如 `100.64.0.20`）：填进 FastMesh 的允许 IP 白名单。
 4. 在 Agent 机器上 ping 一下电脑的地址，通了说明隧道没问题。
 
 ZeroTier、WireGuard、Headscale 也可以，道理一样：两台机器进同一张内网，拿到各自的内网地址。
