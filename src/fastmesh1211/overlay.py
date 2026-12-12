@@ -63,14 +63,19 @@ class Overlay:
                         inset, inset, sw - inset, sh - inset,
                         outline=color, width=3)
             if badge:
-                text = "● Agent 控制中"
-                tw = 150
+                tw, th = 168, 38
                 x0, y0 = (sw - tw) // 2, 14
-                canvas.create_round_rectangle = None
-                canvas.create_rectangle(
-                    x0, y0, x0 + tw, y0 + 34, fill="#0f172a", outline=GLOW,
-                    width=1)
-                canvas.create_text(sw // 2, y0 + 17, text=text,
+                r = th // 2
+                # Rounded pill bubble.
+                canvas.create_polygon(
+                    x0 + r, y0, x0 + tw - r, y0, x0 + tw, y0 + r,
+                    x0 + tw, y0 + th - r, x0 + tw - r, y0 + th,
+                    x0 + r, y0 + th, x0, y0 + th - r, x0, y0 + r,
+                    smooth=True, fill="#0f172a", outline=GLOW, width=1)
+                canvas.create_oval(x0 + 18, y0 + 13, x0 + 30, y0 + 25,
+                                   fill="#ffffff", outline="", tags="dot")
+                canvas.create_text(x0 + 42, y0 + th // 2,
+                                   text="Agent 控制中", anchor="w",
                                    fill="#ffffff",
                                    font=("Microsoft YaHei UI", 11, "bold"))
 
@@ -85,7 +90,13 @@ class Overlay:
             # WDA_EXCLUDEFROMCAPTURE = 0x11: invisible to screenshots.
             user32.SetWindowDisplayAffinity(hwnd, 0x11)
 
+        blink = [False]
+
         def pump() -> None:
+            if win.winfo_viewable():
+                blink[0] = not blink[0]
+                canvas.itemconfigure(
+                    "dot", fill="#ef4444" if blink[0] else "#ffffff")
             try:
                 while True:
                     cmd = self._q.get_nowait()
@@ -98,7 +109,7 @@ class Overlay:
                         win.withdraw()
             except queue.Empty:
                 pass
-            root.after(120, pump)
+            root.after(450, pump)
 
-        root.after(120, pump)
+        root.after(450, pump)
         root.mainloop()
