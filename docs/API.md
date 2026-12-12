@@ -147,6 +147,12 @@ Trae CN adapter: subscribes to Trae's official `Stop` and
 `trae.notification` with the original hook JSON in `payload`
 (`notification_type` included). To wait for a Trae task:
 `GET /events/wait?source=trae-cn&type=trae.task_stop&timeout=300`.
+Note: writing `hooks.json` alone does not activate Trae hooks.
+After enabling the adapter, also turn on “已配置的 Hooks” in
+Trae 设置 > Hooks (confirm the security prompt) and set the run
+mode to “本地自动运行”; sandbox mode can block the hook script's
+network/file delivery. Hooks only take effect for sessions started
+after that.
 
 ## Python client and CLI
 

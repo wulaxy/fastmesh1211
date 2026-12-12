@@ -671,7 +671,7 @@ div.log .empty{color:#64748b;padding:8px 6px}
    <div id="event-list" style="margin-top:10px">
     <div class="ev-empty">暂无事件</div></div>
   </div>
-  <p class="hint">开启后，软件完成任务或等待确认时主动通知 Agent，不用盯着屏幕。</p>
+  <p class="hint">开启后，软件完成任务或等待确认时主动通知 Agent，不用盯着屏幕。Trae CN 还需在 Trae 设置 &gt; Hooks 里启用「已配置的 Hooks」并选「本地自动运行」，否则不触发。</p>
  </section>
  <section class="page" id="page-settings">
   <h1>设置</h1>

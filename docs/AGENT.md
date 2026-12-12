@@ -61,7 +61,10 @@
 `GET /events?limit=1` 记下 `latest_id`，再
 `GET /events/wait?since=<id>&source=trae-cn&type=trae.task_stop&timeout=300`
 长轮询等完成事件（超时就再等一轮）；`trae.notification` 还会在
-它等待主人确认时触发。适配器在面板「监听」页开关。
+它等待主人确认时触发。适配器在面板「监听」页开关。注意 Trae
+只写 hooks.json 不生效：还要在 Trae 设置 > Hooks 里启用
+「已配置的 Hooks」（点安全警示的启用）并选「本地自动运行」，
+且只对之后新开的会话生效；事件一直不来先查这里。
 
 ## GUI 操作流程
 

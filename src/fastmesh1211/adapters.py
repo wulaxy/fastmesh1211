@@ -48,6 +48,12 @@ class AdapterSpec:
 # blocks the agent). Our hook script only forwards the payload to
 # the event bus and always exits 0 with no stdout, so it cannot
 # change Trae's behaviour.
+# Caveat (verified on a real install): writing hooks.json is not
+# enough. Trae ignores it until the user enables “已配置的 Hooks”
+# in Trae 设置 > Hooks (security prompt) and picks 本地自动运行
+# instead of sandbox mode, which can block delivery. The panel
+# 监听 page and docs say this; sessions started before enabling
+# never fire the hooks.
 
 TRAE_CN = AdapterSpec(
     id="trae-cn",
