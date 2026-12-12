@@ -117,6 +117,37 @@ clipboard-write return HTTP 423:
   settings (`takeover_pause: false`); the bubble/ring have separate
   toggles (`overlay_badge` / `overlay_glow`).
 
+## Software events （监听）
+
+Local software reports events through hook adapters; the Agent
+waits for them instead of polling. Event shape:
+`{id, ts, source, type, session_id, cwd, payload}` (`id` increases
+monotonically and survives restarts; events persist in
+`events.jsonl` in the data directory).
+
+- `GET /events?since=&source=&type=&limit=` → `{events, latest_id}`
+- `GET /events/wait?since=&source=&type=&timeout=60` → long-poll,
+  returns as soon as a newer event exists, else
+  `{events: [], timed_out: true}`. `since=0` waits for the next
+  event after the current latest. Timeout capped at 300s.
+- `GET /events/adapters` → hook adapters with `detected` /
+  `enabled` state and the event types they emit
+- `POST /events/adapters/{id}/enable` · `POST /events/adapters/{id}/disable` → install /
+  remove that adapter's hooks (same as the panel 监听开关）
+- `POST /events/ingest` → for hook scripts on this machine only.
+  Authenticated with the separate ingest token
+  (`X-FastMesh-Ingest-Token`, stored in the data directory), not
+  the main token; exempt from the IP allowlist, rate-limited,
+  body capped at 256KB. Hooks that cannot reach HTTP (sandbox)
+  append one JSON line to `events-inbox.jsonl` in the data
+  directory instead; the bus drains it on the next query.
+
+Trae CN adapter: subscribes to Trae's official `Stop` and
+`Notification` hooks, emitted as `trae.task_stop` /
+`trae.notification` with the original hook JSON in `payload`
+(`notification_type` included). To wait for a Trae task:
+`GET /events/wait?source=trae-cn&type=trae.task_stop&timeout=300`.
+
 ## Python client and CLI
 
 ```python

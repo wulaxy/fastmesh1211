@@ -24,7 +24,7 @@ FASTMESH1211_URL、FASTMESH1211_TOKEN
 - docs/AGENT.md：完整接入指南
 - docs/API.md：接口参考
 - examples/：MCP 配置、Python 客户端、curl 示例
-- mcp_server.py：MCP 适配器（28 个工具）
+- mcp_server.py：MCP 适配器（31 个工具）
 - client.py：Python 客户端库
 
 第一次连接先 GET /health，返回 {"status":"ok"} 即通。

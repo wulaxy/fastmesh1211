@@ -83,6 +83,27 @@ def _check_service_imports() -> str:
     return "service module import ok"
 
 
+def _check_events() -> str:
+    # Event bus + adapters + panel 监听 page wiring.
+    import tempfile
+
+    from . import adapters
+    from .desktop import PANEL_HTML
+    from .events import EventBus
+
+    with tempfile.TemporaryDirectory() as tmp:
+        bus = EventBus(data_dir=Path(tmp))
+        event = bus.ingest({"source": "trae-cn",
+                            "type": "trae.task_stop", "payload": {}})
+        if bus.query(type="trae.task_stop")[0]["id"] != event["id"]:
+            raise RuntimeError("event bus query broken")
+    if "trae-cn" not in adapters.ADAPTERS:
+        raise RuntimeError("trae-cn adapter not registered")
+    if "page-listeners" not in PANEL_HTML:
+        raise RuntimeError("panel listeners page missing")
+    return "event bus + trae-cn adapter + panel page ok"
+
+
 def _check_icon() -> str:
     from .control import icon_path
 
@@ -99,6 +120,7 @@ CHECKS = (
     ("webview", _check_webview),
     ("uia", _check_uia),
     ("service", _check_service_imports),
+    ("events", _check_events),
     ("icon", _check_icon),
 )
 

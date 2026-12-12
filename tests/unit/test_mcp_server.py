@@ -44,6 +44,9 @@ class FakeClient:
     def file_stat(self, path, sha256=False): return {"path": path, "size": 5}
     def control_state(self): return {"state": "normal", "locked": False}
     def wait_resume(self, timeout=30): return {"resumed": True}
+    def events(self, **kwargs): return {"events": [], "latest_id": 0}
+    def wait_event(self, **kwargs): return {"events": [], "timed_out": True}
+    def adapters(self): return {"adapters": []}
 
 
 def test_tool_mapping_covers_descriptions():

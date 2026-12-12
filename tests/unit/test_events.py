@@ -1,0 +1,248 @@
+"""Event bus + Trae CN adapter tests."""
+import json
+import threading
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from fastmesh1211 import adapters, events
+from fastmesh1211.app import create_app
+from fastmesh1211.core import settings
+from fastmesh1211.events import EventBus
+
+AUTH = {"X-FastMesh-Token": "unit-test-token"}
+
+
+@pytest.fixture()
+def bus(tmp_path):
+    return EventBus(data_dir=tmp_path)
+
+
+def test_bus_ingest_query_filter(bus):
+    bus.ingest({"source": "trae-cn", "type": "trae.task_stop",
+                "session_id": "s1", "cwd": "D:/proj",
+                "payload": {"session_id": "s1"}})
+    bus.ingest({"source": "trae-cn", "type": "trae.notification",
+                "payload": {"notification_type": "permission"}})
+    bus.ingest({"source": "other", "type": "x.done", "payload": {}})
+
+    all_events = bus.query()
+    assert [e["id"] for e in all_events] == [1, 2, 3]
+    assert all_events[0]["session_id"] == "s1"
+    assert all_events[0]["cwd"] == "D:/proj"
+    assert [e["id"] for e in bus.query(since=1)] == [2, 3]
+    assert [e["id"] for e in bus.query(source="trae-cn")] == [1, 2]
+    assert [e["id"] for e in bus.query(type="trae.task_stop")] == [1]
+    assert bus.latest_id() == 3
+
+
+def test_bus_persistence_recovery(tmp_path):
+    first = EventBus(data_dir=tmp_path)
+    first.ingest({"source": "trae-cn", "type": "trae.task_stop",
+                  "payload": {}})
+    first.ingest({"source": "trae-cn", "type": "trae.notification",
+                  "payload": {}})
+
+    second = EventBus(data_dir=tmp_path)
+    assert [e["id"] for e in second.query()] == [1, 2]
+    # IDs keep increasing across restarts, never reused.
+    event = second.ingest({"source": "trae-cn",
+                           "type": "trae.task_stop", "payload": {}})
+    assert event["id"] == 3
+
+
+def test_bus_drains_inbox_fallback(bus, tmp_path):
+    inbox = events.inbox_path(tmp_path)
+    inbox.write_text(
+        json.dumps({"source": "trae-cn", "type": "trae.task_stop",
+                    "session_id": "s9", "payload": {"a": 1}}) + "\n"
+        + "not json\n",
+        encoding="utf-8")
+    drained = bus.query()
+    assert len(drained) == 1
+    assert drained[0]["session_id"] == "s9"
+    assert not inbox.exists() or inbox.stat().st_size == 0
+
+
+def test_read_recent_newest_first(bus, tmp_path):
+    for i in range(3):
+        bus.ingest({"source": "trae-cn", "type": "trae.task_stop",
+                    "payload": {"i": i}})
+    recent = events.read_recent(tmp_path, limit=2)
+    assert [e["id"] for e in recent] == [3, 2]
+
+
+# -- HTTP layer -------------------------------------------------------
+
+@pytest.fixture()
+def client(monkeypatch, tmp_path):
+    test_bus = EventBus(data_dir=tmp_path)
+    monkeypatch.setattr(events, "bus", test_bus)
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    return TestClient(create_app())
+
+
+def _ingest_headers():
+    return {"X-FastMesh-Ingest-Token": events.get_or_create_ingest_token()}
+
+
+def test_ingest_requires_ingest_token(client):
+    body = {"source": "trae-cn", "type": "trae.task_stop", "payload": {}}
+    assert client.post("/events/ingest", json=body).status_code == 401
+    # The main control token is not an ingest token.
+    assert client.post("/events/ingest", json=body,
+                       headers=AUTH).status_code == 401
+    resp = client.post("/events/ingest", json=body,
+                       headers=_ingest_headers())
+    assert resp.status_code == 200 and resp.json()["id"] == 1
+
+
+def test_ingest_validation(client):
+    headers = _ingest_headers()
+    for body in ({"source": "bad source!", "type": "x"},
+                 {"source": "trae-cn", "type": "bad type!"},
+                 {"source": "trae-cn", "type": "x", "payload": [1]},
+                 ["not", "an", "object"]):
+        assert client.post("/events/ingest", json=body,
+                           headers=headers).status_code == 400
+
+
+def test_events_query_and_wait(client):
+    headers = _ingest_headers()
+    client.post("/events/ingest", headers=headers, json={
+        "source": "trae-cn", "type": "trae.task_stop",
+        "session_id": "s1", "cwd": "D:/proj", "payload": {}})
+
+    assert client.get("/events").status_code == 401
+    resp = client.get("/events", headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json()["latest_id"] == 1
+    assert resp.json()["events"][0]["type"] == "trae.task_stop"
+
+    # since=0 waits for the *next* event: times out empty here.
+    resp = client.get("/events/wait?timeout=0.2", headers=AUTH)
+    assert resp.json()["timed_out"] is True
+
+    def later():
+        time.sleep(0.3)
+        client.post("/events/ingest", headers=headers, json={
+            "source": "trae-cn", "type": "trae.notification",
+            "payload": {"notification_type": "task_completed"}})
+
+    threading.Thread(target=later).start()
+    resp = client.get(
+        "/events/wait?since=1&type=trae.notification&timeout=5",
+        headers=AUTH)
+    body = resp.json()
+    assert body["timed_out"] is False
+    assert body["events"][0]["payload"]["notification_type"] == \
+        "task_completed"
+
+
+def test_adapters_endpoint(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(adapters.Path, "home",
+                        staticmethod(lambda: tmp_path))
+    (tmp_path / ".trae-cn").mkdir()
+    resp = client.get("/events/adapters", headers=AUTH)
+    assert resp.status_code == 200
+    trae = resp.json()["adapters"][0]
+    assert trae["id"] == "trae-cn" and trae["detected"] is True
+    assert trae["enabled"] is False
+
+    resp = client.post("/events/adapters/trae-cn/enable", headers=AUTH)
+    assert resp.status_code == 200 and resp.json()["enabled"] is True
+    resp = client.post("/events/adapters/nope/enable", headers=AUTH)
+    assert resp.status_code == 404
+
+
+# -- Trae adapter install/uninstall -----------------------------------
+
+@pytest.fixture()
+def trae_env(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    (home / ".trae-cn").mkdir(parents=True)
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "data")
+    monkeypatch.setattr(adapters.Path, "home",
+                        staticmethod(lambda: home))
+    return home
+
+
+def _read_hooks(home):
+    return json.loads(
+        (home / ".trae-cn" / "hooks.json").read_text(encoding="utf-8"))
+
+
+def test_trae_install_creates_hooks(trae_env):
+    assert adapters.trae_detect() is True
+    assert adapters.trae_installed() is False
+    result = adapters.trae_install()
+    assert result["ok"] and result["backup"] is None
+    assert adapters.trae_installed() is True
+
+    data = _read_hooks(trae_env)
+    assert set(data["hooks"]) == {"Stop", "Notification"}
+    stop_cmd = data["hooks"]["Stop"][0]["hooks"][0]["command"]
+    notif_cmd = data["hooks"]["Notification"][0]["hooks"][0]["command"]
+    assert adapters.MARKER in stop_cmd
+    assert "-EventType trae.task_stop" in stop_cmd
+    assert "-EventType trae.notification" in notif_cmd
+
+    script = settings.data_dir / "hooks" / \
+        f"trae-cn-{adapters.MARKER}.ps1"
+    text = script.read_text(encoding="utf-8")
+    assert "/events/ingest" in text
+    assert "X-FastMesh-Ingest-Token" in text
+    # The main control token must never land in the hook script.
+    assert settings.token not in text
+    assert "exit 0" in text
+    # Windows PowerShell 5.1 has no ConvertFrom-Json -AsHashtable
+    # (that is PS7); using it silently empties the payload.
+    assert "AsHashtable" not in text
+
+
+def test_trae_install_preserves_user_hooks(trae_env):
+    path = trae_env / ".trae-cn" / "hooks.json"
+    user_hook = {"matcher": "Edit",
+                 "hooks": [{"type": "command",
+                            "command": "my-own-script.ps1",
+                            "timeout": 5}]}
+    path.write_text(json.dumps(
+        {"version": 1, "hooks": {"PostToolUse": [user_hook],
+                                 "Stop": [user_hook]}}),
+        encoding="utf-8")
+
+    result = adapters.trae_install()
+    assert result["backup"]  # original backed up
+    data = _read_hooks(trae_env)
+    assert data["hooks"]["PostToolUse"] == [user_hook]
+    assert data["hooks"]["Stop"][0] == user_hook
+    assert len(data["hooks"]["Stop"]) == 2
+
+    # Reinstall is idempotent: still exactly one of ours per event.
+    adapters.trae_install()
+    data = _read_hooks(trae_env)
+    ours = [g for g in data["hooks"]["Stop"]
+            if adapters.MARKER in g["hooks"][0]["command"]]
+    assert len(ours) == 1
+
+    # Uninstall removes only ours; the user's hooks stay.
+    adapters.trae_uninstall()
+    data = _read_hooks(trae_env)
+    assert data["hooks"] == {"PostToolUse": [user_hook],
+                             "Stop": [user_hook]}
+    assert adapters.trae_installed() is False
+
+
+def test_trae_uninstall_removes_created_file(trae_env):
+    adapters.trae_install()
+    adapters.trae_uninstall()
+    assert not (trae_env / ".trae-cn" / "hooks.json").exists()
+
+
+def test_trae_install_refuses_invalid_json(trae_env):
+    path = trae_env / ".trae-cn" / "hooks.json"
+    path.write_text("{broken", encoding="utf-8")
+    with pytest.raises(ValueError):
+        adapters.trae_install()
+    assert path.read_text(encoding="utf-8") == "{broken"

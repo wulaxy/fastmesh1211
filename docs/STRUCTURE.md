@@ -50,7 +50,7 @@ fastmesh1211/
 | 模块 | 职责 |
 |---|---|
 | `__main__.py` | 进程入口：按参数分发窗口 / 托盘 / 纯服务三种模式 |
-| `desktop.py` | 主窗口（pywebview，蓝白中文）：状态、启停、自启/气泡/光晕/接管暂停开关、Token、允许 IP、日志、接入包导出；关窗最小化到托盘 |
+| `desktop.py` | 主窗口（pywebview，蓝白中文）：状态、启停、监听页（适配器开关+最近事件）、自启/气泡/光晕/接管暂停开关、Token、允许 IP、日志、接入包导出；关窗最小化到托盘 |
 | `tray.py` | 原生 Win32 系统托盘图标（ctypes Shell_NotifyIcon，零新依赖）：右键菜单、气泡通知 |
 | `control.py` | 桌面外壳的无头逻辑：服务状态文件、健康探活、启停子进程、配置编辑（Token/IP）、计划任务命令；可单测 |
 | `service.py` | 后台服务模式（`--service`）：单实例互斥、状态文件、起 uvicorn，并拉起 activity 运行时（气泡/光圈/钩子、设置热加载、托盘恢复标记） |
@@ -68,6 +68,8 @@ fastmesh1211/
 | `clipboard.py` | 剪贴板文本读写、剪贴板粘贴打字兜底 |
 | `uia.py` | UI Automation 元素枚举与按名点击/聚焦；管理员窗口返回 403 |
 | `system.py` | `/system`：CPU、内存、磁盘、进程 |
+| `events.py` | 软件事件总线：环形缓冲 + `events.jsonl` 落盘、摄入（独立摄入 Token、限速、文件投递兜底）、`GET /events` 查询与 `/events/wait` 长轮询 |
+| `adapters.py` | 钩子适配器注册表（声明式、内置，不加载任意插件代码）：检测/安装/卸载/事件映射；v1 只有 Trae CN（官方 Stop+Notification 钩子，只合并自己标记的条目） |
 | `client.py` | Python 客户端库：长连接复用、gzip、幂等重试、断点续传 |
 | `cli.py` | `fastmesh1211-client` 命令行 |
 | `mcp_server.py` | MCP 适配器（可选依赖）：把接口包成 MCP 工具，stdio |

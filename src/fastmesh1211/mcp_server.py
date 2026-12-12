@@ -118,6 +118,9 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "file_stat": client.file_stat,
         "control_state": client.control_state,
         "wait_resume": client.wait_resume,
+        "events": client.events,
+        "wait_event": client.wait_event,
+        "adapters": client.adapters,
     }
     return {name: _guard(fn) for name, fn in tools.items()}
 
@@ -151,6 +154,9 @@ TOOL_DESCRIPTIONS = {
     "file_stat": "Stat a file/dir on the PC (size, mtime, optional sha256).",
     "control_state": "Who owns the desktop: normal / user_takeover / resuming. If user_takeover, the human grabbed the mouse/keyboard: stop GUI input and call wait_resume.",
     "wait_resume": "Long-poll until the user clicks the bubble/tray to let you continue. After resumed=true, screenshot to re-confirm the UI before acting; never reuse old coordinates.",
+    "events": "Recent software events reported by hook adapters (e.g. Trae CN task finished / waiting for confirmation). since = last seen event id; filter by source/type.",
+    "wait_event": "Long-poll for the next software event instead of polling screenshots. since=0 waits for the next event after the current latest; pass the last seen id to resume. Filter source='trae-cn', type='trae.task_stop' to wait for a Trae task to finish; 'trae.notification' also fires when it waits for user confirmation.",
+    "adapters": "Hook adapters for local software: detected on this PC, enabled or not, and the event types they emit. Enable/disable in the FastMesh panel 监听 page.",
 }
 
 _TAKEOVER_NOTE = (

@@ -147,6 +147,33 @@ class PanelApi:
         return {"ok": True, "allowed_ips": ips,
                 "running": bool(self._app.status.get("running"))}
 
+    def get_listeners(self) -> dict:
+        from . import adapters, events
+
+        recent = []
+        for event in events.read_recent(settings.data_dir, limit=30):
+            payload = event.get("payload") or {}
+            recent.append({
+                "id": event.get("id"),
+                "ts": event.get("ts"),
+                "source": event.get("source"),
+                "type": event.get("type"),
+                "cwd": event.get("cwd"),
+                "notification_type": payload.get("notification_type"),
+            })
+        return {"adapters": adapters.list_adapters(), "events": recent}
+
+    def set_listener(self, adapter_id: str, enabled: bool) -> dict:
+        from . import adapters
+
+        try:
+            result = adapters.set_adapter(adapter_id, bool(enabled))
+        except KeyError:
+            return {"ok": False, "error": f"未知适配器：{adapter_id}"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {**result, **self.get_listeners()}
+
     def get_log(self) -> str:
         return control.tail_log(settings, lines=500)
 
@@ -451,6 +478,8 @@ _ICONS = {
     "shield": _icon('<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01'
                     'C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72'
                     'a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>'),
+    "bell": _icon('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/>'
+                  '<path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>'),
 }
 
 PANEL_HTML = r"""<!doctype html>
@@ -567,6 +596,18 @@ div.log .lv-ERROR,div.log .lv-CRITICAL{color:#fca5a5}
 div.log .lv-WARNING{color:#fcd34d}
 div.log .lv-DEBUG{color:#64748b}
 div.log .empty{color:#64748b;padding:8px 6px}
+.badge{font-size:11px;color:#2563eb;background:#eff6ff;border-radius:999px;
+ padding:2px 9px;font-weight:600}
+.badge.off{color:#94a3b8;background:#f1f5f9}
+.ev{display:flex;gap:12px;align-items:baseline;padding:9px 2px;
+ border-top:1px solid #f1f5f9;font-size:13px}
+.ev:first-child{border-top:0}
+.ev time{color:#94a3b8;font-size:12px;white-space:nowrap;
+ font-variant-numeric:tabular-nums}
+.ev .etype{font-weight:600;color:#1e293b;white-space:nowrap}
+.ev .ecwd{color:#64748b;overflow:hidden;text-overflow:ellipsis;
+ white-space:nowrap}
+.ev-empty{color:#94a3b8;font-size:13px;padding:6px 2px}
 .about-name{font-size:28px;font-weight:700}
 .link{display:flex;align-items:center;gap:8px;color:#2563eb;cursor:pointer;
  padding:6px 0;width:fit-content}
@@ -593,6 +634,7 @@ div.log .empty{color:#64748b;padding:8px 6px}
  <div class="logo">FastMesh</div><div class="ver" id="ver">v—</div>
  <nav>
   <button data-page="home" class="active">__ICON_dashboard__概览</button>
+  <button data-page="listeners">__ICON_bell__监听</button>
   <button data-page="settings">__ICON_settings__设置</button>
   <button data-page="logs">__ICON_logs__日志</button>
   <button data-page="agent">__ICON_key__接入</button>
@@ -617,6 +659,19 @@ div.log .empty{color:#64748b;padding:8px 6px}
    </div>
   </div>
   <p class="hint">关闭窗口后在托盘继续运行</p>
+ </section>
+ <section class="page" id="page-listeners">
+  <h1>监听</h1>
+  <div class="card" id="adapter-list"><div class="ev-empty">加载中…</div></div>
+  <div class="card">
+   <div class="row" style="margin:0;padding:0;border:0">
+    <div class="label">最近事件</div>
+    <button class="btn" onclick="loadListeners()">__ICON_refresh__刷新</button>
+   </div>
+   <div id="event-list" style="margin-top:10px">
+    <div class="ev-empty">暂无事件</div></div>
+  </div>
+  <p class="hint">开启后，软件完成任务或等待确认时主动通知 Agent，不用盯着屏幕。</p>
  </section>
  <section class="page" id="page-settings">
   <h1>设置</h1>
@@ -729,7 +784,42 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
  document.getElementById('page-'+b.dataset.page).classList.add('active');
  if(b.dataset.page==='logs')loadLog();
+ if(b.dataset.page==='listeners')loadListeners();
 });
+const EV_LABEL={'trae.task_stop':'任务完成','trae.notification':'通知'};
+function esc(t){const d=document.createElement('div');
+ d.textContent=t==null?'':String(t);return d.innerHTML;}
+function renderListeners(r){
+ const list=document.getElementById('adapter-list');
+ list.innerHTML=r.adapters.map(a=>
+  '<div class="row"><div><div class="label">'+esc(a.name)+
+  ' <span class="badge'+(a.detected?'':' off')+'">'+
+  (a.detected?'已检测到':'未检测到')+'</span></div>'+
+  '<div class="sub">'+esc(a.description)+'</div></div>'+
+  '<label class="switch"><input type="checkbox" data-adapter="'+
+  esc(a.id)+'" '+(a.enabled?'checked':'')+(a.detected?'':' disabled')+
+  ' onchange="setListener(this)"><i></i></label></div>').join('')
+  ||'<div class="ev-empty">暂无适配器</div>';
+ const ev=document.getElementById('event-list');
+ ev.innerHTML=r.events.length?r.events.map(e=>{
+  const t=e.ts?new Date(e.ts*1000).toLocaleString('zh-CN',
+   {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',
+    second:'2-digit',hour12:false}):'';
+  const label=EV_LABEL[e.type]||e.type;
+  const extra=e.notification_type?' · '+e.notification_type:'';
+  return '<div class="ev"><time>'+esc(t)+'</time>'+
+   '<span class="etype">'+esc(label)+esc(extra)+'</span>'+
+   '<span class="ecwd">'+esc(e.cwd||'')+'</span></div>';
+ }).join(''):'<div class="ev-empty">暂无事件</div>';
+}
+async function loadListeners(){
+ try{renderListeners(await api().get_listeners());}catch(e){}}
+async function setListener(el){
+ const r=await api().set_listener(el.dataset.adapter,el.checked);
+ if(r&&r.ok){renderListeners(r);
+  toast(el.checked?'监听已开启':'监听已关闭');}
+ else{el.checked=!el.checked;
+  toast('操作失败'+(r&&r.error?'：'+r.error:''),true);}}
 let toastTimer=null;
 function toast(t,isError){const e=document.getElementById('toast');
  e.textContent=t;e.className='show'+(isError?' error':'');

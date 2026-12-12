@@ -53,8 +53,15 @@
 | 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` |
 | 剪贴板 / 启动 | `GET|POST /gui/clipboard` · `POST /gui/launch` |
 | 接管状态 | `GET /gui/control-state` · `GET /gui/wait-resume?timeout=60`（长轮询等主人恢复） |
+| 软件事件 | `GET /events/wait?source=trae-cn&type=trae.task_stop&timeout=300`（等 Trae 任务完成） · `GET /events?since=` · `GET /events/adapters` |
 
 除 `/health` 外都要 Token 头；来源 IP 不在白名单返回 403。
+
+派活给本机软件（如 Trae）后不要定时截图抽查完成状态：先
+`GET /events?limit=1` 记下 `latest_id`，再
+`GET /events/wait?since=<id>&source=trae-cn&type=trae.task_stop&timeout=300`
+长轮询等完成事件（超时就再等一轮）；`trae.notification` 还会在
+它等待主人确认时触发。适配器在面板「监听」页开关。
 
 ## GUI 操作流程
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.10.19 - 2026-12-13
+
+- Software hook listeners （监听）: local software can now report
+  events to the Agent instead of the Agent polling screenshots.
+  New event bus (`events.py`): ring buffer + `events.jsonl`
+  persistence, `GET /events` query and `GET /events/wait`
+  long-poll, ingest via a separate local ingest token (never the
+  main control token) with rate limiting and a file-drop fallback
+  for sandboxed hooks.
+- First adapter: Trae CN. Panel 监听 page detects it and toggles
+  the official Trae hooks (`~/.trae-cn/hooks.json` Stop +
+  Notification), merging only our marked entries (user hooks are
+  preserved, original backed up, uninstall removes exactly ours).
+  Events arrive as `trae.task_stop` / `trae.notification`.
+- Client `events()` / `wait_event()` / `adapters()` and MCP tools
+  `events`, `wait_event`, `adapters`.
+
 ## 0.10.18 - 2026-12-12
 
 - Fix panel stop/restart doing nothing: the service process is

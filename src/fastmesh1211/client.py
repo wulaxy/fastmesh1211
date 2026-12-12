@@ -332,6 +332,33 @@ class FastMesh1211Client:
     def wait_resume(self, timeout: float = 30):
         # Long-poll: HTTP timeout must exceed the server-side wait.
         return self.request("GET", "/gui/wait-resume?" + urllib.parse.urlencode({"timeout": timeout}), timeout=max(self.timeout, timeout + 30))
+    # ---------------------------------------------------- software events
+    def events(self, since: int = 0, source: str | None = None,
+               type: str | None = None, limit: int = 100):
+        params = {k: v for k, v in {"since": since, "source": source,
+                  "type": type, "limit": limit}.items() if v is not None}
+        return self.request("GET", "/events?" +
+                            urllib.parse.urlencode(params),
+                            timeout=min(self.timeout, 30))
+
+    def wait_event(self, since: int = 0, source: str | None = None,
+                   type: str | None = None, timeout: float = 60):
+        # Long-poll: HTTP timeout must exceed the server-side wait.
+        params = {k: v for k, v in {"since": since, "source": source,
+                  "type": type, "timeout": timeout}.items() if v is not None}
+        return self.request("GET", "/events/wait?" +
+                            urllib.parse.urlencode(params),
+                            timeout=max(self.timeout, timeout + 30))
+
+    def adapters(self):
+        return self.request("GET", "/events/adapters",
+                            timeout=min(self.timeout, 30))
+
+    def set_adapter(self, adapter_id: str, enabled: bool):
+        action = "enable" if enabled else "disable"
+        return self.request(
+            "POST", f"/events/adapters/{adapter_id}/{action}", {})
+
     def clipboard_get(self): return self.request("GET", "/gui/clipboard", timeout=min(self.timeout, 30))
     def clipboard_set(self, text: str): return self.request("POST", "/gui/clipboard", {"text": text})
     def exec(self, program: str, args: list[str] | None = None, cwd: str | None = None, timeout: int = 300, detached: bool = False):

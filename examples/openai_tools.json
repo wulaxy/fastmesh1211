@@ -607,6 +607,65 @@
           }
         }
       }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_events",
+        "description": "Recent software events from hook adapters (e.g. Trae CN task finished). since = last seen event id.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "since": {
+              "type": "integer"
+            },
+            "source": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "limit": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_wait_event",
+        "description": "Long-poll for the next software event instead of polling screenshots. source='trae-cn', type='trae.task_stop' waits for a Trae task to finish.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "since": {
+              "type": "integer"
+            },
+            "source": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "timeout": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_adapters",
+        "description": "Hook adapters for local software: detected/enabled state and event types. Toggle in the FastMesh panel.",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      }
     }
   ]
 }

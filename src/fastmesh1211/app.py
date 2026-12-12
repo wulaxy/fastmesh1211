@@ -11,8 +11,10 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from . import __version__
 from .activity import ActivityMiddleware
+from .adapters import router as adapters_router
 from .core import logger, settings
 from .errors import error_body
+from .events import router as events_router
 from .files import router as files_router
 from .gui import router as gui_router
 from .screenshot import router as screenshot_router
@@ -71,7 +73,11 @@ def create_app() -> FastAPI:
     async def audit_and_allowlist(request: Request, call_next):
         client = request.client.host if request.client else ""
         t0 = time.time()
-        if settings.allowed_ips and client not in settings.allowed_ips:
+        # Event ingest comes from hook scripts on this same machine,
+        # which may source from the bind address itself (not in the
+        # allowlist). It carries its own ingest token + rate limit.
+        if (settings.allowed_ips and client not in settings.allowed_ips
+                and request.url.path != "/events/ingest"):
             # /health is probed by the desktop shell every few seconds
             # from the same machine (not in the allowlist); logging
             # each denial would flood the audit log.
@@ -110,6 +116,8 @@ def create_app() -> FastAPI:
     app.include_router(screenshot_router)
     app.include_router(gui_router)
     app.include_router(uia_router)
+    app.include_router(events_router)
+    app.include_router(adapters_router)
     return app
 
 

@@ -77,6 +77,13 @@ Token 重置了、IP 变了，重新导出一份就行。
 
 全部接口见 [docs/API.md](docs/API.md)，Agent 接入说明见 [docs/AGENT.md](docs/AGENT.md)，也可以用 MCP（`fastmesh1211-mcp`）或 Python 客户端，示例在 `examples/`。
 
+## 监听本机软件
+
+面板「监听」页可以给本机软件装钩子：软件完成任务或等待确认时
+主动通知 Agent，Agent 长轮询等事件，不用定时截图抽查。目前支持
+Trae CN（用它官方的 Stop / Notification 钩子，只合并自己标记的
+条目，你原有的钩子不受影响，关掉开关即干净卸载）。
+
 ## 服务停了怎么办
 
 没有看门狗，停了就是停了。SSH 登录电脑，跑 `schtasks /run /tn FastMesh1211` 重新拉起来；或者直接双击桌面图标。日志在安装目录 `logs/agent.log`。
