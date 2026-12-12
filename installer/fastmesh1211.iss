@@ -3,7 +3,7 @@
 ; Installs per-user (no admin) as a normal desktop app: shortcuts,
 ; optional logon autostart (tray mode), clean uninstall.
 #define MyAppName "FastMesh"
-#define MyAppVersion "0.10.10"
+#define MyAppVersion "0.10.11"
 #define MyAppExeName "FastMesh.exe"
 
 [Setup]
