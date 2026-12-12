@@ -48,12 +48,12 @@ def _render(sw: int, sh: int, glow: bool, badge: bool, dot_red: bool):
             font = ImageFont.load_default()
         d.text((42 * scale, th * scale // 2), "Agent 控制中",
                anchor="lm", fill=(255, 255, 255, 255), font=font)
+        dot = (239, 68, 68, 255) if dot_red else (255, 255, 255, 255)
+        d.ellipse([18 * scale, 13 * scale, 30 * scale, 25 * scale],
+                  fill=dot)
         pill = pill.resize((tw, th), Image.LANCZOS)
         x0, y0 = (sw - tw) // 2, 14
         img.alpha_composite(pill, (x0, y0))
-        d = ImageDraw.Draw(img)
-        dot = (239, 68, 68, 255) if dot_red else (255, 255, 255, 255)
-        d.ellipse([x0 + 18, y0 + 13, x0 + 30, y0 + 25], fill=dot)
     return img
 
 
