@@ -193,3 +193,18 @@ not run by default. Personal deployment helpers belong in `local/`
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io),
+certificate by [SignPath Foundation](https://signpath.org).
+
+- **Authors / reviewers:** [@wulaxy](https://github.com/wulaxy) is the
+  sole author and reviewer of this project.
+- **Approvers:** release builds are approved manually by @wulaxy
+  before signing.
+- **Privacy:** this program does not transfer any information to
+  other networked systems unless specifically requested by the user
+  or the person installing or operating it. It binds only to the
+  address configured by the user (loopback by default) and serves
+  only clients presenting the user's token from allowlisted IPs.
