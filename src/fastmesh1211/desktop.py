@@ -78,6 +78,8 @@ class PanelApi:
             "uptime_seconds": status.get("uptime"),
             "pid": status.get("pid"),
             "autostart": control.autostart_enabled(),
+            "overlay_glow": settings.overlay_glow,
+            "overlay_badge": settings.overlay_badge,
             "token_masked": control.mask_token(settings.token),
             "allowed_ips": sorted(settings.allowed_ips),
         }
@@ -95,6 +97,13 @@ class PanelApi:
         control.start_service(settings)
         control.wait_healthy(settings, timeout=30)
         return self.get_state()
+
+    def set_overlay(self, glow: bool, badge: bool) -> dict:
+        settings.overlay_glow = bool(glow)
+        settings.overlay_badge = bool(badge)
+        control.save_config(settings, {"overlay_glow": bool(glow),
+                                       "overlay_badge": bool(badge)})
+        return {"ok": True}
 
     def set_autostart(self, enabled: bool) -> dict:
         try:
@@ -201,6 +210,10 @@ class DesktopApp:
         self.exiting = False
         self._notified = False
         self._show_mtime = control.flag_mtime(settings, control.SHOW_FLAG)
+        self._active_mtime = control.flag_mtime(settings, control.ACTIVE_FLAG)
+        self._overlay_until = 0.0
+        from .overlay import Overlay
+        self.overlay = Overlay()
         self._ensure_mtime = control.flag_mtime(settings, control.ENSURE_FLAG)
         self.window = None
         icon = control.icon_path()
@@ -216,6 +229,8 @@ class DesktopApp:
             if fresh.token:
                 settings.token = fresh.token
             settings.allowed_ips = fresh.allowed_ips
+            settings.overlay_glow = fresh.overlay_glow
+            settings.overlay_badge = fresh.overlay_badge
             if fresh.config_path:
                 settings.config_path = fresh.config_path
         except Exception:
@@ -273,6 +288,15 @@ class DesktopApp:
                 if show > self._show_mtime:
                     self._show_mtime = show
                     self.show_window()
+                active = control.flag_mtime(settings, control.ACTIVE_FLAG)
+                if active > self._active_mtime:
+                    self._active_mtime = active
+                    self._overlay_until = time.time() + 4
+                    self.overlay.show(settings.overlay_glow,
+                                      settings.overlay_badge)
+                elif self._overlay_until and time.time() > self._overlay_until:
+                    self._overlay_until = 0.0
+                    self.overlay.hide()
                 ensure = control.flag_mtime(settings, control.ENSURE_FLAG)
                 if ensure > self._ensure_mtime:
                     self._ensure_mtime = ensure
@@ -547,6 +571,14 @@ div.log .empty{color:#64748b;padding:8px 6px}
     <div class="sub">登录后进入托盘并启动服务</div></div>
     <label class="switch"><input type="checkbox" id="autostart"
      onchange="setAutostart(this)"><i></i></label></div>
+   <div class="row"><div><div class="label">控制光晕</div>
+    <div class="sub">Agent 操作时屏幕边缘亮起光晕</div></div>
+    <label class="switch"><input type="checkbox" id="ov-glow"
+     onchange="setOverlay()"><i></i></label></div>
+   <div class="row"><div><div class="label">控制标识</div>
+    <div class="sub">Agent 操作时顶部显示「Agent 控制中」</div></div>
+    <label class="switch"><input type="checkbox" id="ov-badge"
+     onchange="setOverlay()"><i></i></label></div>
    <div class="row"><div><div class="label">__ICON_key__Token</div>
     <div class="sub">重新生成后旧 Token 失效</div></div>
     <div style="display:flex;gap:8px;align-items:center">
@@ -655,6 +687,8 @@ function apply(s){
  document.getElementById('btn-stop').disabled=busy||!s.running;
  document.getElementById('btn-restart').disabled=busy||!s.running;
  document.getElementById('autostart').checked=s.autostart;
+ document.getElementById('ov-glow').checked=s.overlay_glow;
+ document.getElementById('ov-badge').checked=s.overlay_badge;
  document.getElementById('token').textContent=s.token_masked;
  const ips=document.getElementById('ips');
  if(document.activeElement!==ips)ips.value=s.allowed_ips.join('\n');
@@ -663,6 +697,9 @@ async function refresh(){try{apply(await api().get_state());}catch(e){}}
 async function act(name){if(busy)return;busy=true;refresh();
  try{apply(await api()[name]());}catch(e){toast('操作失败');}
  busy=false;refresh();}
+async function setOverlay(){await api().set_overlay(
+ document.getElementById('ov-glow').checked,
+ document.getElementById('ov-badge').checked);toast('已保存');}
 async function setAutostart(el){const r=await api().set_autostart(el.checked);
  if(!r.ok){el.checked=!el.checked;toast(r.error||'设置失败');}}
 async function copyToken(){const r=await api().copy_token();

@@ -80,8 +80,12 @@ class Settings:
     tasks_dir: Path | None = None
     token_file: Path | None = None
     config_path: Path | None = None
+    overlay_glow: bool = True
+    overlay_badge: bool = True
 
     def __post_init__(self) -> None:
+        if not str(self.data_dir).strip() or str(self.data_dir) == '.':
+            self.data_dir = _default_data_dir()
         self.data_dir = Path(self.data_dir).expanduser()
         self.log_dir = Path(self.log_dir).expanduser() if self.log_dir else self.data_dir / "logs"
         self.tasks_dir = Path(self.tasks_dir).expanduser() if self.tasks_dir else self.data_dir / "tasks"
@@ -133,6 +137,8 @@ def load_settings(
         tasks_dir=_resolve_path(_env(env, "TASKS_DIR") or raw.get("tasks_dir"), base),
         token_file=_resolve_path(_env(env, "TOKEN_FILE") or raw.get("token_file"), base),
         config_path=path,
+        overlay_glow=bool(raw.get('overlay_glow', True)),
+        overlay_badge=bool(raw.get('overlay_badge', True)),
     )
     if not settings.token and settings.token_file and settings.token_file.is_file():
         settings.token = settings.token_file.read_text(encoding="utf-8").strip()

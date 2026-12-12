@@ -30,6 +30,7 @@ TASK_NAME = "FastMesh1211"
 STATE_FILENAME = "service.json"
 SHOW_FLAG = ".show-window"
 ENSURE_FLAG = ".ensure-service"
+ACTIVE_FLAG = ".agent-active"
 
 MODES = ("window", "tray", "service", "help", "version")
 
