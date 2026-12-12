@@ -32,7 +32,7 @@ SHOW_FLAG = ".show-window"
 ENSURE_FLAG = ".ensure-service"
 ACTIVE_FLAG = ".agent-active"
 
-MODES = ("window", "tray", "service", "help", "version")
+MODES = ("window", "tray", "service", "help", "version", "selftest")
 
 
 def parse_mode(argv: list[str] | None = None) -> str:
@@ -43,6 +43,8 @@ def parse_mode(argv: list[str] | None = None) -> str:
     ``--service`` is the old headless service-only mode.
     """
     args = list(sys.argv[1:] if argv is None else argv)
+    if "--selftest" in args:
+        return "selftest"
     if "--service" in args:
         return "service"
     if "--tray" in args:

@@ -126,6 +126,7 @@ pytest                      # 单元测试（tests/unit）
 ruff check src/ tests/      # lint
 python scripts/generate_openapi.py   # 接口变了就重新生成离线 schema
 pyinstaller installer/fastmesh1211.spec --noconfirm   # Windows 上打 exe
+dist\FastMesh.exe --selftest selftest.json   # 冒烟测试：退出码 0、全 ok 才算打包成功
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
 ```
 
