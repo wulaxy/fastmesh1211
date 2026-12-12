@@ -8,19 +8,26 @@
 
 ## 快速开始
 
-### 1. 组内网
+### 1. 组内网（Tailscale）
 
-装 [Tailscale](https://tailscale.com/download)：电脑装一份，Agent 所在机器装一份，登录同一个账号。两台机器会各拿到一个 `100.x.x.x` 地址，能互相 ping 通就行。
+1. 电脑和 Agent 所在机器都装 [Tailscale](https://tailscale.com/download)，登录**同一个账号**。
+2. 登录后每台机器会分配一个 `100.x.x.x` 地址。在 Tailscale 客户端里点开就能看到自己的地址；也可以打开 [管理后台](https://login.tailscale.com/admin/machines)，所有机器和地址都在列表里。
+3. 记下两个地址，后面要用：
+   - **电脑的地址**（比如 `100.69.77.15`）：FastMesh 的监听地址填这个。
+   - **Agent 机器的地址**（比如 `100.110.227.32`）：填进 FastMesh 的允许 IP 白名单。
+4. 在 Agent 机器上 ping 一下电脑的地址，通了说明隧道没问题。
 
-ZeroTier、WireGuard、Headscale 也可以，能组内网就行。
+ZeroTier、WireGuard、Headscale 也可以，道理一样：两台机器进同一张内网，拿到各自的内网地址。
 
 ### 2. 装 FastMesh
 
-到 [Releases](https://github.com/wulaxy/fastmesh1211/releases) 下载安装包，装完打开。面板里能看到服务状态、Token、允许访问的 IP。
+1. 到 [Releases](https://github.com/wulaxy/fastmesh1211/releases) 下载安装包，装完打开。安装包暂未签名，SmartScreen 拦的话点「更多信息 → 仍要运行」。
+2. 打开左侧「设置」：
+   - **监听地址**填电脑的 Tailscale 地址（上面记的第一个），保存后按提示重启服务。
+   - **允许访问的 IP** 一行一个，填 Agent 机器的 Tailscale 地址，再加一行 `127.0.0.1`（本机面板要用），保存后重启服务。
+3. 回「概览」看服务状态是运行中，就好了。Token 不用手动抄，下一步的接入包里自带。
 
-在设置里把监听地址改成电脑的 Tailscale 地址（`100.x.x.x`），允许 IP 填 Agent 机器的 Tailscale 地址。保存，重启服务。
-
-安装包暂未签名，SmartScreen 拦的话点「更多信息 → 仍要运行」。
+白名单的意思：只有名单里的 IP 能连这个接口，名单外的直接拒绝，连 Token 都不用验。所以只填你自己的机器，别填网段。
 
 ### 3. 把接入包给 Agent
 
