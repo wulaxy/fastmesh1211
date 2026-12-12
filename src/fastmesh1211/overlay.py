@@ -138,6 +138,13 @@ class Overlay:
                         ("biClrImportant", wintypes.DWORD)]
 
         def present(img) -> None:
+            # UpdateLayeredWindow expects premultiplied alpha; raw
+            # RGBA gives bright fringes on antialiased edges.
+            from PIL import Image, ImageChops
+            r, g, b, a = img.split()
+            img = Image.merge("RGBA", (
+                ImageChops.multiply(r, a), ImageChops.multiply(g, a),
+                ImageChops.multiply(b, a), a))
             data = img.tobytes("raw", "BGRA")
             screen_dc = user32.GetDC(None)
             mem_dc = gdi32.CreateCompatibleDC(screen_dc)
