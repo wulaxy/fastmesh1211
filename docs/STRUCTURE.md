@@ -69,7 +69,7 @@ fastmesh1211/
 | `uia.py` | UI Automation 元素枚举与按名点击/聚焦；管理员窗口返回 403 |
 | `system.py` | `/system`：CPU、内存、磁盘、进程 |
 | `events.py` | 软件事件总线：环形缓冲 + `events.jsonl` 落盘、摄入（独立摄入 Token、限速、文件投递兜底）、`GET /events` 查询与 `/events/wait` 长轮询 |
-| `adapters.py` | 钩子适配器注册表（声明式、内置，不加载任意插件代码）：检测/安装/卸载/事件映射；v1 只有 Trae CN（官方 Stop+Notification 钩子，只合并自己标记的条目） |
+| `adapters.py` | 钩子适配器注册表（声明式、内置，不加载任意插件代码）：检测/安装/卸载/冲突报告/事件映射；Trae CN、Claude Code、Codex、Cursor 四个适配器，只合并自己标记的条目，Codex notify 单值冲突不覆盖 |
 | `client.py` | Python 客户端库：长连接复用、gzip、幂等重试、断点续传 |
 | `cli.py` | `fastmesh1211-client` 命令行 |
 | `mcp_server.py` | MCP 适配器（可选依赖）：把接口包成 MCP 工具，stdio |

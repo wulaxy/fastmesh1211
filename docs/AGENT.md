@@ -57,14 +57,18 @@
 
 除 `/health` 外都要 Token 头；来源 IP 不在白名单返回 403。
 
-派活给本机软件（如 Trae）后不要定时截图抽查完成状态：先
-`GET /events?limit=1` 记下 `latest_id`，再
-`GET /events/wait?since=<id>&source=trae-cn&type=trae.task_stop&timeout=300`
-长轮询等完成事件（超时就再等一轮）；`trae.notification` 还会在
-它等待主人确认时触发。适配器在面板「监听」页开关。注意 Trae
-只写 hooks.json 不生效：还要在 Trae 设置 > Hooks 里启用
-「已配置的 Hooks」（点安全警示的启用）并选「本地自动运行」，
-且只对之后新开的会话生效；事件一直不来先查这里。
+派活给本机软件后不要定时截图抽查完成状态：先
+`GET /events?limit=1` 记下 `latest_id`，再长轮询等完成事件
+（超时就再等一轮）。适配器与事件：Trae CN
+`source=trae-cn&type=trae.task_stop`（`trae.notification` 还会在
+等待主人确认时触发）、Claude Code `claude.task_stop` /
+`claude.notification`、Codex `codex.task_stop`、Cursor
+`cursor.task_stop`（payload 里 status 区分完成/中止/出错）。
+适配器在面板「监听」页开关。注意 Trae 只写 hooks.json 不生效：
+还要在 Trae 设置 > Hooks 里启用「已配置的 Hooks」（点安全警示
+的启用）并选「本地自动运行」，且只对之后新开的会话生效；
+事件一直不来先查这里。Codex 的 notify 是单值配置，已被占用时
+适配器报 conflict 且拒绝启用，不会覆盖。
 
 ## GUI 操作流程
 

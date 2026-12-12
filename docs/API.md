@@ -142,17 +142,35 @@ monotonically and survives restarts; events persist in
   append one JSON line to `events-inbox.jsonl` in the data
   directory instead; the bus drains it on the next query.
 
-Trae CN adapter: subscribes to Trae's official `Stop` and
-`Notification` hooks, emitted as `trae.task_stop` /
-`trae.notification` with the original hook JSON in `payload`
-(`notification_type` included). To wait for a Trae task:
-`GET /events/wait?source=trae-cn&type=trae.task_stop&timeout=300`.
-Note: writing `hooks.json` alone does not activate Trae hooks.
-After enabling the adapter, also turn on “已配置的 Hooks” in
-Trae 设置 > Hooks (confirm the security prompt) and set the run
-mode to “本地自动运行”; sandbox mode can block the hook script's
-network/file delivery. Hooks only take effect for sessions started
-after that.
+Adapters (all merge only our marked entries, back up the original
+config, and uninstall cleanly; the original hook JSON is kept in
+`payload`):
+
+- Trae CN (`trae-cn`): official `Stop` / `Notification` hooks in
+  `~/.trae-cn/hooks.json` → `trae.task_stop` / `trae.notification`
+  (`notification_type` included). Note: writing `hooks.json` alone
+  does not activate Trae hooks. After enabling the adapter, also
+  turn on “已配置的 Hooks” in Trae 设置 > Hooks (confirm the
+  security prompt) and set the run mode to “本地自动运行”;
+  sandbox mode can block delivery. Only sessions started after
+  that fire the hooks.
+- Claude Code (`claude-code`): `Stop` / `Notification` hooks merged
+  into `~/.claude/settings.json` → `claude.task_stop` /
+  `claude.notification`. Other settings are untouched. Takes
+  effect in new sessions (`/hooks` lists them).
+- Codex (`codex`): top-level `notify` program in
+  `~/.codex/config.toml`, fired on `agent-turn-complete` with the
+  event JSON as one argument → `codex.task_stop`. `notify` is
+  single-value: if one is already configured (e.g. by Codex
+  desktop itself) the adapter reports `conflict: true` and
+  enabling is refused rather than overwriting it.
+- Cursor (`cursor`): `stop` hook in `~/.cursor/hooks.json`
+  (`version: 1`) → `cursor.task_stop`, with `status`
+  (completed/aborted/error) in the payload. Cursor reloads the
+  file on save; restart Cursor if a change doesn't take.
+
+To wait for a task: `GET /events/wait?source=trae-cn&type=trae.task_stop&timeout=300`
+(swap source/type per adapter).
 
 ## Python client and CLI
 

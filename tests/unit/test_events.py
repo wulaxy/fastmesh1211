@@ -246,3 +246,209 @@ def test_trae_install_refuses_invalid_json(trae_env):
     with pytest.raises(ValueError):
         adapters.trae_install()
     assert path.read_text(encoding="utf-8") == "{broken"
+
+
+# -- Claude Code / Codex / Cursor adapters ----------------------------
+
+@pytest.fixture()
+def home_env(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "data")
+    monkeypatch.setattr(adapters.Path, "home",
+                        staticmethod(lambda: home))
+    return home
+
+
+def test_claude_install_merges_settings(home_env):
+    (home_env / ".claude").mkdir()
+    path = home_env / ".claude" / "settings.json"
+    user_hook = {"matcher": "Bash",
+                 "hooks": [{"type": "command", "command": "mine.sh"}]}
+    path.write_text(json.dumps({
+        "model": "opus", "permissions": {"allow": ["Bash(ls)"]},
+        "hooks": {"PreToolUse": [user_hook]}}), encoding="utf-8")
+
+    assert adapters.claude_detect() is True
+    result = adapters.claude_install()
+    assert result["backup"]
+    assert adapters.claude_installed() is True
+    data = json.loads(path.read_text(encoding="utf-8"))
+    # User settings untouched, only our hooks added.
+    assert data["model"] == "opus"
+    assert data["permissions"] == {"allow": ["Bash(ls)"]}
+    assert data["hooks"]["PreToolUse"] == [user_hook]
+    stop = data["hooks"]["Stop"][0]["hooks"][0]
+    assert stop["command"] == "powershell"  # exec form, no shell
+    assert adapters.MARKER in " ".join(stop["args"])
+    assert "claude.task_stop" in stop["args"]
+    notif = data["hooks"]["Notification"][0]["hooks"][0]
+    assert "claude.notification" in notif["args"]
+
+    adapters.claude_install()  # idempotent
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert len(data["hooks"]["Stop"]) == 1
+
+    adapters.claude_uninstall()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data == {"model": "opus",
+                    "permissions": {"allow": ["Bash(ls)"]},
+                    "hooks": {"PreToolUse": [user_hook]}}
+    assert adapters.claude_installed() is False
+
+
+def test_claude_install_creates_and_removes_file(home_env):
+    (home_env / ".claude").mkdir()
+    adapters.claude_install()
+    path = home_env / ".claude" / "settings.json"
+    assert path.is_file()
+    adapters.claude_uninstall()
+    assert not path.exists()
+
+
+def test_claude_install_refuses_invalid_json(home_env):
+    (home_env / ".claude").mkdir()
+    path = home_env / ".claude" / "settings.json"
+    path.write_text("{broken", encoding="utf-8")
+    with pytest.raises(ValueError):
+        adapters.claude_install()
+    assert path.read_text(encoding="utf-8") == "{broken"
+
+
+def test_codex_install_and_uninstall_preserves_config(home_env):
+    (home_env / ".codex").mkdir()
+    path = home_env / ".codex" / "config.toml"
+    original = ('model = "gpt-5"\n\n[tui]\nnotifications = true\n')
+    path.write_text(original, encoding="utf-8")
+
+    assert adapters.codex_detect() is True
+    assert adapters.codex_conflict() is False
+    adapters.codex_install()
+    assert adapters.codex_installed() is True
+    text = path.read_text(encoding="utf-8")
+    assert adapters.MARKER in text
+    assert 'model = "gpt-5"' in text and "[tui]" in text
+    import tomllib
+    notify = tomllib.loads(text)["notify"]
+    assert notify[0] == "powershell" and "-File" in notify
+
+    adapters.codex_install()  # idempotent, still one notify
+    text = path.read_text(encoding="utf-8")
+    assert text.count("notify = [") == 1
+
+    adapters.codex_uninstall()
+    assert path.read_text(encoding="utf-8") == original
+    assert adapters.codex_installed() is False
+
+
+def test_codex_notify_conflict_never_overwrites(home_env):
+    (home_env / ".codex").mkdir()
+    path = home_env / ".codex" / "config.toml"
+    original = 'notify = ["my-notifier", "turn-ended"]\nmodel = "x"\n'
+    path.write_text(original, encoding="utf-8")
+    assert adapters.codex_conflict() is True
+    assert adapters.codex_installed() is False
+    with pytest.raises(ValueError):
+        adapters.codex_install()
+    assert path.read_text(encoding="utf-8") == original
+    # Uninstall must not remove the user's notify either.
+    adapters.codex_uninstall()
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_codex_multiline_notify_conflict(home_env):
+    (home_env / ".codex").mkdir()
+    path = home_env / ".codex" / "config.toml"
+    path.write_text('notify = [\n  "a",\n  "b",\n]\n', encoding="utf-8")
+    assert adapters.codex_conflict() is True
+    with pytest.raises(ValueError):
+        adapters.codex_install()
+
+
+def test_codex_notify_under_table_is_not_top_level(home_env):
+    (home_env / ".codex").mkdir()
+    path = home_env / ".codex" / "config.toml"
+    path.write_text('[tui]\nnotify = ["x"]\n', encoding="utf-8")
+    assert adapters.codex_conflict() is False
+    adapters.codex_install()
+    import tomllib
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert data["tui"]["notify"] == ["x"]
+    assert adapters.MARKER in " ".join(data["notify"])
+
+
+def test_cursor_install_merges_hooks(home_env):
+    (home_env / ".cursor").mkdir()
+    path = home_env / ".cursor" / "hooks.json"
+    user_entry = {"command": "./hooks/mine.sh"}
+    path.write_text(json.dumps(
+        {"version": 1, "hooks": {"afterFileEdit": [user_entry],
+                                 "stop": [user_entry]}}),
+        encoding="utf-8")
+
+    assert adapters.cursor_detect() is True
+    adapters.cursor_install()
+    assert adapters.cursor_installed() is True
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["version"] == 1
+    assert data["hooks"]["afterFileEdit"] == [user_entry]
+    assert data["hooks"]["stop"][0] == user_entry
+    ours = data["hooks"]["stop"][1]
+    assert adapters.MARKER in ours["command"]
+    assert "cursor.task_stop" in ours["command"]
+
+    adapters.cursor_install()  # idempotent
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert len(data["hooks"]["stop"]) == 2
+
+    adapters.cursor_uninstall()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data == {"version": 1,
+                    "hooks": {"afterFileEdit": [user_entry],
+                              "stop": [user_entry]}}
+
+
+def test_cursor_install_creates_and_removes_file(home_env):
+    (home_env / ".cursor").mkdir()
+    adapters.cursor_install()
+    path = home_env / ".cursor" / "hooks.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["version"] == 1 and set(data["hooks"]) == {"stop"}
+    adapters.cursor_uninstall()
+    assert not path.exists()
+
+
+def test_hook_scripts_are_silent_and_ps51_safe(home_env):
+    for d in (".claude", ".codex", ".cursor"):
+        (home_env / d).mkdir()
+    adapters.claude_install()
+    adapters.codex_install()
+    adapters.cursor_install()
+    for adapter_id in ("claude-code", "codex", "cursor"):
+        script = settings.data_dir / "hooks" / \
+            f"{adapter_id}-{adapters.MARKER}.ps1"
+        text = script.read_text(encoding="utf-8")
+        assert "/events/ingest" in text
+        assert "exit 0" in text
+        assert "AsHashtable" not in text
+        assert settings.token not in text
+    codex_script = (settings.data_dir / "hooks" /
+                    f"codex-{adapters.MARKER}.ps1").read_text(
+                        encoding="utf-8")
+    # Codex passes JSON as the last argument, not stdin.
+    assert "$args" in codex_script
+    assert "ReadToEnd" not in codex_script
+
+
+def test_list_adapters_reports_all(home_env):
+    (home_env / ".codex").mkdir()
+    (home_env / ".codex" / "config.toml").write_text(
+        'notify = ["theirs"]\n', encoding="utf-8")
+    listed = {a["id"]: a for a in adapters.list_adapters()}
+    assert set(listed) == {"trae-cn", "claude-code", "codex", "cursor"}
+    assert listed["claude-code"]["detected"] is False
+    assert listed["cursor"]["detected"] is False
+    assert listed["codex"]["detected"] is True
+    assert listed["codex"]["conflict"] is True
+    assert listed["codex"]["enabled"] is False
+    assert "notify" in listed["codex"]["note"]

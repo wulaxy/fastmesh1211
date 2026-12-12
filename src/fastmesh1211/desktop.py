@@ -671,7 +671,7 @@ div.log .empty{color:#64748b;padding:8px 6px}
    <div id="event-list" style="margin-top:10px">
     <div class="ev-empty">暂无事件</div></div>
   </div>
-  <p class="hint">开启后，软件完成任务或等待确认时主动通知 Agent，不用盯着屏幕。Trae CN 还需在 Trae 设置 &gt; Hooks 里启用「已配置的 Hooks」并选「本地自动运行」，否则不触发。</p>
+  <p class="hint">开启后，软件完成任务或等待确认时主动通知 Agent，不用盯着屏幕。各软件的注意事项写在它名字下面。</p>
  </section>
  <section class="page" id="page-settings">
   <h1>设置</h1>
@@ -786,7 +786,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
  if(b.dataset.page==='logs')loadLog();
  if(b.dataset.page==='listeners')loadListeners();
 });
-const EV_LABEL={'trae.task_stop':'任务完成','trae.notification':'通知'};
+const EV_LABEL={'trae.task_stop':'Trae 任务完成','trae.notification':'Trae 通知','claude.task_stop':'Claude 任务完成','claude.notification':'Claude 通知','codex.task_stop':'Codex 任务完成','cursor.task_stop':'Cursor 任务完成'};
 function esc(t){const d=document.createElement('div');
  d.textContent=t==null?'':String(t);return d.innerHTML;}
 function renderListeners(r){
@@ -795,9 +795,11 @@ function renderListeners(r){
   '<div class="row"><div><div class="label">'+esc(a.name)+
   ' <span class="badge'+(a.detected?'':' off')+'">'+
   (a.detected?'已检测到':'未检测到')+'</span></div>'+
-  '<div class="sub">'+esc(a.description)+'</div></div>'+
+  '<div class="sub">'+esc(a.description)+'</div>'+
+  (a.note?'<div class="sub">'+esc(a.note)+'</div>':'')+'</div>'+
   '<label class="switch"><input type="checkbox" data-adapter="'+
-  esc(a.id)+'" '+(a.enabled?'checked':'')+(a.detected?'':' disabled')+
+  esc(a.id)+'" '+(a.enabled?'checked':'')+
+  ((a.detected&&!(a.conflict&&!a.enabled))?'':' disabled')+
   ' onchange="setListener(this)"><i></i></label></div>').join('')
   ||'<div class="ev-empty">暂无适配器</div>';
  const ev=document.getElementById('event-list');

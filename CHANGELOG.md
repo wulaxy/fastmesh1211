@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.20 - 2026-12-13
+
+- Three more hook adapters on the event bus: Claude Code
+  (`~/.claude/settings.json` Stop + Notification, merged without
+  touching other settings), Codex (top-level `notify` in
+  `~/.codex/config.toml`; single-value, so an existing notify is
+  reported as a conflict and never overwritten), and Cursor
+  (`~/.cursor/hooks.json` stop, status kept in payload). Panel
+  监听 page shows a per-adapter note and disables the switch on
+  conflict. Events: `claude.task_stop` / `claude.notification`,
+  `codex.task_stop`, `cursor.task_stop`.
+
 ## 0.10.19 - 2026-12-13
 
 - Software hook listeners （监听）: local software can now report
