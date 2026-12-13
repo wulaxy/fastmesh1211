@@ -64,6 +64,18 @@ class PanelApi:
 
     def __init__(self, app: DesktopApp):
         self._app = app
+        # autostart_enabled() spawns schtasks (~30ms); the panel
+        # refreshes every 5s, so cache it and invalidate on toggle.
+        self._autostart_cache: tuple[float, bool] | None = None
+
+    def _autostart(self) -> bool:
+        import time
+
+        now = time.monotonic()
+        if self._autostart_cache is None \
+                or now - self._autostart_cache[0] > 60:
+            self._autostart_cache = (now, control.autostart_enabled())
+        return self._autostart_cache[1]
 
     def get_state(self) -> dict:
         self._app.refresh_settings()
@@ -78,7 +90,7 @@ class PanelApi:
             "uptime": control.format_uptime(status.get("uptime")),
             "uptime_seconds": status.get("uptime"),
             "pid": status.get("pid"),
-            "autostart": control.autostart_enabled(),
+            "autostart": self._autostart(),
             "overlay_glow": settings.overlay_glow,
             "overlay_badge": settings.overlay_badge,
             "takeover_pause": settings.takeover_pause,
@@ -115,6 +127,7 @@ class PanelApi:
     def set_autostart(self, enabled: bool) -> dict:
         try:
             control.set_autostart(settings, bool(enabled))
+            self._autostart_cache = None
             return {"ok": True, "autostart": bool(enabled)}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -262,9 +275,21 @@ class DesktopApp:
             is_locked=self._agent_locked)
         self.tray_ok = self.tray.start()
         self.start_hidden = start_hidden
+        self._config_mtime: float | None = None
+        self._titlebar_styled = False
+        self._icon_handles: dict[int, int] = {}
 
     def refresh_settings(self) -> None:
+        # Called on every panel refresh; only re-read the config
+        # file when it actually changed on disk.
         try:
+            from .config import find_config_path
+
+            path = find_config_path()
+            mtime = path.stat().st_mtime if path else 0.0
+            if mtime == self._config_mtime:
+                return
+            self._config_mtime = mtime
             fresh = load_settings(generate_token=False)
             settings.host, settings.port = fresh.host, fresh.port
             if fresh.token:
@@ -321,6 +346,11 @@ class DesktopApp:
     def _poll(self) -> None:
         import time
 
+        # Two cadences: tray clicks and wake-up flags must feel
+        # instant (a 2s sleep here made tray-open and double-click
+        # wake-up lag by up to 2s), while the HTTP status probe only
+        # needs to run every couple of seconds.
+        last_status = 0.0
         while not self.exiting:
             try:
                 while not self.tray.events.empty():
@@ -333,6 +363,7 @@ class DesktopApp:
                         else:
                             self.ensure_service()
                         self.status = control.service_status(settings)
+                        last_status = time.monotonic()
                     elif event == "resume":
                         control.touch_flag(settings, control.RESUME_FLAG)
                     elif event == "exit":
@@ -347,16 +378,22 @@ class DesktopApp:
                 if ensure > self._ensure_mtime:
                     self._ensure_mtime = ensure
                     self.ensure_service()
-                self.status = control.service_status(settings)
-                self._style_titlebar()
+                now = time.monotonic()
+                if now - last_status >= 2.0:
+                    last_status = now
+                    self.status = control.service_status(settings)
+                    self._style_titlebar()
             except Exception:
                 logger.exception("desktop poll failed")
-            time.sleep(2)
+            time.sleep(0.15)
 
-    @staticmethod
-    def _style_titlebar() -> None:
-        """Light caption bar matching the panel (Win11 DWM)."""
-        if sys.platform != "win32":
+    def _style_titlebar(self) -> None:
+        """Light caption bar matching the panel (Win11 DWM).
+
+        Runs until the window exists, then never again: re-setting
+        the icon every poll leaked GDI handles and could flicker
+        the taskbar button."""
+        if sys.platform != "win32" or self._titlebar_styled:
             return
         try:
             hwnd = ctypes.windll.user32.FindWindowW(None, "FastMesh")
@@ -369,8 +406,12 @@ class DesktopApp:
             if icon:
                 user32 = ctypes.windll.user32
                 for size, kind in ((32, 1), (16, 0)):
-                    handle = user32.LoadImageW(
-                        None, str(icon), 1, size, size, 0x10)
+                    handle = self._icon_handles.get(size)
+                    if not handle:
+                        handle = user32.LoadImageW(
+                            None, str(icon), 1, size, size, 0x10)
+                        if handle:
+                            self._icon_handles[size] = handle
                     if handle:
                         user32.SendMessageW(hwnd, 0x0080, kind, handle)
                         # GCLP_HICON=-14, GCLP_HICONSM=-34
@@ -383,6 +424,7 @@ class DesktopApp:
                 color = ctypes.c_int(value)
                 dwm.DwmSetWindowAttribute(
                     hwnd, attr, ctypes.byref(color), ctypes.sizeof(color))
+            self._titlebar_styled = True
         except Exception:
             pass
 
@@ -834,33 +876,42 @@ function closeModal(){document.getElementById('modal').classList.remove('show');
 document.getElementById('m-ok').onclick=()=>{closeModal();if(modalCb)modalCb();};
 function showExit(){ask('退出 FastMesh','退出将停止后台服务，Agent 将无法再操作这台电脑。',
  ()=>api().exit_app());}
+function setText(id,t){const e=document.getElementById(id);
+ if(e.textContent!==t)e.textContent=t;}
+function setChecked(id,v){const e=document.getElementById(id);
+ if(e.checked!==!!v)e.checked=!!v;}
 function apply(s){
- document.getElementById('ver').textContent='v'+s.version;
- document.getElementById('about-ver').textContent='版本 '+s.version;
+ setText('ver','v'+s.version);
+ setText('about-ver','版本 '+s.version);
  if(!busy){
-  document.getElementById('dot').className='dot'+(s.running?' on':'');
-  document.getElementById('status').textContent=s.running?'运行中':'已停止';
+  const dot=document.getElementById('dot');
+  const cls='dot'+(s.running?' on':'');
+  if(dot.className!==cls)dot.className=cls;
+  setText('status',s.running?'运行中':'已停止');
  }
  const pid=document.getElementById('m-pid');
  pid.hidden=!(s.running&&s.pid);
- if(s.pid)pid.textContent='PID '+s.pid;
- document.getElementById('m-listen').textContent=s.host+':'+s.port;
- document.getElementById('m-version').textContent='v'+s.service_version;
+ if(s.pid)setText('m-pid','PID '+s.pid);
+ setText('m-listen',s.host+':'+s.port);
+ setText('m-version','v'+s.service_version);
  isRunning=s.running;
  upBase=(s.running&&s.uptime_seconds!=null)?s.uptime_seconds:null;
  upAt=Date.now();tickUptime();
  document.getElementById('btn-start').disabled=busy||s.running;
  document.getElementById('btn-stop').disabled=busy||!s.running;
  document.getElementById('btn-restart').disabled=busy||!s.running;
- document.getElementById('autostart').checked=s.autostart;
- document.getElementById('ov-glow').checked=s.overlay_glow;
- if(document.activeElement.id!=='host')
-  document.getElementById('host').value=s.host;
- document.getElementById('ov-badge').checked=s.overlay_badge;
- document.getElementById('ov-takeover').checked=s.takeover_pause;
- document.getElementById('token').textContent=s.token_masked;
+ setChecked('autostart',s.autostart);
+ setChecked('ov-glow',s.overlay_glow);
+ const host=document.getElementById('host');
+ if(document.activeElement!==host&&host.value!==s.host)
+  host.value=s.host;
+ setChecked('ov-badge',s.overlay_badge);
+ setChecked('ov-takeover',s.takeover_pause);
+ setText('token',s.token_masked);
  const ips=document.getElementById('ips');
- if(document.activeElement!==ips)ips.value=s.allowed_ips.join('\n');
+ const ipsText=s.allowed_ips.join('\n');
+ if(document.activeElement!==ips&&ips.value!==ipsText)
+  ips.value=ipsText;
 }
 async function refresh(){if(busy)return;
  try{apply(await api().get_state());}catch(e){}}
@@ -917,13 +968,16 @@ function fmtUp(sec){sec=Math.max(0,Math.floor(sec));
  if(d)return d+' 天 '+h+' 小时';
  if(h)return h+' 小时 '+m+' 分';
  return m+' 分钟';}
-function tickUptime(){const e=document.getElementById('m-uptime');
- e.textContent=(isRunning&&upBase!=null)
-  ?fmtUp(upBase+(Date.now()-upAt)/1000):'—';}
+function tickUptime(){const t=(isRunning&&upBase!=null)
+  ?fmtUp(upBase+(Date.now()-upAt)/1000):'—';
+ setText('m-uptime',t);}
 function renderLog(){const q=document.getElementById('log-q').value.trim().toLowerCase();
  const lv=document.getElementById('log-level').value;
- const rows=logLines.filter(t=>(!lv||t.includes(' '+lv+' ')||t.includes('['+lv+']'))
+ const all=logLines.filter(t=>(!lv||t.includes(' '+lv+' ')||t.includes('['+lv+']'))
   &&(!q||t.toLowerCase().includes(q)));
+ // Rendering 500 DOM rows on every keystroke stutters; the tail
+ // is what matters, full text stays in the log file.
+ const rows=all.slice(-300);
  const e=document.getElementById('log');
  e.innerHTML=rows.length?rows.map(t=>{
   const m=t.match(/\b(DEBUG|INFO|WARNING|ERROR|CRITICAL)\b/);
@@ -931,7 +985,8 @@ function renderLog(){const q=document.getElementById('log-q').value.trim().toLow
   d.className='ln'+(m?' lv-'+m[1]:'');d.textContent=t;return d.outerHTML;
  }).join(''):'<div class="empty">没有匹配的日志</div>';
  document.getElementById('log-count').textContent=
-  rows.length+' / '+logLines.length+' 行';
+  all.length+' / '+logLines.length+' 行'+
+  (all.length>rows.length?'（显示最后 '+rows.length+' 行）':'');
  e.scrollTop=e.scrollHeight;}
 async function exportKit(){const r=await api().export_agentkit(document.getElementById('kit-config').checked);
  toast(r.ok?'已导出到桌面，拖给 Agent 即可':'导出失败');}

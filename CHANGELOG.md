@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.22 - 2026-12-13
+
+- Smoothness pass. Packaging switched from PyInstaller onefile to
+  onedir (`FastMesh.exe` + `_internal/`): onefile re-extracted
+  ~40MB to %TEMP% on every launch (~2s even for `--version`), so
+  startup, tray wake-up and service spawn all stalled. The Inno
+  Setup installer ships the folder; upgrading over a onefile
+  install keeps the same exe path, config and token.
+- Tray clicks and double-click wake-up now respond in ~0.15s
+  instead of up to 2s (poll loop split: fast event cadence, slow
+  status probe). Titlebar icon/DWM styling runs once instead of
+  every poll (also stops leaking GDI handles).
+- Panel refresh no longer spawns `schtasks` every 5s (autostart
+  cached 60s), config re-read only on mtime change, health probe
+  timeout shortened, DOM updates diffed, log rendering capped at
+  the last 300 rows.
+- Overlay loop is adaptive (~60fps only while breathing/flashing,
+  20fps idle) instead of a flat 100fps; mouse-move hook events are
+  throttled before the takeover check.
+
 ## 0.10.21 - 2026-12-13
 
 - Four more hook adapters: WorkBuddy (`~/.workbuddy/settings.json`

@@ -112,7 +112,7 @@ clipboard）不依赖 FastAPI，可以单独测。Windows 专属代码只在调�
   （托盘）/ `--service`（纯后台），或 `pip install .` 后
   `fastmesh1211` 命令。计划任务登录自启走 `--tray`、普通权限
   运行（不要提权：UAC 安全桌面和管理员窗口本来就该由人确认）。
-- **便携 exe**：PyInstaller 单文件 `fastmesh1211.exe`，无控制台
+- **便携 exe**：PyInstaller onedir 文件夹（`FastMesh.exe` + `_internal/`，单文件每次启动解压太慢已弃用），无控制台
   窗口，首次运行在 exe 旁或数据目录生成 config/token。
 - **安装包**：Inno Setup 编译的 per-user 安装包（免管理员），
   桌面/开始菜单快捷方式、可选开机自启；卸载停服务、删计划
@@ -130,7 +130,7 @@ pytest                      # 单元测试（tests/unit）
 ruff check src/ tests/      # lint
 python scripts/generate_openapi.py   # 接口变了就重新生成离线 schema
 pyinstaller installer/fastmesh1211.spec --noconfirm   # Windows 上打 exe
-dist\FastMesh.exe --selftest selftest.json   # 冒烟测试：退出码 0、全 ok 才算打包成功
+dist\FastMesh\FastMesh.exe --selftest selftest.json   # 冒烟测试：退出码 0、全 ok 才算打包成功
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
 ```
 

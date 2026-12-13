@@ -14,10 +14,17 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-try:
-    import psutil
-except Exception:  # pragma: no cover - optional at import time
-    psutil = None
+def __getattr__(name: str):
+    # psutil is only used by service-side modules; importing it in
+    # the GUI process just slows panel startup.
+    if name == "psutil":
+        try:
+            import psutil
+
+            return psutil
+        except Exception:  # pragma: no cover - optional dependency
+            return None
+    raise AttributeError(name)
 
 settings = load_settings()
 settings.ensure_dirs()

@@ -3,7 +3,7 @@
 ; Installs per-user (no admin) as a normal desktop app: shortcuts,
 ; optional logon autostart (tray mode), clean uninstall.
 #define MyAppName "FastMesh"
-#define MyAppVersion "0.10.21"
+#define MyAppVersion "0.10.22"
 #define MyAppExeName "FastMesh.exe"
 
 [Setup]
@@ -30,7 +30,11 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Name: "autostart"; Description: "开机自启（登录后进入托盘并启动后台服务）"; GroupDescription: "启动:"
 
 [Files]
-Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+; Onedir build: exe + _internal/ runtime folder. Upgrading over an
+; old onefile install just adds _internal/ next to the same exe
+; path; uninstall removes both (config/token kept unless the user
+; answers yes to the data-deletion prompt).
+Source: "..\dist\FastMesh\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\config.example.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

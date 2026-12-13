@@ -1,6 +1,11 @@
 # PyInstaller spec: build on Windows with
 #   pyinstaller installer/fastmesh1211.spec --noconfirm
-# Produces dist/FastMesh.exe (single file, no console window).
+# Produces dist/FastMesh/ (onedir: FastMesh.exe + _internal/, no
+# console window). Onedir instead of onefile: a onefile build
+# re-extracts ~40MB to %TEMP% on every launch (measured ~2s even
+# for --version), which made startup and tray wake-ups feel laggy.
+# The Inno Setup installer ships the whole folder, so the installed
+# layout is FastMesh.exe + _internal/ side by side.
 # Double-click opens the desktop window; --tray / --service for
 # tray and headless modes. pywebview (WebView2) renders the panel.
 from pathlib import Path
@@ -40,9 +45,8 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="FastMesh",
     debug=False,
     bootloader_ignore_signals=False,
@@ -51,4 +55,12 @@ exe = EXE(
     console=False,
     icon=str(ROOT / "assets" / "icon.ico"),
     version=str(ROOT / "installer" / "version_info.txt"),
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="FastMesh",
 )

@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import sys
 
-from . import __version__
-from .control import parse_mode
+from . import __version__, parse_mode
 
 USAGE = """FastMesh1211 — 给个人 Agent 的私有内网接口
 

@@ -448,12 +448,28 @@ class Overlay:
             _WM_MOUSEHWHEEL: "scroll",
         }
 
+        # Mouse-move arrives at up to ~1000Hz on gaming mice; the
+        # takeover check only needs cumulative distance, so forward
+        # moves at most every 25ms (or after 6px) and keep the hook
+        # callback itself near-free.  Clicks/scroll/keys always pass.
+        move_state = {"at": 0.0, "x": 0.0, "y": 0.0}
+
         def mouse_proc(n_code, wparam, lparam):
             if n_code >= 0:
                 event = mouse_events.get(int(wparam))
                 if event is not None:
                     info = ctypes.cast(
                         lparam, ctypes.POINTER(_MsllHookStruct)).contents
+                    if event == "move":
+                        now = time.monotonic()
+                        dx = info.pt.x - move_state["x"]
+                        dy = info.pt.y - move_state["y"]
+                        if now - move_state["at"] < 0.025 \
+                                and dx * dx + dy * dy < 36:
+                            return user32.CallNextHookEx(
+                                None, n_code, wparam, lparam)
+                        move_state.update(at=now, x=float(info.pt.x),
+                                          y=float(info.pt.y))
                     injected = bool(info.flags & (
                         _LLMHF_INJECTED | _LLMHF_LOWER_IL_INJECTED))
                     manager.note_physical_input(
@@ -594,7 +610,16 @@ class Overlay:
                         sw, sh = new_sw, new_sh
                         ring_color = None
                         badge_key = None
-                time.sleep(0.01)
+                # Adaptive frame rate: breathing/flashing needs
+                # ~60fps, a clickable resume bubble needs a snappy
+                # message pump, idle waiting needs almost nothing.
+                # A flat 100fps loop burned CPU for a static pill.
+                if display.ring == "blue" or display.dot == "white_red":
+                    time.sleep(0.016)
+                elif display.clickable:
+                    time.sleep(0.03)
+                else:
+                    time.sleep(0.05)
         finally:
             for hook in hooks:
                 user32.UnhookWindowsHookEx(hook)

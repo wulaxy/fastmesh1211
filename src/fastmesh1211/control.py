@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import __version__
+from . import MODES, __version__, parse_mode  # noqa: F401  (re-exported)
 from .config import Settings
 
 TASK_NAME = "FastMesh1211"
@@ -36,30 +36,6 @@ RESUME_FLAG = ".resume-agent"
 # Service -> tray/panel: current control state (normal/user_takeover/
 # resuming), so the tray menu can offer the resume fallback.
 CONTROL_STATE_FILENAME = ".control-state.json"
-
-MODES = ("window", "tray", "service", "help", "version", "selftest")
-
-
-def parse_mode(argv: list[str] | None = None) -> str:
-    """Map CLI arguments to a run mode.
-
-    No arguments opens the main window (double-click behaviour);
-    ``--tray`` starts hidden in the system tray (logon autostart);
-    ``--service`` is the old headless service-only mode.
-    """
-    args = list(sys.argv[1:] if argv is None else argv)
-    if "--selftest" in args:
-        return "selftest"
-    if "--service" in args:
-        return "service"
-    if "--tray" in args:
-        return "tray"
-    if "--help" in args or "-h" in args:
-        return "help"
-    if "--version" in args or "-V" in args:
-        return "version"
-    return "window"
-
 
 # ---------------------------------------------------------------- state file
 
@@ -196,7 +172,9 @@ def service_status(settings: Settings) -> dict:
     """Snapshot for the GUI: running, pid, uptime, bind, version."""
     state = read_state(settings) or {}
     pid = state.get("pid") if isinstance(state.get("pid"), int) else None
-    running = probe_health(settings)
+    # Local probe answers in ~1ms when up; a long timeout here
+    # would freeze the panel refresh if the service ever hangs.
+    running = probe_health(settings, timeout=0.8)
     started_at = state.get("started_at")
     uptime = None
     if running and isinstance(started_at, (int, float)):

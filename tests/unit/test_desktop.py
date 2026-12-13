@@ -331,3 +331,60 @@ def test_panel_api_surfaces_stop_result(monkeypatch):
     assert result["ok"] is False
     assert "停止未生效" in result["error"]
     assert result["running"] is True
+
+
+def test_panel_autostart_cached(monkeypatch):
+    """get_state refresh must not spawn schtasks every 5s."""
+    from fastmesh1211 import desktop
+
+    calls = []
+    monkeypatch.setattr(desktop.control, "autostart_enabled",
+                        lambda: calls.append(1) or True)
+    api = desktop.PanelApi.__new__(desktop.PanelApi)
+    api._autostart_cache = None
+    assert api._autostart() is True
+    assert api._autostart() is True
+    assert len(calls) == 1
+    api._autostart_cache = None  # set_autostart invalidates
+    assert api._autostart() is True
+    assert len(calls) == 2
+
+
+def test_refresh_settings_mtime_gate(monkeypatch, tmp_path):
+    """Config is re-read only when the file changes on disk."""
+    from fastmesh1211 import desktop
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    loads = []
+
+    class FakeSettings:
+        host = "127.0.0.1"
+        port = 8001
+        token = "t"
+        allowed_ips = set()
+        overlay_glow = True
+        overlay_badge = True
+        takeover_pause = True
+        config_path = cfg
+
+    monkeypatch.setattr(
+        desktop, "load_settings",
+        lambda generate_token=True: loads.append(1) or FakeSettings())
+    monkeypatch.setattr(
+        "fastmesh1211.config.find_config_path", lambda: cfg)
+    # refresh_settings writes into the module-global settings;
+    # swap in a throwaway so later tests keep the real token/IPs.
+    monkeypatch.setattr(desktop, "settings", FakeSettings())
+    app = desktop.DesktopApp.__new__(desktop.DesktopApp)
+    app._config_mtime = None
+    app.refresh_settings()
+    app.refresh_settings()
+    assert len(loads) == 1
+    import os
+    import time
+
+    future = time.time() + 10
+    os.utime(cfg, (future, future))
+    app.refresh_settings()
+    assert len(loads) == 2
