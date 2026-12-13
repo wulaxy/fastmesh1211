@@ -40,11 +40,22 @@ def _check_overlay() -> str:
     # Bubble rendering + activity state machine: PIL font/draw path
     # the always-visible bubble depends on.
     from .activity import classify
-    from .overlay import DOT_BLUE, _render_badge
+    from .overlay import (
+        DOT_BLUE,
+        GLOW,
+        GLOW_SOFT,
+        _compose_badge,
+        _render_badge,
+        _render_halo,
+    )
 
     img = _render_badge("Agent 等待操作", DOT_BLUE, idle=True)
     if img.size[0] < 100 or img.size[1] != 38:
         raise RuntimeError(f"badge render wrong size: {img.size}")
+    halo = _render_halo(img.size[0], img.size[1], GLOW, GLOW_SOFT)
+    frame = _compose_badge(img, halo, 200)
+    if len(frame) != halo.size[0] * halo.size[1] * 4:
+        raise RuntimeError("badge halo compose wrong size")
     spec = classify("POST", "/gui/click")
     if spec is None or spec.kind != "agent_takeover":
         raise RuntimeError("activity classification broken")

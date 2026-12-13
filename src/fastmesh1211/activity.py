@@ -38,7 +38,7 @@ RESUMED_INSTRUCTION = (
 WAIT_ENDPOINT = "/gui/wait-resume"
 
 # Display kinds.  ``agent_takeover`` is mouse/keyboard input (the only
-# class that gets the flashing blue ring); ``user_takeover`` is the
+# class that gets the flashing blue bubble halo); ``user_takeover`` is the
 # lock state after the human grabs the mouse/keyboard.
 IDLE = "idle"
 VIEW = "view"
@@ -170,7 +170,7 @@ class DisplayState:
     kind: str
     text: str
     dot: str = "blue"    # blue | red | amber | white_red
-    ring: str = "none"   # none | blue | amber
+    halo: str = "none"   # none | blue | amber | red (bubble halo)
     clickable: bool = False
     idle: bool = False
 
@@ -231,6 +231,9 @@ class ActivityManager:
         self._move_anchor_at = float("-inf")
 
         self._listeners: list[Callable[[ActivityManager], None]] = []
+        # Set on every state change so renderers can wait
+        # event-driven instead of polling display().
+        self.changed = threading.Event()
         self.on_user_takeover: Callable[[], None] | None = None
 
     # ------------------------------------------------------------ listeners
@@ -239,6 +242,7 @@ class ActivityManager:
             self._listeners.append(fn)
 
     def _notify(self) -> None:
+        self.changed.set()
         for fn in list(self._listeners):
             try:
                 fn(self)
@@ -289,16 +293,17 @@ class ActivityManager:
                     status == 403 and not path.startswith("/gui/element")):
                 self._alert = (
                     DisplayState(UNAUTHORIZED, "未授权请求被拒绝",
-                                 dot="red"),
+                                 dot="red", halo="red"),
                     now + self.alert_hold_seconds)
             elif status is not None and status >= 400 and status != 423:
                 self._alert = (
-                    DisplayState(FAILED, "Agent 操作失败", dot="red"),
+                    DisplayState(FAILED, "Agent 操作失败", dot="red",
+                                 halo="red"),
                     now + self.alert_hold_seconds)
             else:
                 hold = self.hold_seconds
                 if op.spec.kind == AGENT_TAKEOVER:
-                    # At least one full breath of the ring, even for a
+                    # At least one full breath of the halo, even for a
                     # single instantaneous click.
                     hold = max(hold, self.breath_seconds,
                                op.started_at + self.breath_seconds - now)
@@ -309,7 +314,7 @@ class ActivityManager:
     def _display_for(self, op: Operation) -> DisplayState:
         if op.spec.kind == AGENT_TAKEOVER:
             return DisplayState(AGENT_TAKEOVER, op.label,
-                                dot="white_red", ring="blue")
+                                dot="white_red", halo="blue")
         return DisplayState(op.spec.kind, op.label, dot="blue")
 
     # ------------------------------------------------------------ display
@@ -320,10 +325,10 @@ class ActivityManager:
             if self._state == "user_takeover":
                 return DisplayState(
                     USER_TAKEOVER, "用户接管中 · 点击让 Agent 继续",
-                    dot="amber", ring="amber", clickable=True)
+                    dot="amber", halo="amber", clickable=True)
             if self._state == "resuming":
                 return DisplayState(RESUMING, "Agent 即将继续",
-                                    dot="blue", ring="amber")
+                                    dot="blue", halo="amber")
             if self._alert is not None and now < self._alert[1]:
                 return self._alert[0]
             if self._ops:
@@ -334,6 +339,25 @@ class ActivityManager:
             if self._recent is not None and now < self._recent[1]:
                 return self._recent[0]
             return IDLE_DISPLAY
+
+    def next_display_deadline(self,
+                              now: float | None = None) -> float | None:
+        """When display() will next change on its own (alert/recent
+        hold expiry, resume grace end), or None if it only changes
+        on the next operation/input.  Lets the overlay sleep until
+        then instead of polling."""
+        now = self._clock() if now is None else now
+        with self._lock:
+            if self._state == "resuming":
+                return self._resume_deadline
+            if self._state == "user_takeover":
+                return None
+            if self._alert is not None and now < self._alert[1]:
+                return self._alert[1]
+            if not self._ops and self._recent is not None \
+                    and now < self._recent[1]:
+                return self._recent[1]
+            return None
 
     # ------------------------------------------------------------ lock state
     @property

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.10.23 - 2026-12-13
+
+- Removed the screen-edge ring. A full-screen layered window forced
+  DWM to composite the whole desktop on every breathing frame
+  (measured ~10% of a core in dwm.exe at 1920x1080); partial/local
+  refresh does not help on a fixed-refresh LCD. The takeover glow
+  is now a halo around the top bubble itself (blue breathing while
+  the Agent drives mouse/keyboard, steady amber while the user has
+  taken over, short red on failure) — the badge canvas is ~1% of
+  the ring's pixels per frame. Halo padding is click-through
+  (WM_NCHITTEST); the pill stays clickable only in the lock state.
+- Overlay loop is event-driven (MsgWaitForMultipleObjectsEx + wake
+  messages on activity/settings changes) instead of polling: idle
+  bubble wakes once per 30s topmost check, dot blink and display
+  holds wake on their own timers, breathing still ~60fps.
+
 ## 0.10.22 - 2026-12-13
 
 - Smoothness pass. Packaging switched from PyInstaller onefile to

@@ -96,7 +96,7 @@ MiniMax Code `minimax.task_stop` / `minimax.notification`
 ## 主人抢鼠标键盘时（USER_TAKEOVER）
 
 顶部气泡一直显示 Agent 当前操作（等待操作/查看屏幕/操作文件/
-执行命令/正在接管…），只有鼠标键盘接管时屏幕边缘闪蓝光。主人
+执行命令/正在接管…），只有鼠标键盘接管时气泡周围闪蓝光。主人
 在 Agent 接管期间动鼠标键盘，FastMesh 会立刻暂停 Agent：鼠标、
 键盘、切窗、启动、写剪贴板等接口返回 HTTP 423，
 `code: "USER_TAKEOVER"`，并带明确 `instruction`。

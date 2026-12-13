@@ -1,18 +1,29 @@
-"""Agent activity overlay: top bubble + screen-edge ring + input hooks.
+"""Agent activity overlay: top bubble with halo + input hooks.
 
-Two per-pixel-alpha Win32 layered windows (UpdateLayeredWindow from
-PIL RGBA images, so edges are properly antialiased):
+One per-pixel-alpha Win32 layered window (UpdateLayeredWindow from
+PIL RGBA images, so edges are properly antialiased): a small pill at
+top centre, always visible while the service runs, showing the
+current operation (``Agent 等待操作`` when idle).  The canvas has
+padding around the pill for a glow halo:
 
-* the badge window — a small pill at top centre, always visible
-  while the service runs, showing the current operation
-  (``Agent 等待操作`` when idle).  Mouse-through except in the
-  user-takeover state, where clicking it lets the Agent continue.
-* the ring window — full-screen edge glow, only for mouse/keyboard
-  takeover (breathing blue) and the user-takeover lock (steady
-  amber).  Always mouse-through.
+* Agent mouse/keyboard takeover — blue halo breathing;
+* user-takeover lock — steady amber halo, and only then is the pill
+  clickable (click = let the Agent continue).  The halo padding is
+  click-through via WM_NCHITTEST, so it never blocks the user's
+  clicks;
+* failed / unauthorized — short red halo;
+* idle and other operations — no halo.
 
-Both are always-on-top, never activate, and excluded from screen
-capture (WDA_EXCLUDEFROMCAPTURE) so Agent screenshots stay clean.
+There is deliberately no screen-edge ring: a full-screen layered
+window forces DWM to composite the whole desktop every breathing
+frame (measured ~10% of a core in dwm.exe at 1920x1080), while the
+bubble canvas is ~1% of those pixels.  The loop is event-driven
+(MsgWaitForMultipleObjectsEx + wake messages on state change); it
+only wakes on a timer for the breathing animation, the dot blink,
+display-hold expiry, and a 30s topmost/metrics check.
+
+Always-on-top, never activates, excluded from screen capture
+(WDA_EXCLUDEFROMCAPTURE) so Agent screenshots stay clean.
 
 The same thread installs WH_MOUSE_LL / WH_KEYBOARD_LL hooks and
 feeds physical (non-injected) input into the activity manager, which
@@ -33,8 +44,14 @@ GLOW_SOFT = (147, 197, 253)
 AMBER = (245, 158, 11)
 AMBER_SOFT = (252, 211, 77)
 RED = (239, 68, 68)
+RED_SOFT = (252, 165, 165)
 DOT_BLUE = (59, 130, 246)
 WHITE = (255, 255, 255)
+
+# Halo padding around the pill inside the badge canvas.
+PAD_X = 22
+PAD_Y = 16
+PILL_H = 38
 
 _WS_POPUP = 0x80000000
 _WS_EX_LAYERED = 0x00080000
@@ -46,6 +63,11 @@ _GWL_EXSTYLE = -20
 _SW_HIDE = 0
 _SW_SHOWNA = 8
 _WM_LBUTTONUP = 0x0202
+_WM_NCHITTEST = 0x0084
+_HTTRANSPARENT = -1
+_WM_WAKE = 0x8001  # WM_APP + 1: state/settings/stop wake-up
+_QS_ALLINPUT = 0x04FF
+_MWMO_INPUTAVAILABLE = 0x0004
 _WM_MOUSEMOVE = 0x0200
 _WM_LBUTTONDOWN = 0x0201
 _WM_RBUTTONDOWN = 0x0204
@@ -62,6 +84,12 @@ _LLMHF_LOWER_IL_INJECTED = 0x00000002
 _LLKHF_LOWER_IL_INJECTED = 0x00000002
 _LLKHF_INJECTED = 0x00000010
 
+_HALO_COLORS = {
+    "blue": (GLOW, GLOW_SOFT),
+    "amber": (AMBER, AMBER_SOFT),
+    "red": (RED, RED_SOFT),
+}
+
 _font_cache: dict[int, object] = {}
 
 
@@ -77,23 +105,6 @@ def _font(size: int):
     return _font_cache[size]
 
 
-def _render_ring(sw: int, sh: int, color=GLOW, soft=GLOW_SOFT):
-    from PIL import Image, ImageDraw, ImageFilter
-
-    img = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
-    layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    for inset, col, width in ((1, soft, 6), (4, color, 3)):
-        d.rounded_rectangle(
-            [inset, inset, sw - inset - 1, sh - inset - 1],
-            radius=18, outline=col + (255,), width=width)
-    img.alpha_composite(layer.filter(ImageFilter.GaussianBlur(2)))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([3, 3, sw - 4, sh - 4], radius=16,
-                        outline=color + (255,), width=2)
-    return img
-
-
 def _render_badge(text: str, dot_rgb, *, idle: bool = False,
                   outline=GLOW):
     """Pill image sized to the text.  Idle is semi-transparent so an
@@ -101,7 +112,7 @@ def _render_badge(text: str, dot_rgb, *, idle: bool = False,
     from PIL import Image, ImageDraw
 
     scale = 4
-    th = 38
+    th = PILL_H
     font = _font(11 * scale)
     probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
     text_w = probe.textbbox((0, 0), text, font=font)[2] / scale
@@ -120,6 +131,93 @@ def _render_badge(text: str, dot_rgb, *, idle: bool = False,
     d.ellipse([18 * scale, 13 * scale, 30 * scale, 25 * scale],
               fill=dot_rgb + (text_alpha,))
     return pill.resize((tw, th), Image.LANCZOS)
+
+
+def _render_halo(pill_w: int, pill_h: int, color, soft):
+    """Glow layer for the full badge canvas (pill + padding): a soft
+    blurred outline hugging the pill plus a brighter core edge.
+    Alpha is scaled per breathing frame at compose time."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    w, h = pill_w + 2 * PAD_X, pill_h + 2 * PAD_Y
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    d.rounded_rectangle(
+        [PAD_X - 4, PAD_Y - 4, PAD_X + pill_w + 3, PAD_Y + pill_h + 3],
+        radius=pill_h // 2 + 4, outline=soft + (255,), width=11)
+    img.alpha_composite(layer.filter(ImageFilter.GaussianBlur(6)))
+    core = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(core)
+    d.rounded_rectangle(
+        [PAD_X - 2, PAD_Y - 2, PAD_X + pill_w + 1, PAD_Y + pill_h + 1],
+        radius=pill_h // 2 + 2, outline=color + (255,), width=4)
+    img.alpha_composite(core.filter(ImageFilter.GaussianBlur(2)))
+    return img
+
+
+def _compose_badge(pill, halo, halo_alpha: int) -> bytes:
+    """One badge frame as premultiplied BGRA bytes for
+    UpdateLayeredWindow.  ``halo`` is the pre-rendered glow layer or
+    None; its alpha is scaled by ``halo_alpha`` (0-255)."""
+    from PIL import Image, ImageChops
+
+    w = pill.size[0] + 2 * PAD_X
+    h = pill.size[1] + 2 * PAD_Y
+    if halo is not None and halo_alpha > 0:
+        if halo_alpha >= 255:
+            img = halo.copy()
+        else:
+            lut = [i * halo_alpha // 255 for i in range(256)]
+            img = halo.copy()
+            img.putalpha(halo.getchannel("A").point(lut))
+    else:
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    img.alpha_composite(pill, (PAD_X, PAD_Y))
+    # UpdateLayeredWindow expects premultiplied alpha; raw RGBA
+    # gives bright fringes on antialiased edges.
+    r, g, b, a = img.split()
+    img = Image.merge("RGBA", (
+        ImageChops.multiply(r, a), ImageChops.multiply(g, a),
+        ImageChops.multiply(b, a), a))
+    return img.tobytes("raw", "BGRA")
+
+
+def _halo_alpha(now: float, period: float) -> int:
+    """Breathing alpha, quantized to steps of 8 so composed frames
+    repeat and can be cached across cycles."""
+    period = max(0.4, period)
+    phase = (now % period) / period
+    alpha = int(100 + 155 * (0.5 - 0.5 * math.cos(phase * 2 * math.pi)))
+    return alpha // 8 * 8
+
+
+def _wait_timeout_ms(*, halo: str, dot: str, now: float,
+                     deadline: float | None, last_raise: float) -> int:
+    """How long the overlay loop may sleep in MsgWait.  Breathing
+    needs ~60fps; everything else wakes on messages (state change,
+    click, hook input) and only needs timers for the dot blink,
+    display-hold expiry, and the 30s topmost/metrics check."""
+    if halo == "blue":
+        return 16
+    waits = [30.0 - (now - last_raise)]
+    if deadline is not None:
+        waits.append(deadline - now)
+    if dot == "white_red":
+        waits.append(0.45 - (now % 0.45))
+    return max(1, min(30_000, int(min(waits) * 1000)))
+
+
+def _point_in_pill(x: int, y: int, rect) -> bool:
+    """Rounded-rect hit test in window coordinates; the halo
+    padding around the pill must stay click-through."""
+    rx, ry, rw, rh = rect
+    if not (rx <= x < rx + rw and ry <= y < ry + rh):
+        return False
+    radius = rh // 2
+    cx = min(max(x, rx + radius), rx + rw - radius)
+    cy = ry + radius
+    return (x - cx) ** 2 + (y - cy) ** 2 <= radius * radius
 
 
 class _BlendFunction(ctypes.Structure):
@@ -205,6 +303,12 @@ def _setup_prototypes(user32, gdi32, kernel32) -> None:
     user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
     user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
     user32.DispatchMessageW.restype = ctypes.c_longlong
+    user32.PostMessageW.argtypes = [vp, wintypes.UINT,
+                                    wintypes.WPARAM, wintypes.LPARAM]
+    user32.MsgWaitForMultipleObjectsEx.argtypes = [
+        wintypes.DWORD, vp, wintypes.DWORD, wintypes.DWORD,
+        wintypes.DWORD]
+    user32.MsgWaitForMultipleObjectsEx.restype = wintypes.DWORD
     user32.SetWindowsHookExW.argtypes = [ctypes.c_int, _HOOKPROC, vp,
                                          wintypes.DWORD]
     user32.SetWindowsHookExW.restype = vp
@@ -232,8 +336,8 @@ def _setup_prototypes(user32, gdi32, kernel32) -> None:
 
 class _LayeredWindow:
     """One layered, topmost, capture-excluded window with a cached
-    DIB so ring breathing only re-presents with a new constant alpha
-    instead of re-rendering a full-screen image every frame."""
+    DIB: same-size frames reuse the bitmap (memmove + present), so
+    halo breathing never reallocates GDI objects per frame."""
 
     def __init__(self, user32, gdi32, kernel32, class_name: str,
                  x: int, y: int, w: int, h: int, on_click=None):
@@ -241,10 +345,11 @@ class _LayeredWindow:
         self.x, self.y, self.w, self.h = x, y, w, h
         self.visible = False
         self.clickable = False
-        self._alpha = 255
+        self.hit_rect = None  # (x, y, w, h) pill area, window coords
         self._mem_dc = None
         self._bmp = None
         self._old = None
+        self._bits = None
         self._on_click = on_click
 
         wndproc_type = ctypes.WINFUNCTYPE(
@@ -257,6 +362,15 @@ class _LayeredWindow:
                     self._on_click()
                 except Exception:
                     pass
+                return 0
+            if msg == _WM_NCHITTEST and self.hit_rect is not None:
+                # lparam is screen coords in signed 16-bit halves.
+                sx = ctypes.c_short(lparam & 0xFFFF).value
+                sy = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+                if not _point_in_pill(sx - self.x, sy - self.y,
+                                      self.hit_rect):
+                    return _HTTRANSPARENT
+            if msg == _WM_WAKE:
                 return 0
             return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
@@ -288,39 +402,34 @@ class _LayeredWindow:
             # WDA_EXCLUDEFROMCAPTURE: Agent screenshots stay clean.
             user32.SetWindowDisplayAffinity(self.hwnd, 0x11)
 
-    def set_image(self, img, x: int, y: int, alpha: int = 255) -> None:
-        from PIL import Image, ImageChops
-
+    def set_frame(self, data: bytes, w: int, h: int,
+                  x: int, y: int) -> None:
+        """Present one premultiplied-BGRA frame, reusing the DIB
+        when the size is unchanged."""
         self.x, self.y = x, y
-        self.w, self.h = img.size
-        # UpdateLayeredWindow expects premultiplied alpha; raw RGBA
-        # gives bright fringes on antialiased edges.
-        r, g, b, a = img.split()
-        img = Image.merge("RGBA", (
-            ImageChops.multiply(r, a), ImageChops.multiply(g, a),
-            ImageChops.multiply(b, a), a))
-        data = img.tobytes("raw", "BGRA")
-        self._release_dib()
-        screen_dc = self.user32.GetDC(None)
-        self._mem_dc = self.gdi32.CreateCompatibleDC(screen_dc)
-        bmi = _BitmapInfoHeader(
-            ctypes.sizeof(_BitmapInfoHeader), self.w, -self.h, 1, 32, 0,
-            len(data), 0, 0, 0, 0)
-        bits = ctypes.c_void_p()
-        self._bmp = self.gdi32.CreateDIBSection(
-            self._mem_dc, ctypes.byref(bmi), 0, ctypes.byref(bits),
-            None, 0)
-        ctypes.memmove(bits, data, len(data))
-        self._old = self.gdi32.SelectObject(self._mem_dc, self._bmp)
-        self.user32.ReleaseDC(None, screen_dc)
-        self.present(alpha)
+        if (w, h) != (self.w, self.h) or not self._mem_dc:
+            self.w, self.h = w, h
+            self._release_dib()
+            screen_dc = self.user32.GetDC(None)
+            self._mem_dc = self.gdi32.CreateCompatibleDC(screen_dc)
+            bmi = _BitmapInfoHeader(
+                ctypes.sizeof(_BitmapInfoHeader), w, -h, 1, 32, 0,
+                len(data), 0, 0, 0, 0)
+            bits = ctypes.c_void_p()
+            self._bmp = self.gdi32.CreateDIBSection(
+                self._mem_dc, ctypes.byref(bmi), 0, ctypes.byref(bits),
+                None, 0)
+            self._bits = bits
+            self._old = self.gdi32.SelectObject(self._mem_dc, self._bmp)
+            self.user32.ReleaseDC(None, screen_dc)
+        ctypes.memmove(self._bits, data, len(data))
+        self._present()
 
-    def present(self, alpha: int = 255) -> None:
+    def _present(self) -> None:
         if not self.hwnd or not self._mem_dc:
             return
-        self._alpha = alpha
         screen_dc = self.user32.GetDC(None)
-        blend = _BlendFunction(0, 0, alpha, 1)  # AC_SRC_OVER/ALPHA
+        blend = _BlendFunction(0, 0, 255, 1)  # AC_SRC_OVER/ALPHA
         pt_dst = wintypes.POINT(self.x, self.y)
         size = wintypes.SIZE(self.w, self.h)
         pt_src = wintypes.POINT(0, 0)
@@ -337,7 +446,7 @@ class _LayeredWindow:
             if self._bmp:
                 self.gdi32.DeleteObject(self._bmp)
             self.gdi32.DeleteDC(self._mem_dc)
-        self._mem_dc = self._bmp = self._old = None
+        self._mem_dc = self._bmp = self._old = self._bits = None
 
     def show(self) -> None:
         if self.hwnd and not self.visible:
@@ -351,7 +460,8 @@ class _LayeredWindow:
 
     def set_clickable(self, clickable: bool) -> None:
         """Mouse-through normally; clickable only for the resume
-        bubble so it never blocks the user's clicks otherwise."""
+        bubble so it never blocks the user's clicks otherwise.
+        Even then WM_NCHITTEST keeps the halo padding click-through."""
         if not self.hwnd or clickable == self.clickable:
             return
         self.clickable = clickable
@@ -385,9 +495,10 @@ class _LayeredWindow:
 
 
 class Overlay:
-    """Bubble + ring + physical-input hooks, driven by the activity
+    """Bubble + halo + physical-input hooks, driven by the activity
     manager.  ``settings_getter()`` returns (glow, badge) booleans so
-    panel toggles apply without restarting the service."""
+    panel toggles apply without restarting the service; call
+    ``wake()`` after changing them so the sleeping loop re-reads."""
 
     def __init__(self, manager=None, settings_getter=None,
                  log=None) -> None:
@@ -401,6 +512,8 @@ class Overlay:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._override: tuple[bool, bool] | None = None
+        self._user32 = None
+        self._hwnd = None
 
     # ---------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -414,16 +527,27 @@ class Overlay:
 
     def stop(self) -> None:
         self._stop.set()
+        self.wake()
         if self._thread is not None:
             self._thread.join(timeout=3)
+
+    def wake(self) -> None:
+        """Interrupt the loop's MsgWait (state/settings/stop)."""
+        if self._user32 is not None and self._hwnd:
+            try:
+                self._user32.PostMessageW(self._hwnd, _WM_WAKE, 0, 0)
+            except Exception:
+                pass
 
     # Legacy show/hide (pre-redesign API): override visibility.
     def show(self, glow: bool = True, badge: bool = True) -> None:
         self._override = (bool(glow), bool(badge))
         self.start()
+        self.wake()
 
     def hide(self) -> None:
         self._override = (False, False)
+        self.wake()
 
     def _settings(self) -> tuple[bool, bool]:
         if self._override is not None:
@@ -519,22 +643,30 @@ class Overlay:
         sw = user32.GetSystemMetrics(0)
         sh = user32.GetSystemMetrics(1)
 
-        ring = _LayeredWindow(user32, gdi32, kernel32,
-                              "FastMeshOverlayRing", 0, 0, sw, sh)
         badge = _LayeredWindow(
             user32, gdi32, kernel32, "FastMeshOverlayBadge",
-            (sw - 168) // 2, 14, 168, 38,
+            (sw - 168 - 2 * PAD_X) // 2, 0,
+            168 + 2 * PAD_X, PILL_H + 2 * PAD_Y,
             on_click=self.manager.request_resume)
-        if not ring.hwnd or not badge.hwnd:
+        if not badge.hwnd:
             self._log("overlay: window creation failed")
             return
+        self._user32 = user32
+        self._hwnd = badge.hwnd
+        # Any activity-manager state change wakes the loop at once;
+        # the message queued by PostMessage also guarantees no lost
+        # wakeup if the change lands between render and wait.
+        if hasattr(self.manager, "add_listener"):
+            self.manager.add_listener(lambda _m: self.wake())
         hooks = self._install_hooks(user32, kernel32)
-        self._log("overlay: bubble+ring+hooks running (%dx%d)", sw, sh)
+        self._log("overlay: bubble+halo+hooks running (%dx%d)", sw, sh)
 
         badge_key = None
-        ring_color = None
-        ring_alpha = -1
-        last_raise = 0.0
+        frame_key = None
+        pill = None
+        halo_img = None
+        frame_cache: dict = {}
+        last_raise = time.monotonic()
         msg = wintypes.MSG()
         try:
             while not self._stop.is_set():
@@ -545,8 +677,11 @@ class Overlay:
                 now = time.monotonic()
                 glow_on, badge_on = self._settings()
                 display = self.manager.display()
+                changed = getattr(self.manager, "changed", None)
+                if changed is not None:
+                    changed.clear()
 
-                # --- badge
+                halo_name = display.halo if glow_on else "none"
                 if badge_on:
                     if display.dot == "white_red":
                         dot = RED if int(now / 0.45) % 2 else WHITE
@@ -559,69 +694,75 @@ class Overlay:
                     outline = (AMBER if display.kind in
                                ("user_takeover", "resuming")
                                else RED if display.dot == "red" else GLOW)
-                    key = (display.text, dot, display.idle, outline, sw)
+                    key = (display.text, dot, display.idle, outline,
+                           halo_name, sw)
                     if key != badge_key:
                         badge_key = key
-                        img = _render_badge(display.text, dot,
-                                            idle=display.idle,
-                                            outline=outline)
-                        badge.set_image(img, (sw - img.size[0]) // 2, 14)
+                        pill = _render_badge(display.text, dot,
+                                             idle=display.idle,
+                                             outline=outline)
+                        halo_img = None
+                        if halo_name in _HALO_COLORS:
+                            color, soft = _HALO_COLORS[halo_name]
+                            halo_img = _render_halo(
+                                pill.size[0], pill.size[1], color, soft)
+                        badge.hit_rect = (PAD_X, PAD_Y,
+                                          pill.size[0], pill.size[1])
+                        badge.raise_topmost()
+                        last_raise = now
+                    if halo_name == "blue":
+                        alpha = _halo_alpha(
+                            now, self.manager.breath_seconds)
+                    elif halo_name in ("amber", "red"):
+                        alpha = 232  # steady: composed once, then cached
+                    else:
+                        alpha = 0
+                    fkey = (badge_key, alpha)
+                    if fkey != frame_key:
+                        frame_key = fkey
+                        data = frame_cache.get(fkey)
+                        if data is None:
+                            if len(frame_cache) > 160:
+                                frame_cache = {}
+                            data = _compose_badge(pill, halo_img, alpha)
+                            frame_cache[fkey] = data
+                        canvas_w = pill.size[0] + 2 * PAD_X
+                        canvas_h = pill.size[1] + 2 * PAD_Y
+                        badge.set_frame(data, canvas_w, canvas_h,
+                                        (sw - canvas_w) // 2, 0)
                     badge.set_clickable(display.clickable)
                     badge.show()
                 else:
                     badge.set_clickable(False)
                     badge.hide()
                     badge_key = None
+                    frame_key = None
 
-                # --- ring
-                if glow_on and display.ring != "none":
-                    color = AMBER if display.ring == "amber" else GLOW
-                    soft = AMBER_SOFT if display.ring == "amber" \
-                        else GLOW_SOFT
-                    if ring_color != color:
-                        ring_color = color
-                        ring.set_image(_render_ring(sw, sh, color, soft),
-                                       0, 0, alpha=255)
-                        ring_alpha = 255
-                    if display.ring == "blue":
-                        # Breathing: one full cycle per breath_seconds.
-                        period = max(0.4, self.manager.breath_seconds)
-                        phase = (now % period) / period
-                        alpha = int(150 + 105 * (
-                            0.5 - 0.5 * math.cos(phase * 2 * math.pi)))
-                    else:
-                        alpha = 235
-                    if abs(alpha - ring_alpha) >= 4:
-                        ring_alpha = alpha
-                        ring.present(alpha)
-                    ring.show()
-                else:
-                    ring.hide()
-                    ring_color = None
-                    ring_alpha = -1
-
-                if now - last_raise > 2.0:
+                if now - last_raise >= 29.5:
                     last_raise = now
                     badge.raise_topmost()
-                    ring.raise_topmost()
                     new_sw = user32.GetSystemMetrics(0)
                     new_sh = user32.GetSystemMetrics(1)
                     if (new_sw, new_sh) != (sw, sh):
                         sw, sh = new_sw, new_sh
-                        ring_color = None
                         badge_key = None
-                # Adaptive frame rate: breathing/flashing needs
-                # ~60fps, a clickable resume bubble needs a snappy
-                # message pump, idle waiting needs almost nothing.
-                # A flat 100fps loop burned CPU for a static pill.
-                if display.ring == "blue" or display.dot == "white_red":
-                    time.sleep(0.016)
-                elif display.clickable:
-                    time.sleep(0.03)
-                else:
-                    time.sleep(0.05)
+                        frame_key = None
+
+                deadline = None
+                if hasattr(self.manager, "next_display_deadline"):
+                    deadline = self.manager.next_display_deadline(now)
+                timeout = _wait_timeout_ms(
+                    halo=halo_name if badge_on else "none",
+                    dot=display.dot, now=now, deadline=deadline,
+                    last_raise=last_raise)
+                # Sleep until a message arrives (click, hook input,
+                # wake post) or the computed timer expires.  Idle
+                # bubble: one wakeup per 30s topmost check.
+                user32.MsgWaitForMultipleObjectsEx(
+                    0, None, timeout, _QS_ALLINPUT,
+                    _MWMO_INPUTAVAILABLE)
         finally:
             for hook in hooks:
                 user32.UnhookWindowsHookEx(hook)
-            ring.destroy()
             badge.destroy()
+            self._hwnd = None

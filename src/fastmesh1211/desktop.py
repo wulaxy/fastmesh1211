@@ -723,7 +723,7 @@ div.log .empty{color:#64748b;padding:8px 6px}
     <label class="switch"><input type="checkbox" id="autostart"
      onchange="setAutostart(this)"><i></i></label></div>
    <div class="row"><div><div class="label">控制光晕</div>
-    <div class="sub">Agent 接管鼠标键盘时屏幕边缘闪蓝光；你接管时变琥珀色</div></div>
+    <div class="sub">Agent 接管鼠标键盘时气泡周围闪蓝光；你接管时变琥珀色</div></div>
     <label class="switch"><input type="checkbox" id="ov-glow"
      onchange="setOverlay()"><i></i></label></div>
    <div class="row"><div><div class="label">控制标识</div>

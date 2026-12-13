@@ -53,7 +53,7 @@ fastmesh1211/
 | `desktop.py` | 主窗口（pywebview，蓝白中文）：状态、启停、监听页（适配器开关+最近事件）、自启/气泡/光晕/接管暂停开关、Token、允许 IP、日志、接入包导出；关窗最小化到托盘 |
 | `tray.py` | 原生 Win32 系统托盘图标（ctypes Shell_NotifyIcon，零新依赖）：右键菜单、气泡通知 |
 | `control.py` | 桌面外壳的无头逻辑：服务状态文件、健康探活、启停子进程、配置编辑（Token/IP）、计划任务命令；可单测 |
-| `service.py` | 后台服务模式（`--service`）：单实例互斥、状态文件、起 uvicorn，并拉起 activity 运行时（气泡/光圈/钩子、设置热加载、托盘恢复标记） |
+| `service.py` | 后台服务模式（`--service`）：单实例互斥、状态文件、起 uvicorn，并拉起 activity 运行时（气泡/光晕/钩子、设置热加载、托盘恢复标记） |
 | `app.py` | FastAPI 工厂：中间件（IP 白名单、审计日志、选择性 gzip）、统一错误格式、挂载各路由 |
 | `config.py` | 配置加载：环境变量 > 配置文件 > 安全默认值；首次运行生成 Token |
 | `core.py` | 全局 settings、审计日志（轮转 2MB×3）、psutil 可选导入 |
@@ -74,7 +74,7 @@ fastmesh1211/
 | `cli.py` | `fastmesh1211-client` 命令行 |
 | `mcp_server.py` | MCP 适配器（可选依赖）：把接口包成 MCP 工具，stdio |
 | `activity.py` | 活动状态机：请求分类（查看/文件/命令/接管…）、气泡显示优先级与保持、用户抢鼠标键盘的锁定（423 USER_TAKEOVER）、wait-resume 长轮询；纯逻辑可单测 |
-| `overlay.py` | 顶部气泡 + 屏幕边缘光圈（分层窗口，不进截图）与低级鼠标/键盘钩子（忽略 injected 事件）；气泡仅锁定态可点 |
+| `overlay.py` | 顶部气泡 + 气泡光晕（单个小分层窗口，事件驱动，不进截图）与低级鼠标/键盘钩子（忽略 injected 事件）；气泡仅锁定态可点 |
 | `util.py` | 小工具（字节解码、输出截断） |
 
 分层原则：路由模块（gui/tasks/files/uia/screenshot/system）只做

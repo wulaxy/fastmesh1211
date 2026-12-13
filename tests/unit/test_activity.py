@@ -104,7 +104,7 @@ def test_idle_display_is_waiting():
     mgr = ActivityManager(clock=FakeClock())
     display = mgr.display()
     assert display.text == "Agent 等待操作"
-    assert display.idle and display.ring == "none"
+    assert display.idle and display.halo == "none"
     assert not display.clickable
 
 
@@ -117,7 +117,7 @@ def test_display_priority_and_hold():
     exec_op = mgr.begin_request("POST", "/exec/stream")
     click = mgr.begin_request("POST", "/gui/click")
     assert mgr.display().kind == "agent_takeover"
-    assert mgr.display().ring == "blue"
+    assert mgr.display().halo == "blue"
     mgr.finish(click, 200)
     assert mgr.display().kind == "exec"  # in-flight beats recent hold
     mgr.finish(exec_op, 200)
@@ -141,14 +141,14 @@ def test_consecutive_ops_switch_without_flicker():
     mgr.finish(view, 200)
 
 
-def test_takeover_ring_minimum_breath_and_hold():
+def test_takeover_halo_minimum_breath_and_hold():
     clock = FakeClock()
     mgr = ActivityManager(clock=clock)
     click = mgr.begin_request("POST", "/gui/click")
     clock.now += 0.05  # instantaneous click
     mgr.finish(click, 200)
     clock.now += 1.1
-    assert mgr.display().ring == "blue"  # still breathing/holding
+    assert mgr.display().halo == "blue"  # still breathing/holding
     clock.now += 1.0
     assert mgr.display().text == "Agent 等待操作"
 
@@ -215,7 +215,7 @@ def test_physical_input_only_during_gui_session():
     assert mgr.is_locked()
     display = mgr.display()
     assert display.text == "用户接管中 · 点击让 Agent 继续"
-    assert display.ring == "amber" and display.clickable
+    assert display.halo == "amber" and display.clickable
 
 
 def test_gui_session_expires():
@@ -433,7 +433,9 @@ def test_overlay_prototypes_prevent_handle_overflow():
         "ShowWindow", "DestroyWindow", "SetWindowDisplayAffinity",
         "GetDC", "ReleaseDC", "UpdateLayeredWindow", "SetWindowPos",
         "GetSystemMetrics", "PeekMessageW", "TranslateMessage",
-        "DispatchMessageW", "SetWindowsHookExW", "CallNextHookEx",
+        "DispatchMessageW", "PostMessageW",
+        "MsgWaitForMultipleObjectsEx", "SetWindowsHookExW",
+        "CallNextHookEx",
         "UnhookWindowsHookEx", "SetWindowLongPtrW",
         "GetWindowLongPtrW"])
     gdi32 = fake_dll(["CreateCompatibleDC", "CreateDIBSection",
@@ -443,3 +445,89 @@ def test_overlay_prototypes_prevent_handle_overflow():
     assert len(user32.CreateWindowExW.argtypes) == 12
     assert user32.SetWindowsHookExW.argtypes[1] is not None
     assert gdi32.CreateDIBSection.argtypes
+
+
+def test_badge_halo_canvas_small_and_alpha_scales():
+    """Halo lives in the bubble canvas padding (~1% of the old
+    full-screen ring's pixels) and breathing only scales its alpha."""
+    from fastmesh1211.overlay import (
+        DOT_BLUE,
+        GLOW,
+        GLOW_SOFT,
+        PAD_X,
+        PAD_Y,
+        _compose_badge,
+        _render_badge,
+        _render_halo,
+    )
+
+    pill = _render_badge("Agent 正在接管", DOT_BLUE)
+    halo = _render_halo(pill.size[0], pill.size[1], GLOW, GLOW_SOFT)
+    assert halo.size == (pill.size[0] + 2 * PAD_X,
+                         pill.size[1] + 2 * PAD_Y)
+    assert halo.size[0] * halo.size[1] < 1920 * 1080 // 50
+    dim = _compose_badge(pill, halo, 64)
+    bright = _compose_badge(pill, halo, 255)
+    none = _compose_badge(pill, None, 0)
+    assert len(dim) == len(bright) == len(none) == \
+        halo.size[0] * halo.size[1] * 4
+    # Halo padding at the pill's left edge: transparent without
+    # halo, lit with it, brighter at full alpha (BGRA alpha byte).
+    idx = ((PAD_Y + 19) * halo.size[0] + PAD_X - 3) * 4 + 3
+    assert none[idx] == 0 < dim[idx] < bright[idx]
+
+
+def test_point_in_pill_halo_padding_click_through():
+    from fastmesh1211.overlay import PAD_X, PAD_Y, _point_in_pill
+
+    rect = (PAD_X, PAD_Y, 200, 38)
+    assert _point_in_pill(PAD_X + 100, PAD_Y + 19, rect)
+    assert not _point_in_pill(2, 2, rect)              # halo padding
+    assert not _point_in_pill(PAD_X + 1, PAD_Y + 1, rect)  # round corner
+    assert not _point_in_pill(PAD_X + 200, PAD_Y + 19, rect)
+
+
+def test_overlay_wait_timeout_event_driven():
+    from fastmesh1211.overlay import _wait_timeout_ms
+
+    # Breathing halo: animation frame.
+    assert _wait_timeout_ms(halo="blue", dot="white_red", now=100.0,
+                            deadline=None, last_raise=100.0) == 16
+    # Idle bubble: sleep until the 30s topmost check.
+    assert _wait_timeout_ms(halo="none", dot="blue", now=100.0,
+                            deadline=None, last_raise=100.0) == 30_000
+    # Amber lock (clickable): messages wake it, no polling needed.
+    assert _wait_timeout_ms(halo="amber", dot="amber", now=100.0,
+                            deadline=None, last_raise=100.0) == 30_000
+    # Display hold expiry wakes exactly then.
+    assert _wait_timeout_ms(halo="red", dot="red", now=100.0,
+                            deadline=102.5, last_raise=100.0) == 2500
+    # Dot blink without halo wakes at the blink boundary.
+    ms = _wait_timeout_ms(halo="none", dot="white_red", now=100.1,
+                          deadline=None, last_raise=100.0)
+    assert 0 < ms <= 450
+
+
+def test_manager_changed_event_and_next_deadline():
+    clock = FakeClock()
+    mgr = ActivityManager(clock=clock)
+    assert mgr.next_display_deadline() is None
+    mgr.changed.clear()
+    op = mgr.begin_request("POST", "/gui/click")
+    assert mgr.changed.is_set()
+    mgr.finish(op, 200)
+    # Recent-hold expiry is the next self-driven display change.
+    deadline = mgr.next_display_deadline()
+    assert deadline is not None and deadline > clock.now
+    clock.now += 10
+    assert mgr.display().kind == "idle"
+    assert mgr.next_display_deadline() is None
+
+
+def test_failed_operation_red_halo():
+    clock = FakeClock()
+    mgr = ActivityManager(clock=clock)
+    op = mgr.begin_request("POST", "/exec")
+    mgr.finish(op, 500)
+    display = mgr.display()
+    assert display.kind == "failed" and display.halo == "red"

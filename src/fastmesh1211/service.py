@@ -3,7 +3,7 @@ activity overlay.
 
 The desktop shell spawns this as a separate process and controls it
 via the state file, so the GUI can come and go without disturbing the
-service.  The bubble/ring/hooks live here (not in the GUI) because
+service.  The bubble/hooks live here (not in the GUI) because
 this process owns request state and the user-takeover lock: the
 bubble is visible exactly while the service runs, and the lock gate
 and the physical-input hooks share one activity manager.
@@ -110,6 +110,8 @@ def _start_activity_runtime():
                     settings.overlay_badge = fresh.overlay_badge
                     settings.takeover_pause = fresh.takeover_pause
                     manager.set_takeover_enabled(fresh.takeover_pause)
+                    if overlay is not None:
+                        overlay.wake()  # glow/badge toggles apply now
                 # Tray "让 Agent 继续" fallback (bubble hidden etc.).
                 if manager.is_locked():
                     resume_at = flag_value(settings, RESUME_FLAG)
