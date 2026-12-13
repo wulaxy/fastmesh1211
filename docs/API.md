@@ -93,8 +93,9 @@ minimise it or ask the user to click the target window first.
 ### User takeover lock
 
 The top bubble always shows the current operation (`Agent 等待操作`
-when idle); the screen-edge ring flashes blue only during
-mouse/keyboard takeover. If the user grabs the mouse/keyboard during
+when idle); a blue halo breathes around the bubble only during
+mouse/keyboard takeover (steady amber while the user has taken
+over). If the user grabs the mouse/keyboard during
 an Agent GUI session, the service locks GUI mutation: move/click/
 drag/scroll/type/key, focus, launch, element click/focus and
 clipboard-write return HTTP 423:
@@ -114,8 +115,8 @@ clipboard-write return HTTP 423:
 - Every response carries `X-FastMesh-Control-State`. File, exec and
   read-only routes keep working while locked; do not use them to
   circumvent the pause. The feature can be disabled in panel
-  settings (`takeover_pause: false`); the bubble/ring have separate
-  toggles (`overlay_badge` / `overlay_glow`).
+  settings (`takeover_pause: false`); the bubble and its halo have
+  separate toggles (`overlay_badge` / `overlay_glow`).
 
 ## Software events （监听）
 
