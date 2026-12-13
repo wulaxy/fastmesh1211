@@ -786,7 +786,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
  if(b.dataset.page==='logs')loadLog();
  if(b.dataset.page==='listeners')loadListeners();
 });
-const EV_LABEL={'trae.task_stop':'Trae 任务完成','trae.notification':'Trae 通知','claude.task_stop':'Claude 任务完成','claude.notification':'Claude 通知','codex.task_stop':'Codex 任务完成','cursor.task_stop':'Cursor 任务完成'};
+const EV_LABEL={'trae.task_stop':'Trae 任务完成','trae.notification':'Trae 通知','claude.task_stop':'Claude 任务完成','claude.notification':'Claude 通知','codex.task_stop':'Codex 任务完成','cursor.task_stop':'Cursor 任务完成','workbuddy.task_stop':'WorkBuddy 任务完成','workbuddy.notification':'WorkBuddy 通知','minimax.task_stop':'MiniMax 任务完成','minimax.notification':'MiniMax 等待批准','opencode.session_idle':'OpenCode 任务完成','opencode.session_error':'OpenCode 会话出错'};
 function esc(t){const d=document.createElement('div');
  d.textContent=t==null?'':String(t);return d.innerHTML;}
 function renderListeners(r){
@@ -794,12 +794,12 @@ function renderListeners(r){
  list.innerHTML=r.adapters.map(a=>
   '<div class="row"><div><div class="label">'+esc(a.name)+
   ' <span class="badge'+(a.detected?'':' off')+'">'+
-  (a.detected?'已检测到':'未检测到')+'</span></div>'+
+  (a.supported===false?'暂不支持':(a.detected?'已检测到':'未检测到'))+'</span></div>'+
   '<div class="sub">'+esc(a.description)+'</div>'+
   (a.note?'<div class="sub">'+esc(a.note)+'</div>':'')+'</div>'+
   '<label class="switch"><input type="checkbox" data-adapter="'+
   esc(a.id)+'" '+(a.enabled?'checked':'')+
-  ((a.detected&&!(a.conflict&&!a.enabled))?'':' disabled')+
+  ((a.detected&&a.supported!==false&&!(a.conflict&&!a.enabled))?'':' disabled')+
   ' onchange="setListener(this)"><i></i></label></div>').join('')
   ||'<div class="ev-empty">暂无适配器</div>';
  const ev=document.getElementById('event-list');

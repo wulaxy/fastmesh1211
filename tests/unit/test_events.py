@@ -445,10 +445,127 @@ def test_list_adapters_reports_all(home_env):
     (home_env / ".codex" / "config.toml").write_text(
         'notify = ["theirs"]\n', encoding="utf-8")
     listed = {a["id"]: a for a in adapters.list_adapters()}
-    assert set(listed) == {"trae-cn", "claude-code", "codex", "cursor"}
+    assert set(listed) == {"trae-cn", "claude-code", "codex", "cursor",
+                           "workbuddy", "minimax", "opencode", "doubao"}
+    assert listed["doubao"]["supported"] is False
+    assert listed["workbuddy"]["supported"] is True
     assert listed["claude-code"]["detected"] is False
     assert listed["cursor"]["detected"] is False
     assert listed["codex"]["detected"] is True
     assert listed["codex"]["conflict"] is True
     assert listed["codex"]["enabled"] is False
     assert "notify" in listed["codex"]["note"]
+
+
+# -- WorkBuddy / MiniMax / OpenCode / 豆包 adapters --------------------
+
+def test_workbuddy_install_merges_settings(home_env):
+    (home_env / ".workbuddy").mkdir()
+    path = home_env / ".workbuddy" / "settings.json"
+    user_hook = {"matcher": "Edit",
+                 "hooks": [{"type": "command",
+                            "command": "my-own-script.ps1"}]}
+    path.write_text(json.dumps(
+        {"sandbox": {"enabled": True},
+         "hooks": {"PostToolUse": [user_hook]}}), encoding="utf-8")
+    assert adapters.workbuddy_detect() is True
+    result = adapters.workbuddy_install()
+    assert result["backup"]
+    assert adapters.workbuddy_installed() is True
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["sandbox"] == {"enabled": True}
+    assert data["hooks"]["PostToolUse"] == [user_hook]
+    stop_cmd = data["hooks"]["Stop"][0]["hooks"][0]["command"]
+    notif_cmd = data["hooks"]["Notification"][0]["hooks"][0]["command"]
+    assert adapters.MARKER in stop_cmd
+    assert "-EventType workbuddy.task_stop" in stop_cmd
+    assert "-EventType workbuddy.notification" in notif_cmd
+    # Idempotent reinstall, then uninstall removes only ours.
+    adapters.workbuddy_install()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert len(data["hooks"]["Stop"]) == 1
+    adapters.workbuddy_uninstall()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data == {"sandbox": {"enabled": True},
+                    "hooks": {"PostToolUse": [user_hook]}}
+    assert adapters.workbuddy_installed() is False
+
+
+def test_minimax_plugin_package(home_env):
+    (home_env / ".minimax").mkdir()
+    assert adapters.minimax_detect() is True
+    assert adapters.minimax_installed() is False
+    adapters.minimax_install()
+    assert adapters.minimax_installed() is True
+    plugin = adapters.minimax_plugin_dir()
+    manifest = json.loads(
+        (plugin / ".minimax-plugin" / "plugin.json").read_text(
+            encoding="utf-8"))
+    assert manifest["name"] == "fastmesh1211-listener"
+    assert manifest["hooks"] == ["hooks/hooks.json"]
+    assert (plugin / "icon.png").read_bytes().startswith(b"\x89PNG")
+    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text(
+        encoding="utf-8"))["hooks"]
+    assert set(hooks) == {"Stop", "PermissionRequest"}
+    stop = hooks["Stop"][0]["hooks"][0]
+    assert "-EventType minimax.task_stop" in stop["commandWindows"]
+    assert adapters.MARKER in stop["commandWindows"]
+    assert stop["timeout"] <= 10
+    script = (plugin / "scripts" /
+              f"{adapters.MARKER}.ps1").read_text(encoding="utf-8")
+    assert "/events/ingest" in script and "exit 0" in script
+    assert settings.token not in script
+    # Reinstall over our own package is fine; uninstall removes it.
+    adapters.minimax_install()
+    adapters.minimax_uninstall()
+    assert not plugin.exists()
+    assert adapters.minimax_installed() is False
+
+
+def test_minimax_refuses_foreign_plugin_dir(home_env):
+    plugin = adapters.minimax_plugin_dir()
+    plugin.mkdir(parents=True)
+    (plugin / "keep.txt").write_text("mine", encoding="utf-8")
+    assert adapters.minimax_conflict() is True
+    with pytest.raises(ValueError):
+        adapters.minimax_install()
+    with pytest.raises(ValueError):
+        adapters.minimax_uninstall()
+    assert (plugin / "keep.txt").read_text(encoding="utf-8") == "mine"
+
+
+def test_opencode_plugin_file(home_env):
+    (home_env / ".config" / "opencode").mkdir(parents=True)
+    assert adapters.opencode_detect() is True
+    adapters.opencode_install()
+    assert adapters.opencode_installed() is True
+    text = adapters.opencode_plugin_path().read_text(encoding="utf-8")
+    assert "session.idle" in text and "opencode.session_idle" in text
+    assert "session.error" in text and "opencode.session_error" in text
+    assert "/events/ingest" in text
+    assert settings.token not in text
+    adapters.opencode_uninstall()
+    assert not adapters.opencode_plugin_path().exists()
+
+
+def test_opencode_refuses_foreign_plugin_file(home_env):
+    path = adapters.opencode_plugin_path()
+    path.parent.mkdir(parents=True)
+    path.write_text("// mine", encoding="utf-8")
+    assert adapters.opencode_conflict() is True
+    with pytest.raises(ValueError):
+        adapters.opencode_install()
+    assert path.read_text(encoding="utf-8") == "// mine"
+
+
+def test_doubao_detected_but_unsupported(home_env):
+    (home_env / "Doubao").mkdir()
+    assert adapters.doubao_detect() is True
+    assert adapters.doubao_installed() is False
+    with pytest.raises(ValueError):
+        adapters.doubao_install()
+    assert adapters.doubao_uninstall() == {"ok": True, "removed": False}
+    listed = {a["id"]: a for a in adapters.list_adapters()}
+    assert listed["doubao"]["detected"] is True
+    assert listed["doubao"]["supported"] is False
+    assert listed["doubao"]["enabled"] is False

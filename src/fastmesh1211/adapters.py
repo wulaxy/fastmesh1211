@@ -21,6 +21,16 @@ Adapters:
   appends one JSON argument (type agent-turn-complete).
 - Cursor: ~/.cursor/hooks.json (version 1), stop, stdin JSON with
   status completed/aborted/error kept in the payload.
+- WorkBuddy: ~/.workbuddy/settings.json hooks, Claude-Code-shaped
+  Stop + Notification, stdin JSON. Config is cached at startup, so
+  the app must be fully quit and reopened after toggling.
+- MiniMax Code: a local plugin package under ~/.minimax/plugins/
+  (manifest + hooks/hooks.json), Stop + PermissionRequest.
+- OpenCode: a global plugin file ~/.config/opencode/plugins/,
+  session.idle / session.error events.
+- 豆包 (Doubao): no local hook mechanism (plugin hooks need an
+  in-app personal plugin install and are not guaranteed to run),
+  so the adapter is detected-but-unsupported and says so.
 """
 from __future__ import annotations
 
@@ -50,6 +60,7 @@ class AdapterSpec:
     source: str            # event "source" value on the bus
     event_types: tuple[str, ...]
     note: str = ""         # one-line hint shown in the panel
+    supported: bool = True  # False: detected but no hook mechanism
 
 
 # ---------------------------------------------------------------------
@@ -673,6 +684,413 @@ def cursor_uninstall(home: Path | None = None) -> dict:
 
 
 # ---------------------------------------------------------------------
+# WorkBuddy
+# ---------------------------------------------------------------------
+# WorkBuddy desktop runs the CodeBuddy engine: user-level hooks in
+# ~/.workbuddy/settings.json, Claude-Code-shaped (matcher groups,
+# stdin JSON with session_id/transcript_path), Stop + Notification
+# verified to fire in the desktop app. Hook config is cached at
+# startup: after toggling, the user must fully quit WorkBuddy
+# (closing the window only hides it) and reopen it.
+
+WORKBUDDY = AdapterSpec(
+    id="workbuddy",
+    name="WorkBuddy",
+    description="任务完成、等待确认时通知 Agent",
+    source="workbuddy",
+    event_types=("workbuddy.task_stop", "workbuddy.notification"),
+    note="改完需完全退出 WorkBuddy 再打开才生效（关窗不算退出）",
+)
+
+_WORKBUDDY_HOOK_EVENTS = {
+    "Stop": "workbuddy.task_stop",
+    "Notification": "workbuddy.notification",
+}
+
+
+def workbuddy_detect(home: Path | None = None,
+                     appdata: Path | None = None) -> bool:
+    home = _home(home)
+    if (home / ".workbuddy").is_dir():
+        return True
+    if appdata is not None:
+        return (Path(appdata) / "WorkBuddy").is_dir()
+    import os
+    roaming = os.environ.get("APPDATA")
+    return bool(roaming) and (Path(roaming) / "WorkBuddy").is_dir()
+
+
+def workbuddy_settings_path(home: Path | None = None) -> Path:
+    return _home(home) / ".workbuddy" / "settings.json"
+
+
+def workbuddy_installed(home: Path | None = None) -> bool:
+    return _json_hooks_installed(workbuddy_settings_path(home))
+
+
+def workbuddy_install(home: Path | None = None) -> dict:
+    script = _write_hook_script(WORKBUDDY.id, "WorkBuddy",
+                                WORKBUDDY.source,
+                                "workbuddy.notification")
+    entries = {
+        event: {"matcher": "",
+                "hooks": [{"type": "command",
+                           "command": _ps_command(script, bus_type),
+                           "timeout": 10}]}
+        for event, bus_type in _WORKBUDDY_HOOK_EVENTS.items()
+    }
+    return _json_hooks_install(WORKBUDDY.id,
+                               workbuddy_settings_path(home),
+                               entries, version_key=False)
+
+
+def workbuddy_uninstall(home: Path | None = None) -> dict:
+    return _json_hooks_uninstall(WORKBUDDY.id,
+                                 workbuddy_settings_path(home))
+
+
+# ---------------------------------------------------------------------
+# MiniMax Code
+# ---------------------------------------------------------------------
+# Official local-plugin mechanism: a package directory under
+# ~/.minimax/plugins/ with .minimax-plugin/plugin.json declaring
+# hooks/hooks.json (Stop + PermissionRequest, stdin JSON with
+# session_id/cwd). Local plugins are discovered and enabled by
+# default; a new turn picks up changes. We generate the whole
+# package (it is ours alone, marked by name), and uninstalling
+# removes exactly that directory. A foreign directory with our
+# name is a conflict and is never overwritten.
+
+MINIMAX = AdapterSpec(
+    id="minimax",
+    name="MiniMax Code",
+    description="任务完成、等待批准时通知 Agent",
+    source="minimax",
+    event_types=("minimax.task_stop", "minimax.notification"),
+    note="本地插件形式安装，新回合起生效；没生效就重启 MiniMax Code",
+)
+
+_MINIMAX_PLUGIN_NAME = "fastmesh1211-listener"
+_MINIMAX_HOOK_EVENTS = {
+    "Stop": "minimax.task_stop",
+    "PermissionRequest": "minimax.notification",
+}
+
+
+def minimax_detect(home: Path | None = None,
+                   appdata: Path | None = None) -> bool:
+    home = _home(home)
+    if (home / ".minimax").is_dir():
+        return True
+    if appdata is not None:
+        return (Path(appdata) / "MiniMax").is_dir()
+    import os
+    roaming = os.environ.get("APPDATA")
+    return bool(roaming) and (Path(roaming) / "MiniMax").is_dir()
+
+
+def minimax_plugin_dir(home: Path | None = None) -> Path:
+    return _home(home) / ".minimax" / "plugins" / _MINIMAX_PLUGIN_NAME
+
+
+def _minimax_manifest_name(home: Path | None = None) -> str | None:
+    path = minimax_plugin_dir(home) / ".minimax-plugin" / "plugin.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    name = data.get("name") if isinstance(data, dict) else None
+    return name if isinstance(name, str) else None
+
+
+def minimax_installed(home: Path | None = None) -> bool:
+    return _minimax_manifest_name(home) == _MINIMAX_PLUGIN_NAME
+
+
+def minimax_conflict(home: Path | None = None) -> bool:
+    plugin_dir = minimax_plugin_dir(home)
+    return plugin_dir.is_dir() and not minimax_installed(home)
+
+
+def _png_icon() -> bytes:
+    """Small solid-blue PNG for the plugin manifest (icon is a
+    required field). Generated, no binary asset to ship."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    size = 64
+    raw = b"".join(b"\x00" + bytes((37, 99, 235, 255)) * size
+                   for _ in range(size))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size,
+                                         8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
+
+
+def minimax_install(home: Path | None = None) -> dict:
+    plugin_dir = minimax_plugin_dir(home)
+    if minimax_conflict(home):
+        raise ValueError(
+            f"{plugin_dir} 已存在且不是 FastMesh 的插件，未做任何修改")
+    existed = plugin_dir.is_dir()
+    script_rel = f"scripts/{MARKER}.ps1"
+    hooks = {
+        event: [{"hooks": [{
+            "type": "command",
+            "command": (f'powershell -NoProfile -ExecutionPolicy Bypass'
+                        f' -File "${{PLUGIN_ROOT}}/{script_rel}"'
+                        f' -EventType {bus_type}'),
+            "commandWindows": (
+                f'powershell -NoProfile -ExecutionPolicy Bypass'
+                f' -File "${{PLUGIN_ROOT}}\\{script_rel.replace("/", chr(92))}"'
+                f' -EventType {bus_type}'),
+            "timeout": 10,
+        }]}]
+        for event, bus_type in _MINIMAX_HOOK_EVENTS.items()
+    }
+    manifest = {
+        "schemaVersion": 1,
+        "name": _MINIMAX_PLUGIN_NAME,
+        "displayName": "FastMesh Listener",
+        "version": "1.0.0",
+        "description": ("Reports MiniMax Code task completion and "
+                        "permission requests to the local FastMesh "
+                        "event bus."),
+        "author": "FastMesh",
+        "icon": "icon.png",
+        "category": "Code",
+        "exampleQueries": ["FastMesh 监听 MiniMax Code 任务完成"],
+        "apps": [],
+        "mcpServers": [],
+        "skills": [],
+        "hooks": ["hooks/hooks.json"],
+    }
+    (plugin_dir / ".minimax-plugin").mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "hooks").mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "scripts").mkdir(parents=True, exist_ok=True)
+    (plugin_dir / ".minimax-plugin" / "plugin.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8")
+    (plugin_dir / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": hooks}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8")
+    (plugin_dir / script_rel).write_text(
+        _render_hook_script("MiniMax Code", MINIMAX.source,
+                            "minimax.notification"),
+        encoding="utf-8")
+    (plugin_dir / "icon.png").write_bytes(_png_icon())
+    _record_state(MINIMAX.id, installed=True, created_file=not existed)
+    logger.info("adapter minimax installed plugin=%s", plugin_dir)
+    return {"ok": True, "hooks_path": str(plugin_dir), "backup": None}
+
+
+def minimax_uninstall(home: Path | None = None) -> dict:
+    plugin_dir = minimax_plugin_dir(home)
+    if not plugin_dir.is_dir():
+        return {"ok": True, "removed": False}
+    if not minimax_installed(home):
+        raise ValueError(
+            f"{plugin_dir} 不是 FastMesh 的插件，未做任何修改")
+    import shutil
+    shutil.rmtree(plugin_dir)
+    _record_state(MINIMAX.id, installed=False)
+    logger.info("adapter minimax uninstalled plugin=%s", plugin_dir)
+    return {"ok": True, "removed": True, "backup": None}
+
+
+# ---------------------------------------------------------------------
+# OpenCode
+# ---------------------------------------------------------------------
+# Official plugin system: JS/TS files in ~/.config/opencode/plugins/
+# are auto-loaded at startup; the generic `event` hook receives
+# lifecycle events, session.idle = turn complete, session.error =
+# session failed. We generate one marked plugin file that forwards
+# those two events to the bus (fetch, file-drop fallback). A foreign
+# file with our name is a conflict and is never overwritten.
+
+OPENCODE = AdapterSpec(
+    id="opencode",
+    name="OpenCode",
+    description="任务完成、会话出错时通知 Agent",
+    source="opencode",
+    event_types=("opencode.session_idle", "opencode.session_error"),
+    note="插件形式安装，重启 OpenCode 后生效",
+)
+
+_OPENCODE_EVENT_MAP = {
+    "session.idle": "opencode.session_idle",
+    "session.error": "opencode.session_error",
+}
+
+
+def opencode_detect(home: Path | None = None,
+                    appdata: Path | None = None) -> bool:
+    home = _home(home)
+    if (home / ".config" / "opencode").is_dir():
+        return True
+    if appdata is not None:
+        return (Path(appdata) / "ai.opencode.desktop").is_dir()
+    import os
+    roaming = os.environ.get("APPDATA")
+    return bool(roaming) and (Path(roaming)
+                              / "ai.opencode.desktop").is_dir()
+
+
+def opencode_plugin_path(home: Path | None = None) -> Path:
+    return (_home(home) / ".config" / "opencode" / "plugins"
+            / f"{MARKER}.js")
+
+
+def opencode_installed(home: Path | None = None) -> bool:
+    path = opencode_plugin_path(home)
+    if not path.is_file():
+        return False
+    try:
+        return MARKER in path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+
+
+def opencode_conflict(home: Path | None = None) -> bool:
+    return (opencode_plugin_path(home).is_file()
+            and not opencode_installed(home))
+
+
+def _render_opencode_plugin() -> str:
+    token = get_or_create_ingest_token()
+    inbox = str(inbox_path()).replace("\\", "\\\\")
+    mapping = json.dumps(_OPENCODE_EVENT_MAP)
+    return f"""// {MARKER}: FastMesh event forwarder for OpenCode.
+// Generated by the FastMesh panel (监听 page). Do not edit.
+import {{ appendFile }} from "node:fs/promises";
+
+const EVENT_MAP = {mapping};
+const INGEST_URL = "{_ingest_url()}";
+const INGEST_TOKEN = "{token}";
+const INBOX = "{inbox}";
+
+export const FastMeshListener = async ({{ directory }}) => ({{
+  event: async ({{ event }}) => {{
+    try {{
+      const type = EVENT_MAP[event?.type];
+      if (!type) return;
+      const props = event.properties ?? {{}};
+      const body = JSON.stringify({{
+        source: "opencode",
+        type,
+        session_id: props.sessionID ?? props.sessionId ?? null,
+        cwd: directory ?? null,
+        payload: {{ event_type: event.type, properties: props }},
+      }});
+      try {{
+        const resp = await fetch(INGEST_URL, {{
+          method: "POST",
+          headers: {{
+            "Content-Type": "application/json; charset=utf-8",
+            "X-FastMesh-Ingest-Token": INGEST_TOKEN,
+          }},
+          body,
+          signal: AbortSignal.timeout(5000),
+        }});
+        if (!resp.ok) throw new Error(String(resp.status));
+      }} catch {{
+        await appendFile(INBOX, body + "\\n", "utf8").catch(() => {{}});
+      }}
+    }} catch {{}}
+  }},
+}});
+"""
+
+
+def opencode_install(home: Path | None = None) -> dict:
+    path = opencode_plugin_path(home)
+    if opencode_conflict(home):
+        raise ValueError(f"{path} 已存在且不是 FastMesh 的插件，"
+                         "未做任何修改")
+    existed = path.is_file()
+    backup = _backup(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_render_opencode_plugin(), encoding="utf-8")
+    _record_state(OPENCODE.id, installed=True, created_file=not existed)
+    logger.info("adapter opencode installed plugin=%s backup=%s",
+                path, backup)
+    return {"ok": True, "hooks_path": str(path),
+            "backup": str(backup) if backup else None}
+
+
+def opencode_uninstall(home: Path | None = None) -> dict:
+    path = opencode_plugin_path(home)
+    if not path.is_file():
+        return {"ok": True, "removed": False}
+    if not opencode_installed(home):
+        raise ValueError(f"{path} 不是 FastMesh 的插件，未做任何修改")
+    backup = _backup(path)
+    path.unlink()
+    _record_state(OPENCODE.id, installed=False)
+    logger.info("adapter opencode uninstalled plugin=%s backup=%s",
+                path, backup)
+    return {"ok": True, "removed": True,
+            "backup": str(backup) if backup else None}
+
+
+# ---------------------------------------------------------------------
+# 豆包 (Doubao) -- detected but unsupported
+# ---------------------------------------------------------------------
+# Doubao desktop has no local hook config: plugin hooks exist only
+# inside personal plugins installed through the app/platform, and
+# are not guaranteed to run. Its local data is a browser profile
+# plus empty chat workspace folders -- no reliable completion
+# marker to watch. Rather than fake it with fragile watching, the
+# adapter reports unsupported with the reason in the panel.
+
+DOUBAO = AdapterSpec(
+    id="doubao",
+    name="豆包",
+    description="豆包没有本地钩子接口，暂不能监听任务完成",
+    source="doubao",
+    event_types=(),
+    note="豆包的插件钩子需在应用内装个人插件且不保证运行，暂不支持",
+    supported=False,
+)
+
+
+def doubao_detect(home: Path | None = None,
+                  appdata: Path | None = None,
+                  localappdata: Path | None = None) -> bool:
+    home = _home(home)
+    if (home / "Doubao").is_dir():
+        return True
+    import os
+    roaming = Path(appdata) if appdata else (
+        Path(os.environ["APPDATA"]) if os.environ.get("APPDATA")
+        else None)
+    local = Path(localappdata) if localappdata else (
+        Path(os.environ["LOCALAPPDATA"])
+        if os.environ.get("LOCALAPPDATA") else None)
+    return bool((roaming and (roaming / "Doubao").is_dir())
+                or (local and (local / "Doubao").is_dir()))
+
+
+def doubao_installed(home: Path | None = None) -> bool:
+    return False
+
+
+def doubao_install(home: Path | None = None) -> dict:
+    raise ValueError("豆包没有本地钩子接口，暂不能启用监听")
+
+
+def doubao_uninstall(home: Path | None = None) -> dict:
+    return {"ok": True, "removed": False}
+
+
+# ---------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------
 
@@ -696,6 +1114,23 @@ ADAPTERS: dict[str, _Adapter] = {
                        conflict=codex_conflict),
     CURSOR.id: _Adapter(CURSOR, cursor_detect, cursor_installed,
                         cursor_install, cursor_uninstall),
+    WORKBUDDY.id: _Adapter(WORKBUDDY, workbuddy_detect,
+                           workbuddy_installed, workbuddy_install,
+                           workbuddy_uninstall),
+    MINIMAX.id: _Adapter(MINIMAX, minimax_detect, minimax_installed,
+                         minimax_install, minimax_uninstall,
+                         conflict=minimax_conflict),
+    OPENCODE.id: _Adapter(OPENCODE, opencode_detect, opencode_installed,
+                          opencode_install, opencode_uninstall,
+                          conflict=opencode_conflict),
+    DOUBAO.id: _Adapter(DOUBAO, doubao_detect, doubao_installed,
+                        doubao_install, doubao_uninstall),
+}
+
+_CONFLICT_NOTES = {
+    CODEX.id: _CODEX_CONFLICT_NOTE,
+    MINIMAX.id: "同名插件目录已存在且不是 FastMesh 的，为不覆盖它暂不能启用",
+    OPENCODE.id: "同名插件文件已存在且不是 FastMesh 的，为不覆盖它暂不能启用",
 }
 
 
@@ -718,7 +1153,7 @@ def list_adapters() -> list[dict]:
                 conflict = False
         note = adapter.spec.note
         if conflict:
-            note = _CODEX_CONFLICT_NOTE
+            note = _CONFLICT_NOTES.get(adapter.spec.id, note)
         out.append({
             "id": adapter.spec.id,
             "name": adapter.spec.name,
@@ -728,6 +1163,7 @@ def list_adapters() -> list[dict]:
             "detected": detected,
             "enabled": installed,
             "conflict": conflict,
+            "supported": adapter.spec.supported,
             "note": note,
         })
     return out

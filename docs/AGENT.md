@@ -63,7 +63,12 @@
 `source=trae-cn&type=trae.task_stop`（`trae.notification` 还会在
 等待主人确认时触发）、Claude Code `claude.task_stop` /
 `claude.notification`、Codex `codex.task_stop`、Cursor
-`cursor.task_stop`（payload 里 status 区分完成/中止/出错）。
+`cursor.task_stop`（payload 里 status 区分完成/中止/出错）、
+WorkBuddy `workbuddy.task_stop` / `workbuddy.notification`、
+MiniMax Code `minimax.task_stop` / `minimax.notification`
+（等待批准）、OpenCode `opencode.session_idle` /
+`opencode.session_error`。豆包没有本地钩子接口，适配器只报告
+暂不支持，不会产生事件。
 适配器在面板「监听」页开关。注意 Trae 只写 hooks.json 不生效：
 还要在 Trae 设置 > Hooks 里启用「已配置的 Hooks」（点安全警示
 的启用）并选「本地自动运行」，且只对之后新开的会话生效；

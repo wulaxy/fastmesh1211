@@ -168,6 +168,25 @@ config, and uninstall cleanly; the original hook JSON is kept in
   (`version: 1`) → `cursor.task_stop`, with `status`
   (completed/aborted/error) in the payload. Cursor reloads the
   file on save; restart Cursor if a change doesn't take.
+- WorkBuddy (`workbuddy`): Claude-Code-shaped `Stop` /
+  `Notification` hooks merged into `~/.workbuddy/settings.json` →
+  `workbuddy.task_stop` / `workbuddy.notification`. Hook config is
+  cached at startup: fully quit WorkBuddy (closing the window is
+  not quitting) and reopen it after toggling.
+- MiniMax Code (`minimax`): a generated local plugin package in
+  `~/.minimax/plugins/fastmesh1211-listener/` (manifest +
+  `hooks/hooks.json`) with `Stop` / `PermissionRequest` →
+  `minimax.task_stop` / `minimax.notification`. Local plugins are
+  discovered and enabled by default; changes apply from the next
+  turn. Disabling removes the package directory.
+- OpenCode (`opencode`): a generated global plugin file
+  `~/.config/opencode/plugins/fastmesh1211-hook.js` forwarding
+  `session.idle` / `session.error` → `opencode.session_idle` /
+  `opencode.session_error`. Restart OpenCode after toggling.
+- 豆包 Doubao (`doubao`): detected but `supported: false` — it has
+  no local hook mechanism (plugin hooks need an in-app personal
+  plugin install and are not guaranteed to run), so enabling is
+  refused with an explanation instead of faking events.
 
 To wait for a task: `GET /events/wait?source=trae-cn&type=trae.task_stop&timeout=300`
 (swap source/type per adapter).

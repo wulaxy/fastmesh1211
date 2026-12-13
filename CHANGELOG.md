@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.21 - 2026-12-13
+
+- Four more hook adapters: WorkBuddy (`~/.workbuddy/settings.json`
+  Stop + Notification; fully quit and reopen WorkBuddy after
+  toggling), MiniMax Code (local plugin package under
+  `~/.minimax/plugins/`, Stop + PermissionRequest), and OpenCode
+  (global plugin file in `~/.config/opencode/plugins/`,
+  `session.idle` / `session.error`). Events:
+  `workbuddy.task_stop` / `workbuddy.notification`,
+  `minimax.task_stop` / `minimax.notification`,
+  `opencode.session_idle` / `opencode.session_error`.
+- 豆包 (Doubao) is listed as detected-but-unsupported: it has no
+  local hook mechanism, so the panel switch is disabled with the
+  reason instead of pretending to listen.
+
 ## 0.10.20 - 2026-12-13
 
 - Three more hook adapters on the event bus: Claude Code
