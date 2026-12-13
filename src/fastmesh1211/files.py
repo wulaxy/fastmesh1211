@@ -240,13 +240,23 @@ def list_files(path: str = Query(...)):
     if not p.is_dir():
         raise HTTPException(status_code=404, detail="directory not found")
     entries = []
-    for e in sorted(p.iterdir(), key=lambda x: x.name):
+    # scandir: DirEntry caches type/stat from the directory read,
+    # so one stat per entry instead of is_dir()+stat() round-trips.
+    with os.scandir(p) as it:
+        dir_entries = sorted(it, key=lambda x: x.name)
+    for e in dir_entries:
         try:
             st = e.stat()
-            entries.append({"name": e.name, "is_dir": e.is_dir(),
+            entries.append({"name": e.name,
+                            "is_dir": e.is_dir(follow_symlinks=True),
                             "size": st.st_size, "mtime": st.st_mtime})
         except OSError:
-            entries.append({"name": e.name, "is_dir": e.is_dir(), "size": None, "mtime": None})
+            try:
+                is_dir = e.is_dir(follow_symlinks=True)
+            except OSError:
+                is_dir = False
+            entries.append({"name": e.name, "is_dir": is_dir,
+                            "size": None, "mtime": None})
     return {"path": str(p), "entries": entries}
 
 

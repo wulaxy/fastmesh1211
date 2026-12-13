@@ -79,8 +79,14 @@ class PanelApi:
 
     def get_state(self) -> dict:
         self._app.refresh_settings()
-        status = control.service_status(settings)
-        self._app.status = status
+        # The poll thread already probes service status every 2s;
+        # reuse it instead of a second HTTP probe on every panel
+        # refresh.  Start/stop/restart invalidate the cache first so
+        # their result is always freshly probed.
+        status = self._app.fresh_status()
+        if status is None:
+            status = control.service_status(settings)
+            self._app.set_status(status)
         return {
             "running": status["running"],
             "host": status["host"],
@@ -100,16 +106,19 @@ class PanelApi:
 
     def start_service(self) -> dict:
         result = control.start_service_detailed(settings)
+        self._app.invalidate_status()
         return {**self.get_state(), "ok": result["ok"],
                 "error": result.get("error")}
 
     def stop_service(self) -> dict:
         result = control.stop_service_detailed(settings)
+        self._app.invalidate_status()
         return {**self.get_state(), "ok": result["ok"],
                 "error": result.get("error")}
 
     def restart_service(self) -> dict:
         result = control.restart_service_detailed(settings)
+        self._app.invalidate_status()
         return {**self.get_state(), "ok": result["ok"],
                 "error": result.get("error")}
 
@@ -263,6 +272,8 @@ class PanelApi:
 class DesktopApp:
     def __init__(self, start_hidden: bool = False):
         self.status: dict = {"running": False}
+        self._status_at = 0.0
+        self._window_visible = not start_hidden
         self.exiting = False
         self._notified = False
         self._show_mtime = control.flag_mtime(settings, control.SHOW_FLAG)
@@ -278,6 +289,23 @@ class DesktopApp:
         self._config_mtime: float | None = None
         self._titlebar_styled = False
         self._icon_handles: dict[int, int] = {}
+
+    def set_status(self, status: dict) -> None:
+        import time
+
+        self.status = status
+        self._status_at = time.monotonic()
+
+    def fresh_status(self, max_age: float = 1.5) -> dict | None:
+        import time
+
+        if self._status_at and \
+                time.monotonic() - self._status_at < max_age:
+            return self.status
+        return None
+
+    def invalidate_status(self) -> None:
+        self._status_at = 0.0
 
     def refresh_settings(self) -> None:
         # Called on every panel refresh; only re-read the config
@@ -320,6 +348,7 @@ class DesktopApp:
             control.wait_healthy(settings, timeout=30)
 
     def show_window(self) -> None:
+        self._window_visible = True
         if self.window:
             self.window.show()
             self.window.restore()
@@ -328,6 +357,7 @@ class DesktopApp:
         if self.exiting or not self.tray_ok:
             return True
         self.window.hide()
+        self._window_visible = False
         if not self._notified:
             self._notified = True
             self.tray.notify("FastMesh", "已最小化到托盘，后台服务继续运行。")
@@ -362,7 +392,8 @@ class DesktopApp:
                             control.stop_service(settings)
                         else:
                             self.ensure_service()
-                        self.status = control.service_status(settings)
+                        self.set_status(
+                            control.service_status(settings))
                         last_status = time.monotonic()
                     elif event == "resume":
                         control.touch_flag(settings, control.RESUME_FLAG)
@@ -379,9 +410,12 @@ class DesktopApp:
                     self._ensure_mtime = ensure
                     self.ensure_service()
                 now = time.monotonic()
-                if now - last_status >= 2.0:
+                # Hidden in tray: 5s cadence is plenty for the tray
+                # menu state; visible panel keeps 2s freshness.
+                cadence = 2.0 if self._window_visible else 5.0
+                if now - last_status >= cadence:
                     last_status = now
-                    self.status = control.service_status(settings)
+                    self.set_status(control.service_status(settings))
                     self._style_titlebar()
             except Exception:
                 logger.exception("desktop poll failed")
@@ -913,7 +947,7 @@ function apply(s){
  if(document.activeElement!==ips&&ips.value!==ipsText)
   ips.value=ipsText;
 }
-async function refresh(){if(busy)return;
+async function refresh(){if(busy||document.hidden)return;
  try{apply(await api().get_state());}catch(e){}}
 const ACT_UI={start_service:['btn-start','正在启动…','已启动'],
  stop_service:['btn-stop','正在停止…','已停止'],
@@ -968,7 +1002,8 @@ function fmtUp(sec){sec=Math.max(0,Math.floor(sec));
  if(d)return d+' 天 '+h+' 小时';
  if(h)return h+' 小时 '+m+' 分';
  return m+' 分钟';}
-function tickUptime(){const t=(isRunning&&upBase!=null)
+function tickUptime(){if(document.hidden)return;
+ const t=(isRunning&&upBase!=null)
   ?fmtUp(upBase+(Date.now()-upAt)/1000):'—';
  setText('m-uptime',t);}
 function renderLog(){const q=document.getElementById('log-q').value.trim().toLowerCase();
@@ -994,6 +1029,8 @@ async function loadLog(){const t=await api().get_log();
  logLines=t?t.split(/\r?\n/).filter(x=>x.trim()):[];renderLog();}
 window.addEventListener('pywebviewready',()=>{refresh();
  setInterval(refresh,5000);setInterval(tickUptime,1000);});
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden){refresh();tickUptime();}});
 </script></body></html>"""
 
 for _name, _svg in _ICONS.items():

@@ -65,6 +65,31 @@ def test_bus_drains_inbox_fallback(bus, tmp_path):
     assert not inbox.exists() or inbox.stat().st_size == 0
 
 
+def test_bus_wait_wakes_on_ingest(bus):
+    bus.ingest({"source": "a", "type": "a.done", "payload": {}})
+    result = {}
+
+    def waiter():
+        t0 = time.monotonic()
+        result["events"] = bus.wait(since=1, timeout=5)
+        result["elapsed"] = time.monotonic() - t0
+
+    th = threading.Thread(target=waiter)
+    th.start()
+    time.sleep(0.1)
+    bus.ingest({"source": "a", "type": "a.done2", "payload": {}})
+    th.join(timeout=5)
+    assert [e["id"] for e in result["events"]] == [2]
+    # Condition wakeup, not 250ms polling.
+    assert result["elapsed"] < 0.35
+
+
+def test_bus_wait_timeout(bus):
+    t0 = time.monotonic()
+    assert bus.wait(since=0, timeout=0.3) == []
+    assert time.monotonic() - t0 >= 0.3
+
+
 def test_read_recent_newest_first(bus, tmp_path):
     for i in range(3):
         bus.ingest({"source": "trae-cn", "type": "trae.task_stop",

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.10.24 - 2026-12-13
+
+- Smoothness/performance round 2, all measured on the target PC.
+  `/system` 541ms -> ~5ms: CPU sampling no longer blocks 200ms
+  (non-blocking sampler, primed at startup) and top processes come
+  from one NtQuerySystemInformation call (~2ms) instead of psutil
+  opening ~250 processes individually (~350ms), psutil fallback
+  kept. `/events/wait` wakes on ingest via a condition variable
+  (~1ms) instead of 250ms polling (~200ms measured). First click
+  on the panel 监听 page no longer imports the FastAPI stack into
+  the GUI process (~0.4s stall): adapters/events routers are built
+  lazily in the service only. Audit/allowlist middleware is pure
+  ASGI instead of BaseHTTPMiddleware (per-request task + body
+  buffering). GUI/service startup drops urllib.request (~80ms),
+  secrets and ipaddress from eager imports; health probe is a raw
+  socket, pid checks use ctypes (psutil no longer enters the GUI
+  process). Panel refresh reuses the poll thread's status instead
+  of a second probe; start/stop feedback polls at 0.1s. Service
+  idle thread wakes 1s (0.5s while locked), control-state
+  heartbeat 4s. Bubble pill/halo renders are cached (dot blink no
+  longer re-renders + blurs every 0.45s). PNG screenshots use
+  compress_level 3 (lossless, ~16ms faster encode). Log/event
+  tails seek instead of reading whole files; file listing uses
+  scandir's cached stat.
+
 ## 0.10.23 - 2026-12-13
 
 - Removed the screen-edge ring. A full-screen layered window forced

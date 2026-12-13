@@ -666,6 +666,11 @@ class Overlay:
         pill = None
         halo_img = None
         frame_cache: dict = {}
+        # Pill+halo renders are ~2.7ms (4x supersample + Gaussian
+        # blur) and the white/red dot blink flips the key every
+        # 0.45s during takeover; cache by key so blinking and
+        # repeated states are free.
+        render_cache: dict = {}
         last_raise = time.monotonic()
         msg = wintypes.MSG()
         try:
@@ -698,14 +703,22 @@ class Overlay:
                            halo_name, sw)
                     if key != badge_key:
                         badge_key = key
-                        pill = _render_badge(display.text, dot,
-                                             idle=display.idle,
-                                             outline=outline)
-                        halo_img = None
-                        if halo_name in _HALO_COLORS:
-                            color, soft = _HALO_COLORS[halo_name]
-                            halo_img = _render_halo(
-                                pill.size[0], pill.size[1], color, soft)
+                        cached = render_cache.get(key)
+                        if cached is None:
+                            if len(render_cache) > 32:
+                                render_cache = {}
+                            pill = _render_badge(
+                                display.text, dot, idle=display.idle,
+                                outline=outline)
+                            halo_img = None
+                            if halo_name in _HALO_COLORS:
+                                color, soft = _HALO_COLORS[halo_name]
+                                halo_img = _render_halo(
+                                    pill.size[0], pill.size[1],
+                                    color, soft)
+                            render_cache[key] = (pill, halo_img)
+                        else:
+                            pill, halo_img = cached
                         badge.hit_rect = (PAD_X, PAD_Y,
                                           pill.size[0], pill.size[1])
                         badge.raise_topmost()

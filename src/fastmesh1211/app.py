@@ -11,10 +11,10 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from . import __version__
 from .activity import ActivityMiddleware
-from .adapters import router as adapters_router
+from .adapters import make_router as make_adapters_router
 from .core import logger, settings
 from .errors import error_body
-from .events import router as events_router
+from .events import make_router as make_events_router
 from .files import router as files_router
 from .gui import router as gui_router
 from .screenshot import router as screenshot_router
@@ -40,6 +40,58 @@ class SelectiveGZipMiddleware(GZipMiddleware):
             await self.app(scope, receive, send)
             return
         await super().__call__(scope, receive, send)
+
+
+class AuditAllowlistMiddleware:
+    """IP allowlist + audit log, pure ASGI.
+
+    This used to be @app.middleware("http") (Starlette
+    BaseHTTPMiddleware), which spawns a task + memory streams per
+    request and buffers response bodies — measurable overhead on
+    every call and a known stall risk for streaming responses.
+    Pure ASGI passes messages straight through.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        client = scope["client"][0] if scope.get("client") else ""
+        path = scope.get("path", "")
+        method = scope.get("method", "")
+        # Event ingest comes from hook scripts on this same machine,
+        # which may source from the bind address itself (not in the
+        # allowlist). It carries its own ingest token + rate limit.
+        if (settings.allowed_ips and client not in settings.allowed_ips
+                and path != "/events/ingest"):
+            # /health is probed by the desktop shell every few seconds
+            # from the same machine (not in the allowlist); logging
+            # each denial would flood the audit log.
+            if path != "/health":
+                logger.warning("audit deny ip=%s method=%s path=%s",
+                               client, method, path)
+            response = JSONResponse(status_code=403,
+                                    content=error_body(403, "forbidden"))
+            await response(scope, receive, send)
+            return
+        if path == "/health":
+            await self.app(scope, receive, send)
+            return
+        t0 = time.time()
+        query = scope.get("query_string", b"").decode("utf-8", "replace")
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                logger.info(
+                    "audit ip=%s method=%s path=%s%s status=%d ms=%d",
+                    client, method, path, redact_query(query),
+                    message["status"], int((time.time() - t0) * 1000))
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 def create_app() -> FastAPI:
@@ -69,37 +121,7 @@ def create_app() -> FastAPI:
         body["errors"] = detail
         return JSONResponse(status_code=422, content=body)
 
-    @app.middleware("http")
-    async def audit_and_allowlist(request: Request, call_next):
-        client = request.client.host if request.client else ""
-        t0 = time.time()
-        # Event ingest comes from hook scripts on this same machine,
-        # which may source from the bind address itself (not in the
-        # allowlist). It carries its own ingest token + rate limit.
-        if (settings.allowed_ips and client not in settings.allowed_ips
-                and request.url.path != "/events/ingest"):
-            # /health is probed by the desktop shell every few seconds
-            # from the same machine (not in the allowlist); logging
-            # each denial would flood the audit log.
-            if request.url.path != "/health":
-                logger.warning(
-                    "audit deny ip=%s method=%s path=%s",
-                    client, request.method, request.url.path)
-            return JSONResponse(status_code=403,
-                                content=error_body(403, "forbidden"))
-        response = await call_next(request)
-        if request.url.path == "/health":
-            return response
-        logger.info(
-            "audit ip=%s method=%s path=%s%s status=%d ms=%d",
-            client,
-            request.method,
-            request.url.path,
-            redact_query(request.url.query),
-            response.status_code,
-            int((time.time() - t0) * 1000),
-        )
-        return response
+    app.add_middleware(AuditAllowlistMiddleware)
 
     # Outermost: sees allowlist 403s too, and tracks each request
     # until its response body has fully streamed (bubble state).
@@ -116,8 +138,8 @@ def create_app() -> FastAPI:
     app.include_router(screenshot_router)
     app.include_router(gui_router)
     app.include_router(uia_router)
-    app.include_router(events_router)
-    app.include_router(adapters_router)
+    app.include_router(make_events_router())
+    app.include_router(make_adapters_router())
     return app
 
 

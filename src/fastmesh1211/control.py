@@ -12,15 +12,11 @@ dies, the service keeps running.
 """
 from __future__ import annotations
 
-import ipaddress
 import json
 import os
-import secrets
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from . import MODES, __version__, parse_mode  # noqa: F401  (re-exported)
@@ -136,12 +132,21 @@ def probe_health(settings: Settings, timeout: float = 2.0) -> bool:
     on the same machine, whose own address is usually not in the
     agent allowlist, so the allowlist middleware rejects the probe
     even though the service is up."""
-    url = f"http://{probe_host(settings.host)}:{settings.port}/health"
+    # Raw socket instead of urllib.request: importing urllib.request
+    # costs ~80ms and this module loads in both GUI and service at
+    # startup, while the probe itself is one tiny HTTP request.
+    import socket
+
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            return resp.status == 200
-    except urllib.error.HTTPError as exc:
-        return exc.code == 403
+        with socket.create_connection(
+                (probe_host(settings.host), settings.port),
+                timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\n"
+                         b"Connection: close\r\n\r\n")
+            data = sock.recv(128)
+        parts = data.split(b" ", 2)
+        return len(parts) > 1 and parts[1] in (b"200", b"403")
     except Exception:
         return False
 
@@ -156,16 +161,32 @@ def service_pid(settings: Settings) -> int | None:
 def pid_alive(pid: int | None) -> bool:
     if not pid:
         return False
-    try:
-        import psutil
-
-        return psutil.pid_exists(pid)
-    except Exception:
+    if sys.platform == "win32":
+        # ctypes instead of psutil: importing psutil into the GUI
+        # process (first panel refresh) costs ~45ms + several MB for
+        # what is one OpenProcess call.  PROCESS_QUERY_LIMITED_
+        # INFORMATION = 0x1000; STILL_ACTIVE = 259.
         try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong(0)
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return code.value == 259
+                return True
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
             return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 def service_status(settings: Settings) -> dict:
@@ -179,13 +200,7 @@ def service_status(settings: Settings) -> dict:
     uptime = None
     if running and isinstance(started_at, (int, float)):
         uptime = max(0.0, time.time() - started_at)
-    elif running and pid:
-        try:
-            import psutil
 
-            uptime = max(0.0, time.time() - psutil.Process(pid).create_time())
-        except Exception:
-            uptime = None
     return {
         "running": running,
         "pid": pid if pid_alive(pid) else None,
@@ -347,7 +362,7 @@ def stop_service_detailed(settings: Settings,
             clear_state(settings)
             return {"ok": True, "was_running": was_running, "pid": pid,
                     "error": None}
-        time.sleep(0.3)
+        time.sleep(0.1)
     if not probe_health(settings, timeout=1.0):
         clear_state(settings)
         return {"ok": True, "was_running": was_running, "pid": pid,
@@ -404,7 +419,7 @@ def wait_healthy(settings: Settings, timeout: float = 30.0) -> bool:
     while time.time() < deadline:
         if probe_health(settings, timeout=2.0):
             return True
-        time.sleep(0.5)
+        time.sleep(0.1)
     return False
 
 
@@ -444,6 +459,8 @@ def regenerate_token(settings: Settings) -> str:
     The old token stops working as soon as the service restarts;
     agents holding a copy must be updated.
     """
+    import secrets
+
     token = secrets.token_urlsafe(32)
     settings.ensure_dirs()
     if settings.token_file:
@@ -463,6 +480,8 @@ def validate_allowed_ips(text: str) -> list[str]:
     separated). Raises ValueError with the offending entry."""
     entries = [e.strip() for chunk in text.replace(",", "\n").splitlines()
                for e in chunk.split() if e.strip()]
+    import ipaddress
+
     for entry in entries:
         try:
             ipaddress.ip_address(entry)
@@ -584,11 +603,25 @@ def format_uptime(seconds: float | None) -> str:
 def tail_log(settings: Settings, lines: int = 200) -> str:
     path = settings.log_dir / "agent.log"
     try:
-        # Logs rotate at 2MB; reading the whole file is fine.
-        text = path.read_text(encoding="utf-8", errors="replace")
+        # Logs rotate at 2MB; seek to the tail window instead of
+        # reading + splitting the whole file on every panel open.
+        size = path.stat().st_size
+        window = 256 * 1024
+        while True:
+            start = max(0, size - window)
+            with path.open("rb") as fh:
+                fh.seek(start)
+                raw = fh.read()
+            text_lines = raw.decode(
+                "utf-8", errors="replace").splitlines()
+            if start == 0 or len(text_lines) > lines:
+                break
+            window *= 4
+        if start > 0 and text_lines:
+            text_lines = text_lines[1:]  # first line may be cut
     except OSError:
         return "（暂无日志）"
-    return "\n".join(text.splitlines()[-lines:])
+    return "\n".join(text_lines[-lines:])
 
 
 def icon_path() -> Path | None:

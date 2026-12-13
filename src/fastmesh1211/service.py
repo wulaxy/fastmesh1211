@@ -97,11 +97,19 @@ def _start_activity_runtime():
     def poll() -> None:
         config_mtime = 0.0
         last_publish = 0.0
-        while not stop_event.wait(0.5):
+        config_path = find_config_path()
+        while True:
+            # 0.5s cadence only while locked (tray-resume flag
+            # latency); 1s otherwise.  This thread runs for the
+            # service's whole life, so idle wakeups matter.
+            if stop_event.wait(0.5 if manager.is_locked() else 1.0):
+                break
             try:
                 # Panel toggles land in the config file; pick them up
                 # live instead of requiring a service restart.
-                path = find_config_path()
+                if config_path is None or not config_path.is_file():
+                    config_path = find_config_path()
+                path = config_path
                 mtime = path.stat().st_mtime if path else 0.0
                 if mtime != config_mtime:
                     config_mtime = mtime
@@ -120,8 +128,10 @@ def _start_activity_runtime():
                         logger.info("resume requested from tray")
                         manager.request_resume()
                 # Heartbeat so the tray can tell a live lock state
-                # from a stale file left by a dead service.
-                if time.time() - last_publish > 2.0:
+                # from a stale file left by a dead service (tray
+                # freshness window is 10s; 4s keeps a wide margin
+                # while halving idle file writes).
+                if time.time() - last_publish > 4.0:
                     last_publish = time.time()
                     state = manager.control_state()
                     state["updated_at"] = last_publish

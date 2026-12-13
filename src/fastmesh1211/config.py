@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import secrets
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -147,6 +146,7 @@ def load_settings(
     if not settings.token and settings.token_file and settings.token_file.is_file():
         settings.token = settings.token_file.read_text(encoding="utf-8").strip()
     if not settings.token and generate_token:
+        import secrets  # lazy: ~30ms import, only on first run
         settings.ensure_dirs()
         settings.token = secrets.token_urlsafe(32)
         settings.token_file.write_text(settings.token + "\n", encoding="utf-8")

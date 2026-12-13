@@ -136,16 +136,26 @@ def test_probe_health_down(tmp_path):
     assert status["host"] == "127.0.0.1"
 
 
-def test_probe_health_403_counts_as_running(tmp_path, monkeypatch):
-    import urllib.error
+def test_probe_health_403_counts_as_running(tmp_path):
+    import socket
+    import threading
 
     settings = make_settings(tmp_path)
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    settings.port = server.getsockname()[1]
 
-    def forbidden(url, timeout=None):
-        raise urllib.error.HTTPError(url, 403, "forbidden", None, None)
+    def serve():
+        conn, _ = server.accept()
+        conn.recv(4096)
+        conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+        conn.close()
+        server.close()
 
-    monkeypatch.setattr(control.urllib.request, "urlopen", forbidden)
-    assert control.probe_health(settings) is True
+    threading.Thread(target=serve, daemon=True).start()
+    assert control.probe_health(settings, timeout=2.0) is True
 
 
 def test_autostart_script_allows_parallel_wake(tmp_path):
@@ -321,6 +331,7 @@ def test_panel_api_surfaces_stop_result(monkeypatch):
     from fastmesh1211 import desktop
 
     api = desktop.PanelApi.__new__(desktop.PanelApi)
+    api._app = type("App", (), {"invalidate_status": lambda self: None})()
     monkeypatch.setattr(
         desktop.PanelApi, "get_state",
         lambda self: {"running": True, "pid": 111})

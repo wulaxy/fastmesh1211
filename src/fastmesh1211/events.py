@@ -30,10 +30,11 @@ import time
 from collections import deque
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-
+# No FastAPI import at module level: the desktop panel imports this
+# module (read_recent) in the GUI process, and dragging the whole
+# FastAPI stack in made the first click on the 监听 page stall for
+# ~0.4s.  The router is built by make_router() in the service only.
 from .core import logger, settings
-from .security import require_token
 
 MAX_EVENTS = 1000
 MAX_PAYLOAD_BYTES = 256 * 1024
@@ -79,6 +80,10 @@ class EventBus:
         self.data_dir = Path(data_dir) if data_dir else settings.data_dir
         self._events: deque[dict] = deque(maxlen=max_events)
         self._lock = threading.Lock()
+        # Long-poll waiters sleep here and are woken by ingest, so
+        # /events/wait returns within ~1ms of an event instead of
+        # polling every 250ms (measured ~200ms wake latency).
+        self._cond = threading.Condition(self._lock)
         self._next_id = 1
         self._loaded = False
 
@@ -168,6 +173,7 @@ class EventBus:
         self._events.append(event)
         if persist:
             self._append_file(event)
+        self._cond.notify_all()
         return event
 
     def ingest(self, raw: dict) -> dict:
@@ -175,16 +181,40 @@ class EventBus:
             self._drain_inbox()
             return self._ingest_locked(raw, persist=True)
 
+    def _query_locked(self, since: int, source: str | None,
+                      type: str | None, limit: int) -> list[dict]:
+        out = [e for e in self._events
+               if e["id"] > since
+               and (not source or e["source"] == source)
+               and (not type or e["type"] == type)]
+        return out[-max(1, min(limit, MAX_EVENTS)):]
+
     def query(self, *, since: int = 0, source: str | None = None,
               type: str | None = None, limit: int = 100) -> list[dict]:
         with self._lock:
             self._ensure_loaded()
             self._drain_inbox()
-            out = [e for e in self._events
-                   if e["id"] > since
-                   and (not source or e["source"] == source)
-                   and (not type or e["type"] == type)]
-            return out[-max(1, min(limit, MAX_EVENTS)):]
+            return self._query_locked(since, source, type, limit)
+
+    def wait(self, *, since: int = 0, source: str | None = None,
+             type: str | None = None, timeout: float = 60.0,
+             limit: int = 100) -> list[dict]:
+        """Block until an event newer than ``since`` exists or the
+        timeout passes.  Ingest wakes waiters immediately; the inbox
+        file-drop fallback is re-checked once a second (it has no
+        in-process signal)."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._cond:
+            self._ensure_loaded()
+            while True:
+                self._drain_inbox()
+                out = self._query_locked(since, source, type, limit)
+                if out:
+                    return out
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return []
+                self._cond.wait(timeout=min(remaining, 1.0))
 
     def latest_id(self) -> int:
         with self._lock:
@@ -204,8 +234,23 @@ def read_recent(data_dir: Path | None = None, limit: int = 30) -> list[dict]:
     if not path.is_file():
         return []
     try:
-        lines = path.read_text(encoding="utf-8",
-                               errors="replace").splitlines()
+        # The JSONL grows to 8MB before rotation; only the tail is
+        # needed, so seek instead of reading/parsing the whole file
+        # on every panel refresh.  Grow the window until it holds
+        # comfortably more lines than requested.
+        size = path.stat().st_size
+        window = 64 * 1024
+        while True:
+            start = max(0, size - window)
+            with path.open("rb") as fh:
+                fh.seek(start)
+                raw = fh.read()
+            lines = raw.decode("utf-8", errors="replace").splitlines()
+            if start == 0 or len(lines) > limit * 2:
+                break
+            window *= 4
+        if start > 0 and lines:
+            lines = lines[1:]  # first line may be cut mid-way
     except OSError:
         return []
     out = []
@@ -235,75 +280,93 @@ def _ingest_rate_limited(ip: str, now: float) -> bool:
         return len(hits) > INGEST_RATE_LIMIT
 
 
-async def require_ingest_token(
-    request: Request,
-    x_ingest_token: str | None = Header(
-        default=None, alias="X-FastMesh-Ingest-Token"),
-) -> None:
-    ip = request.client.host if request.client else ""
-    if _ingest_rate_limited(ip, time.monotonic()):
-        raise HTTPException(status_code=429,
-                            detail="event ingest rate limit exceeded")
-    expected = get_or_create_ingest_token()
-    if (not x_ingest_token
-            or not secrets.compare_digest(x_ingest_token, expected)):
-        raise HTTPException(status_code=401, detail="unauthorized")
+def make_router():
+    """FastAPI router (service process only; see module import note)."""
+    from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
+    from .security import require_token
 
-router = APIRouter()
+    async def require_ingest_token(
+        request: Request,
+        x_ingest_token: str | None = Header(
+            default=None, alias="X-FastMesh-Ingest-Token"),
+    ) -> None:
+        ip = request.client.host if request.client else ""
+        if _ingest_rate_limited(ip, time.monotonic()):
+            raise HTTPException(status_code=429,
+                                detail="event ingest rate limit exceeded")
+        expected = get_or_create_ingest_token()
+        if (not x_ingest_token
+                or not secrets.compare_digest(x_ingest_token, expected)):
+            raise HTTPException(status_code=401, detail="unauthorized")
 
+    # Nested functions + postponed annotations: FastAPI resolves
+    # `Request` from module globals, where it deliberately does not
+    # exist (no FastAPI at import time).  Pin the real class.
+    require_ingest_token.__annotations__["request"] = Request
 
-@router.post("/events/ingest", dependencies=[Depends(require_ingest_token)])
-async def ingest_event(request: Request):
-    body = await request.body()
-    if len(body) > MAX_PAYLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="event too large")
-    try:
-        raw = json.loads(body or b"{}")
-    except ValueError:
-        raise HTTPException(status_code=400,
-                            detail="event body must be JSON") from None
-    if not isinstance(raw, dict):
-        raise HTTPException(status_code=400,
-                            detail="event body must be a JSON object")
-    source, etype = raw.get("source"), raw.get("type")
-    if not (isinstance(source, str) and _NAME_RE.match(source)):
-        raise HTTPException(status_code=400, detail="invalid event source")
-    if not (isinstance(etype, str) and _NAME_RE.match(etype)):
-        raise HTTPException(status_code=400, detail="invalid event type")
-    if raw.get("payload") is not None and not isinstance(raw["payload"], dict):
-        raise HTTPException(status_code=400,
-                            detail="event payload must be an object")
-    event = bus.ingest(raw)
-    logger.info("event id=%d source=%s type=%s",
-                event["id"], event["source"], event["type"])
-    return {"ok": True, "id": event["id"]}
+    router = APIRouter()
 
+    @router.post("/events/ingest",
+                 dependencies=[Depends(require_ingest_token)])
+    async def ingest_event(request: Request):
+        body = await request.body()
+        if len(body) > MAX_PAYLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="event too large")
+        try:
+            raw = json.loads(body or b"{}")
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="event body must be JSON") from None
+        if not isinstance(raw, dict):
+            raise HTTPException(
+                status_code=400,
+                detail="event body must be a JSON object")
+        source, etype = raw.get("source"), raw.get("type")
+        if not (isinstance(source, str) and _NAME_RE.match(source)):
+            raise HTTPException(status_code=400,
+                                detail="invalid event source")
+        if not (isinstance(etype, str) and _NAME_RE.match(etype)):
+            raise HTTPException(status_code=400,
+                                detail="invalid event type")
+        if raw.get("payload") is not None and \
+                not isinstance(raw["payload"], dict):
+            raise HTTPException(status_code=400,
+                                detail="event payload must be an object")
+        event = bus.ingest(raw)
+        logger.info("event id=%d source=%s type=%s",
+                    event["id"], event["source"], event["type"])
+        return {"ok": True, "id": event["id"]}
 
-@router.get("/events", dependencies=[Depends(require_token)])
-def list_events(since: int = Query(default=0, ge=0),
-                source: str | None = None,
-                type: str | None = None,
-                limit: int = Query(default=100, ge=1, le=MAX_EVENTS)):
-    events = bus.query(since=since, source=source, type=type, limit=limit)
-    return {"events": events, "latest_id": bus.latest_id()}
+    ingest_event.__annotations__["request"] = Request
 
+    @router.get("/events", dependencies=[Depends(require_token)])
+    def list_events(since: int = Query(default=0, ge=0),
+                    source: str | None = None,
+                    type: str | None = None,
+                    limit: int = Query(default=100, ge=1, le=MAX_EVENTS)):
+        events = bus.query(since=since, source=source, type=type,
+                           limit=limit)
+        return {"events": events, "latest_id": bus.latest_id()}
 
-@router.get("/events/wait", dependencies=[Depends(require_token)])
-async def wait_events(since: int = Query(default=0, ge=0),
-                      source: str | None = None,
-                      type: str | None = None,
-                      timeout: float = Query(default=60.0, ge=0, le=300)):
-    """Long-poll: return as soon as an event newer than ``since``
-    exists, else after ``timeout`` seconds with an empty list.
-    Pass the last seen id as ``since``; since=0 waits for the next
-    event after the current latest."""
-    if since == 0:
-        since = bus.latest_id()
-    deadline = time.monotonic() + timeout
-    while True:
-        events = bus.query(since=since, source=source, type=type)
-        if events or time.monotonic() >= deadline:
-            return {"events": events, "latest_id": bus.latest_id(),
-                    "timed_out": not events}
-        await asyncio.sleep(0.25)
+    @router.get("/events/wait", dependencies=[Depends(require_token)])
+    async def wait_events(since: int = Query(default=0, ge=0),
+                          source: str | None = None,
+                          type: str | None = None,
+                          timeout: float = Query(default=60.0, ge=0,
+                                                 le=300)):
+        """Long-poll: return as soon as an event newer than ``since``
+        exists, else after ``timeout`` seconds with an empty list.
+        Pass the last seen id as ``since``; since=0 waits for the next
+        event after the current latest.  Woken by ingest directly
+        (condition variable), not by polling."""
+        if since == 0:
+            since = bus.latest_id()
+        events = await asyncio.to_thread(
+            bus.wait, since=since, source=source, type=type,
+            timeout=timeout)
+        return {"events": events, "latest_id": bus.latest_id(),
+                "timed_out": not events}
+
+    return router

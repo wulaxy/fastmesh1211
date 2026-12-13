@@ -41,11 +41,12 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
-
+# No FastAPI import at module level: the desktop panel imports this
+# module (list_adapters/set_adapter) in the GUI process, and dragging
+# the FastAPI stack in made the first click on the 监听 page stall
+# for ~0.4s.  The router is built by make_router() in the service.
 from .core import logger, settings
 from .events import get_or_create_ingest_token, inbox_path
-from .security import require_token
 
 # Marker embedded in every hook command we install, so install /
 # uninstall can find exactly our entries and nothing else.
@@ -1177,31 +1178,38 @@ def set_adapter(adapter_id: str, enabled: bool) -> dict:
     return {**result, "id": adapter_id, "enabled": bool(enabled)}
 
 
-router = APIRouter()
 
+def make_router():
+    """FastAPI router (service process only; see module import note)."""
+    from fastapi import APIRouter, Depends, HTTPException
 
-@router.get("/events/adapters", dependencies=[Depends(require_token)])
-def adapters_list():
-    return {"adapters": list_adapters()}
+    from .security import require_token
 
+    router = APIRouter()
 
-@router.post("/events/adapters/{adapter_id}/enable",
-             dependencies=[Depends(require_token)])
-def adapter_enable(adapter_id: str):
-    return _set(adapter_id, True)
+    @router.get("/events/adapters", dependencies=[Depends(require_token)])
+    def adapters_list():
+        return {"adapters": list_adapters()}
 
+    @router.post("/events/adapters/{adapter_id}/enable",
+                 dependencies=[Depends(require_token)])
+    def adapter_enable(adapter_id: str):
+        return _set(adapter_id, True)
 
-@router.post("/events/adapters/{adapter_id}/disable",
-             dependencies=[Depends(require_token)])
-def adapter_disable(adapter_id: str):
-    return _set(adapter_id, False)
+    @router.post("/events/adapters/{adapter_id}/disable",
+                 dependencies=[Depends(require_token)])
+    def adapter_disable(adapter_id: str):
+        return _set(adapter_id, False)
 
+    def _set(adapter_id: str, enabled: bool) -> dict:
+        try:
+            return set_adapter(adapter_id, enabled)
+        except KeyError:
+            raise HTTPException(
+                status_code=404,
+                detail=f"unknown adapter: {adapter_id}") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400,
+                                detail=str(exc)) from None
 
-def _set(adapter_id: str, enabled: bool) -> dict:
-    try:
-        return set_adapter(adapter_id, enabled)
-    except KeyError:
-        raise HTTPException(status_code=404,
-                            detail=f"unknown adapter: {adapter_id}") from None
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return router
