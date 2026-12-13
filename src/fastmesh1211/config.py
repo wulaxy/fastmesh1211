@@ -87,6 +87,9 @@ class Settings:
     # Let the Agent pop an allow/deny dialog to request resuming
     # while paused (bubble is invisible in remote-desktop capture).
     resume_request: bool = True
+    # Panel checks GitHub Releases for a newer version on open
+    # (throttled, silent on failure); never auto-downloads.
+    auto_update_check: bool = True
 
     def __post_init__(self) -> None:
         if not str(self.data_dir).strip() or str(self.data_dir) == '.':
@@ -146,6 +149,7 @@ def load_settings(
         overlay_badge=bool(raw.get('overlay_badge', True)),
         takeover_pause=bool(raw.get('takeover_pause', True)),
         resume_request=bool(raw.get('resume_request', True)),
+        auto_update_check=bool(raw.get('auto_update_check', True)),
     )
     if not settings.token and settings.token_file and settings.token_file.is_file():
         settings.token = settings.token_file.read_text(encoding="utf-8").strip()

@@ -115,6 +115,19 @@ def _check_events() -> str:
     return "event bus + trae-cn adapter + panel page ok"
 
 
+def _check_update() -> str:
+    # Update check is lazily imported on panel click; a bundle
+    # missing it would only fail when the user checks for updates.
+    from . import update
+    from .desktop import PANEL_HTML
+
+    if update.parse_version("v0.10.26") != (0, 10, 26):
+        raise RuntimeError("update version parsing broken")
+    if "upd-banner" not in PANEL_HTML:
+        raise RuntimeError("panel update banner missing")
+    return "update check module + panel banner ok"
+
+
 def _check_icon() -> str:
     from .control import icon_path
 
@@ -132,6 +145,7 @@ CHECKS = (
     ("uia", _check_uia),
     ("service", _check_service_imports),
     ("events", _check_events),
+    ("update", _check_update),
     ("icon", _check_icon),
 )
 

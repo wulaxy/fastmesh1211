@@ -67,6 +67,8 @@ class PanelApi:
         # autostart_enabled() spawns schtasks (~30ms); the panel
         # refreshes every 5s, so cache it and invalidate on toggle.
         self._autostart_cache: tuple[float, bool] | None = None
+        # Update download progress, polled by JS while downloading.
+        self._update_progress: dict = {"state": "idle"}
 
     def _autostart(self) -> bool:
         import time
@@ -101,6 +103,7 @@ class PanelApi:
             "overlay_badge": settings.overlay_badge,
             "takeover_pause": settings.takeover_pause,
             "resume_request": settings.resume_request,
+            "auto_update_check": settings.auto_update_check,
             "token_masked": control.mask_token(settings.token),
             "allowed_ips": sorted(settings.allowed_ips),
         }
@@ -262,6 +265,79 @@ class PanelApi:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "path": str(out)}
 
+    def set_auto_update(self, enabled: bool) -> dict:
+        settings.auto_update_check = bool(enabled)
+        control.save_config(settings,
+                            {"auto_update_check": bool(enabled)})
+        return {"ok": True}
+
+    def check_update(self, force: bool = False) -> dict:
+        # Lazy import: update.py pulls urllib.request (~80ms) and
+        # must not slow panel startup; first check pays it once.
+        from . import update
+
+        return update.check(__version__, settings.data_dir,
+                            force=bool(force))
+
+    def skip_update(self, version: str) -> dict:
+        from . import update
+
+        update.skip(settings.data_dir, str(version or ""))
+        return {"ok": True}
+
+    def get_update_progress(self) -> dict:
+        return dict(self._update_progress)
+
+    def download_update(self) -> dict:
+        """User clicked 下载并安装: download, verify SHA-256, then
+        launch the installer normally (never silent).  JS polls
+        get_update_progress() meanwhile."""
+        from . import update
+
+        if self._update_progress.get("state") == "downloading":
+            return {"ok": False, "error": "正在下载中"}
+        self._update_progress = {"state": "downloading",
+                                 "done": 0, "total": 0}
+        downloads = Path.home() / "Downloads"
+        dest_dir = downloads if downloads.is_dir() else settings.data_dir
+
+        def progress(done: int, total: int) -> None:
+            self._update_progress = {"state": "downloading",
+                                     "done": done, "total": total}
+
+        try:
+            path = update.download_installer(
+                settings.data_dir, dest_dir, progress=progress)
+        except Exception as exc:
+            self._update_progress = {"state": "error",
+                                     "error": str(exc)}
+            return {"ok": False, "error": str(exc)}
+        self._update_progress = {"state": "done", "path": str(path)}
+        try:
+            if sys.platform == "win32":
+                os.startfile(path)  # noqa: S606 - verified installer
+            else:
+                subprocess.Popen([str(path)])
+        except Exception as exc:
+            return {"ok": False,
+                    "error": f"已下载到 {path}，但启动安装程序失败：{exc}"}
+        return {"ok": True, "path": str(path)}
+
+    def get_recent_events(self, limit: int = 5) -> dict:
+        from . import events
+
+        recent = []
+        for event in events.read_recent(settings.data_dir,
+                                        limit=int(limit)):
+            payload = event.get("payload") or {}
+            recent.append({
+                "ts": event.get("ts"),
+                "type": event.get("type"),
+                "cwd": event.get("cwd"),
+                "notification_type": payload.get("notification_type"),
+            })
+        return {"events": recent}
+
     def open_url(self, which: str) -> dict:
         url = {"repo": REPO_URL, "docs": API_DOC_URL}.get(which)
         if url:
@@ -331,6 +407,7 @@ class DesktopApp:
             settings.overlay_badge = fresh.overlay_badge
             settings.takeover_pause = fresh.takeover_pause
             settings.resume_request = fresh.resume_request
+            settings.auto_update_check = fresh.auto_update_check
             if fresh.config_path:
                 settings.config_path = fresh.config_path
         except Exception:
@@ -559,6 +636,9 @@ _ICONS = {
     "shield": _icon('<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01'
                     'C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72'
                     'a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>'),
+    "download": _icon('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
+                      '<polyline points="7 10 12 15 17 10"/>'
+                      '<line x1="12" y1="15" x2="12" y2="3"/>'),
     "bell": _icon('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/>'
                   '<path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>'),
 }
@@ -567,106 +647,161 @@ PANEL_HTML = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>FastMesh</title>
 <style>
+:root{--ink:#0f172a;--body:#334155;--muted:#52637a;--faint:#64748b;
+ --line:#e8eef5;--blue:#2563eb;--blue-dark:#1d4ed8;--blue-soft:#eff6ff}
 *{box-sizing:border-box;margin:0;padding:0}
-body{font-family:"Microsoft YaHei UI",system-ui,sans-serif;background:#f8fafc;
- color:#0f172a;display:flex;height:100vh;overflow:hidden;font-size:14px}
-aside{width:200px;background:#fff;border-right:1px solid #e2e8f0;
- display:flex;flex-direction:column;padding:20px 12px;flex-shrink:0}
-.logo{font-size:18px;font-weight:700;padding:0 10px}
-.ver{color:#64748b;font-size:12px;padding:2px 10px 18px}
-nav{display:flex;flex-direction:column;gap:4px}
+body{font-family:"Microsoft YaHei UI",system-ui,sans-serif;background:#fbfcfe;
+ color:var(--ink);display:flex;height:100vh;overflow:hidden;font-size:14px}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:5px;
+ border:3px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:#94a3b8;border:3px solid transparent;
+ background-clip:padding-box}
+::-webkit-scrollbar-track{background:transparent}
+aside{width:188px;background:#fff;border-right:1px solid var(--line);
+ display:flex;flex-direction:column;padding:22px 12px 16px;flex-shrink:0}
+.logo{font-size:17px;font-weight:700;padding:0 10px 20px;letter-spacing:.01em}
+nav{display:flex;flex-direction:column;gap:2px}
 nav button{display:flex;align-items:center;gap:10px;padding:9px 12px;border:0;
- border-radius:9px;background:transparent;color:#334155;font:inherit;
+ border-radius:9px;background:transparent;color:var(--body);font:inherit;
  cursor:pointer;text-align:left}
 nav button svg{width:18px;height:18px;flex-shrink:0}
 nav button:hover{background:#f1f5f9}
-nav button.active{background:#eff6ff;color:#2563eb;font-weight:600}
+nav button.active{background:var(--blue-soft);color:var(--blue);font-weight:600}
+nav button:focus-visible,.exit:focus-visible,.link:focus-visible{
+ outline:2px solid #93c5fd;outline-offset:1px}
 .exit{margin-top:auto;display:flex;align-items:center;gap:10px;padding:9px 12px;
- border:0;border-radius:9px;background:transparent;color:#64748b;font:inherit;
- cursor:pointer;text-align:left}
+ border:0;border-radius:9px;background:transparent;color:var(--faint);
+ font:inherit;cursor:pointer;text-align:left}
 .exit svg{width:18px;height:18px}
 .exit:hover{background:#fef2f2;color:#dc2626}
-main{flex:1;padding:28px 32px;overflow-y:auto}
+main{flex:1;padding:30px 36px;overflow-y:auto}
+.wrap{max-width:760px;margin:0 auto}
 .page{display:none}.page.active{display:block}
-h1{font-size:20px;margin-bottom:20px}
-.card{background:#fff;border:1px solid #e6edf5;border-radius:16px;
- box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px -16px rgba(37,99,235,.18);
- padding:24px;margin-bottom:16px}
-.status{display:flex;align-items:center;gap:12px}
-.dot{width:11px;height:11px;border-radius:50%;background:#cbd5e1;flex-shrink:0;
+h1{font-size:19px;font-weight:650;margin-bottom:22px}
+.sect{margin-bottom:30px}
+.sect>h2{font-size:12px;font-weight:600;color:var(--faint);
+ letter-spacing:.08em;margin-bottom:4px}
+.sect-head{display:flex;align-items:center;justify-content:space-between;
+ margin-bottom:4px}
+.sect-head h2{font-size:12px;font-weight:600;color:var(--faint);
+ letter-spacing:.08em}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px;
+ padding:14px 2px;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.label{font-weight:600;display:flex;align-items:center;gap:8px}
+.label svg{width:17px;height:17px;color:var(--blue)}
+.sub{color:var(--muted);font-size:12.5px;margin-top:3px;line-height:1.55}
+.hint{color:var(--muted);font-size:12.5px;line-height:1.65;margin-top:14px}
+/* overview status */
+.status{display:flex;align-items:center;gap:11px;padding:2px 2px 0}
+.dot{width:10px;height:10px;border-radius:50%;background:#cbd5e1;flex-shrink:0;
  transition:background .25s,box-shadow .25s}
-.dot.on{background:#22c55e;box-shadow:0 0 0 5px #dcfce7}
-.dot.busy{background:#f59e0b;box-shadow:0 0 0 5px #fef3c7;
+.dot.on{background:#22c55e;box-shadow:0 0 0 4px #dcfce7}
+.dot.busy{background:#f59e0b;box-shadow:0 0 0 4px #fef3c7;
  animation:pulse 1s ease-in-out infinite}
-@keyframes pulse{50%{box-shadow:0 0 0 8px rgba(245,158,11,.12)}}
-.status b{font-size:22px;font-weight:650;letter-spacing:.01em}
-.pid{margin-left:auto;color:#94a3b8;font-size:12px;background:#f8fafc;
- border:1px solid #eef2f7;border-radius:999px;padding:3px 10px;
+@keyframes pulse{50%{box-shadow:0 0 0 7px rgba(245,158,11,.12)}}
+.status b{font-size:18px;font-weight:650}
+.pid{margin-left:auto;color:var(--faint);font-size:12px;
  font-variant-numeric:tabular-nums}
-.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:22px}
-.metric{background:linear-gradient(180deg,#fbfdff,#f6f9fd);
- border:1px solid #e6edf5;border-radius:12px;padding:14px 16px;min-width:0}
-.metric span{display:block;color:#8494a7;font-size:12px;letter-spacing:.06em;
- margin-bottom:6px}
-.metric strong{font-size:16px;font-weight:600;white-space:nowrap;
+.meta{display:flex;flex-wrap:wrap;gap:8px 26px;padding:14px 2px 0;
+ color:var(--muted);font-size:13px}
+.meta .k{color:var(--faint);margin-right:7px}
+.meta .v{color:var(--ink);font-weight:550;
  font-variant-numeric:tabular-nums}
-.metric strong.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;
- font-size:14.5px;font-weight:550}
-.btns{display:flex;gap:10px;margin-top:22px}
-button.btn{display:inline-flex;align-items:center;gap:7px;padding:10px 20px;
+.meta .v.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;
+ font-size:12.5px}
+.upd-link{color:var(--blue);cursor:pointer;font-weight:550}
+.upd-link:hover{text-decoration:underline}
+.upd-link:focus-visible{outline:2px solid #93c5fd;outline-offset:2px;
+ border-radius:4px}
+.btns{display:flex;gap:10px;margin-top:20px}
+button.btn{display:inline-flex;align-items:center;gap:7px;padding:9px 18px;
  border-radius:10px;border:1px solid #dbe4ef;background:#fff;color:#1e293b;
  font:inherit;font-weight:550;cursor:pointer;
- transition:background .15s,border-color .15s,box-shadow .15s,transform .05s}
+ transition:background .15s,border-color .15s}
 button.btn svg{width:16px;height:16px}
-button.btn:hover:not(:disabled){background:#f4f8fd;border-color:#c3d5ec;
- box-shadow:0 2px 8px -4px rgba(37,99,235,.35)}
+button.btn:hover:not(:disabled){background:#f4f8fd;border-color:#c3d5ec}
 button.btn:active:not(:disabled){transform:scale(.98)}
-button.btn:focus-visible{outline:none;border-color:#2563eb;
+button.btn:focus-visible{outline:none;border-color:var(--blue);
  box-shadow:0 0 0 3px #dbeafe}
-button.btn.primary{background:linear-gradient(180deg,#2f6df0,#2563eb);
- border-color:#2563eb;color:#fff;
- box-shadow:0 4px 14px -6px rgba(37,99,235,.6)}
-button.btn.primary:hover:not(:disabled){background:linear-gradient(180deg,#2a63dd,#1d4ed8);
- border-color:#1d4ed8}
+button.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+button.btn.primary:hover:not(:disabled){background:var(--blue-dark);
+ border-color:var(--blue-dark)}
 button.btn.danger:hover:not(:disabled){background:#fef2f2;border-color:#fecaca;
- color:#dc2626;box-shadow:0 2px 8px -4px rgba(220,38,38,.3)}
-button.btn:disabled{opacity:.45;cursor:default;box-shadow:none}
+ color:#dc2626}
+button.btn:disabled{background:#eef2f7;border-color:#e2e8f0;color:#94a3b8;
+ cursor:default;box-shadow:none}
+button.btn.small{padding:6px 13px;font-size:13px;border-radius:8px}
+button.btn.ghost{border-color:transparent;background:transparent;
+ color:var(--muted)}
+button.btn.ghost:hover:not(:disabled){background:#eef2f7;border-color:transparent}
 button.btn .spinner{display:none;width:15px;height:15px;border-radius:50%;
- border:2px solid rgba(37,99,235,.25);border-top-color:#2563eb;
+ border:2px solid rgba(37,99,235,.25);border-top-color:var(--blue);
  animation:spin .7s linear infinite}
 button.btn.primary .spinner{border-color:rgba(255,255,255,.35);
  border-top-color:#fff}
 button.btn.loading .spinner{display:block}
 button.btn.loading svg{display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
-.hint{color:#a3b1c2;font-size:12px;margin-top:16px}
-.row{display:flex;align-items:center;justify-content:space-between;gap:16px}
-.row+.row{margin-top:20px;padding-top:20px;border-top:1px solid #f1f5f9}
-.label{font-weight:600;display:flex;align-items:center;gap:8px}
-.label svg{width:17px;height:17px;color:#2563eb}
-.sub{color:#64748b;font-size:12px;margin-top:3px}
-.switch{position:relative;width:46px;height:26px;flex-shrink:0;cursor:pointer}
-.switch input{display:none}
-.switch i{position:absolute;inset:0;background:#cbd5e1;border-radius:999px;
- transition:.15s}
-.switch i:before{content:"";position:absolute;width:20px;height:20px;left:3px;
+/* update banner */
+#upd-banner{display:none;background:var(--blue-soft);border:1px solid #dbeafe;
+ border-radius:12px;padding:14px 16px;margin-bottom:22px}
+#upd-banner.show{display:block}
+#upd-banner .t{font-weight:650;display:flex;align-items:center;gap:8px}
+#upd-banner .t svg{width:16px;height:16px;color:var(--blue)}
+#upd-notes{color:var(--muted);font-size:12.5px;line-height:1.6;margin-top:5px;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+#upd-actions{display:flex;gap:8px;margin-top:11px;align-items:center}
+#upd-progress{display:none;margin-top:11px;color:var(--muted);font-size:12.5px}
+#upd-bar{height:4px;background:#dbeafe;border-radius:2px;margin-top:7px;
+ overflow:hidden}
+#upd-bar i{display:block;height:100%;width:0;background:var(--blue);
+ border-radius:2px;transition:width .3s}
+/* switches */
+.switch{position:relative;width:44px;height:25px;flex-shrink:0;cursor:pointer}
+.switch input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
+.switch i{position:absolute;inset:0;background:#d3dce6;border-radius:999px;
+ transition:.15s;pointer-events:none}
+.switch i:before{content:"";position:absolute;width:19px;height:19px;left:3px;
  top:3px;background:#fff;border-radius:50%;transition:.15s;
- box-shadow:0 1px 3px rgba(0,0,0,.2)}
-.switch input:checked+i{background:#2563eb}
-.switch input:checked+i:before{transform:translateX(20px)}
-.token{font-family:Consolas,monospace;background:#f1f5f9;border:1px solid #e2e8f0;
- border-radius:8px;padding:8px 14px;color:#0f172a}
-textarea{width:100%;height:96px;border:1px solid #e2e8f0;border-radius:10px;
- padding:10px 12px;font-family:Consolas,monospace;font-size:13px;color:#0f172a;
- background:#fff;resize:vertical;outline:none}
-textarea:focus{border-color:#2563eb;box-shadow:0 0 0 3px #dbeafe}
+ box-shadow:0 1px 3px rgba(15,23,42,.25)}
+.switch input:checked+i{background:var(--blue)}
+.switch input:checked+i:before{transform:translateX(19px)}
+.switch input:focus-visible+i{box-shadow:0 0 0 3px #bfdbfe}
+.switch input:disabled{cursor:not-allowed}
+.switch input:disabled+i{background:repeating-linear-gradient(45deg,
+ #e6ecf3 0 6px,#f1f5f9 6px 12px)}
+.switch input:disabled+i:before{background:#f8fafc;
+ box-shadow:0 1px 2px rgba(15,23,42,.12)}
+.state{font-size:12px;color:var(--faint);white-space:nowrap}
+.state.on{color:var(--blue);font-weight:600}
+.state.warn{color:#b45309;font-weight:600}
+.row-main{min-width:0}
+.row-side{display:flex;align-items:center;gap:12px;flex-shrink:0}
+.token{font-family:Consolas,monospace;background:#f1f5f9;
+ border:1px solid #e2e8f0;border-radius:8px;padding:7px 13px;color:var(--ink);
+ font-size:13px}
+.token-row{flex-wrap:wrap}
+.token-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.text-input{flex:1;padding:9px 12px;border:1px solid #cbd5e1;
+ border-radius:9px;font:inherit;color:var(--ink);background:#fff;outline:none;
+ min-width:0}
+.text-input:focus{border-color:var(--blue);box-shadow:0 0 0 3px #dbeafe}
+textarea{width:100%;height:96px;border:1px solid #cbd5e1;border-radius:10px;
+ padding:10px 12px;font-family:Consolas,monospace;font-size:13px;
+ color:var(--ink);background:#fff;resize:vertical;outline:none}
+textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px #dbeafe}
+.field{padding:14px 2px;border-top:1px solid var(--line)}
+.field:first-of-type{border-top:0}
 .logbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
-.logbar input,.logbar select{border:1px solid #e2e8f0;border-radius:9px;
- padding:8px 12px;font-size:13px;color:#0f172a;background:#fff;outline:none}
+.logbar input,.logbar select{border:1px solid #cbd5e1;border-radius:9px;
+ padding:8px 12px;font-size:13px;color:var(--ink);background:#fff;outline:none}
 .logbar input{flex:1;min-width:160px}
-.logbar input:focus,.logbar select:focus{border-color:#2563eb;
+.logbar input:focus,.logbar select:focus{border-color:var(--blue);
  box-shadow:0 0 0 3px #dbeafe}
-.logcount{color:#64748b;font-size:12px}
+.logcount{color:var(--muted);font-size:12px}
 div.log{background:#0f172a;border-radius:12px;padding:12px 16px;
  font-family:Consolas,monospace;font-size:12px;line-height:1.7;height:380px;
  overflow:auto;color:#cbd5e1}
@@ -675,25 +810,33 @@ div.log .ln{white-space:pre-wrap;word-break:break-all;padding:1px 6px;
 div.log .ln:hover{background:#1e293b}
 div.log .lv-ERROR,div.log .lv-CRITICAL{color:#fca5a5}
 div.log .lv-WARNING{color:#fcd34d}
-div.log .lv-DEBUG{color:#64748b}
-div.log .empty{color:#64748b;padding:8px 6px}
-.badge{font-size:11px;color:#2563eb;background:#eff6ff;border-radius:999px;
- padding:2px 9px;font-weight:600}
-.badge.off{color:#94a3b8;background:#f1f5f9}
+div.log .lv-DEBUG{color:#7d8ea3}
+div.log .empty{color:#7d8ea3;padding:8px 6px}
 .ev{display:flex;gap:12px;align-items:baseline;padding:9px 2px;
- border-top:1px solid #f1f5f9;font-size:13px}
+ border-top:1px solid var(--line);font-size:13px}
 .ev:first-child{border-top:0}
-.ev time{color:#94a3b8;font-size:12px;white-space:nowrap;
+.ev time{color:var(--faint);font-size:12px;white-space:nowrap;
  font-variant-numeric:tabular-nums}
 .ev .etype{font-weight:600;color:#1e293b;white-space:nowrap}
-.ev .ecwd{color:#64748b;overflow:hidden;text-overflow:ellipsis;
+.ev .ecwd{color:var(--muted);overflow:hidden;text-overflow:ellipsis;
  white-space:nowrap}
-.ev-empty{color:#94a3b8;font-size:13px;padding:6px 2px}
-.about-name{font-size:28px;font-weight:700}
-.link{display:flex;align-items:center;gap:8px;color:#2563eb;cursor:pointer;
- padding:6px 0;width:fit-content}
+.ev-empty{color:var(--muted);font-size:13px;padding:10px 2px;line-height:1.6}
+.about-name{font-size:24px;font-weight:700}
+.about-ver{display:flex;align-items:center;gap:14px;margin:8px 0 18px;
+ color:var(--muted);font-size:13px}
+.layer{display:flex;gap:16px;padding:11px 2px;border-top:1px solid var(--line);
+ font-size:13px;line-height:1.6}
+.layer:first-of-type{border-top:0}
+.layer b{flex-shrink:0;width:52px}
+.layer span{color:var(--muted)}
+.link{display:flex;align-items:center;gap:8px;color:var(--blue);cursor:pointer;
+ padding:6px 0;width:fit-content;background:none;border:0;font:inherit}
 .link svg{width:15px;height:15px}
 .link:hover{text-decoration:underline}
+.check{display:flex;gap:9px;align-items:center;font-size:13px;
+ color:var(--body);cursor:pointer;padding:6px 0}
+.check input{width:16px;height:16px;accent-color:var(--blue);cursor:pointer}
+.check input:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
 #toast{position:fixed;bottom:24px;left:50%;
  transform:translateX(-50%) translateY(6px);
  background:#0f172a;color:#fff;padding:11px 20px;border-radius:11px;
@@ -703,7 +846,7 @@ div.log .empty{color:#64748b;padding:8px 6px}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 #toast.error{background:#b91c1c}
 #modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;
- align-items:center;justify-content:center}
+ align-items:center;justify-content:center;z-index:60}
 #modal.show{display:flex}
 .dialog{background:#fff;border-radius:14px;padding:24px;width:360px;
  box-shadow:0 12px 40px rgba(15,23,42,.25)}
@@ -712,7 +855,7 @@ div.log .empty{color:#64748b;padding:8px 6px}
 .dialog .btns{justify-content:flex-end;margin-top:0}
 </style></head><body>
 <aside>
- <div class="logo">FastMesh</div><div class="ver" id="ver">v—</div>
+ <div class="logo">FastMesh</div>
  <nav>
   <button data-page="home" class="active">__ICON_dashboard__概览</button>
   <button data-page="listeners">__ICON_bell__监听</button>
@@ -723,80 +866,107 @@ div.log .empty{color:#64748b;padding:8px 6px}
  </nav>
  <button class="exit" onclick="showExit()">__ICON_power__退出程序</button>
 </aside>
-<main>
+<main><div class="wrap">
  <section class="page active" id="page-home">
-  <div class="card">
+  <h1>概览</h1>
+  <div id="upd-banner">
+   <div class="t">__ICON_download__<span id="upd-title">有新版本</span></div>
+   <div id="upd-notes"></div>
+   <div id="upd-actions">
+    <button class="btn primary small" id="upd-download"
+     onclick="downloadUpdate()">下载并安装</button>
+    <button class="btn ghost small" onclick="skipUpdate()">跳过此版本</button>
+    <button class="btn ghost small" onclick="dismissUpdate()">关闭</button>
+   </div>
+   <div id="upd-progress"><span id="upd-progress-text">正在下载…</span>
+    <div id="upd-bar"><i></i></div></div>
+  </div>
+  <div class="sect">
    <div class="status"><span class="dot" id="dot"></span><b id="status">检测中…</b>
     <span class="pid" id="m-pid" hidden></span></div>
-   <div class="metrics">
-    <div class="metric"><span>监听</span><strong class="mono" id="m-listen">—</strong></div>
-    <div class="metric"><span>版本</span><strong id="m-version">—</strong></div>
-    <div class="metric"><span>运行时长</span><strong id="m-uptime">—</strong></div>
+   <div class="meta">
+    <span><span class="k">监听</span><span class="v mono" id="m-listen">—</span></span>
+    <span><span class="k">运行时长</span><span class="v" id="m-uptime">—</span></span>
+    <span><span class="k">版本</span><span class="v" id="m-version">—</span>
+     <span class="upd-link" id="upd-state" tabindex="0" role="button"
+      onclick="checkUpdate(true)"
+      onkeydown="if(event.key==='Enter'||event.key===' ')checkUpdate(true)"></span></span>
    </div>
    <div class="btns">
     <button class="btn primary" id="btn-start" onclick="act('start_service')">__ICON_play__<span>启动</span><span class="spinner"></span></button>
     <button class="btn danger" id="btn-stop" onclick="act('stop_service')">__ICON_stop__<span>停止</span><span class="spinner"></span></button>
     <button class="btn" id="btn-restart" onclick="act('restart_service')">__ICON_restart__<span>重启</span><span class="spinner"></span></button>
    </div>
+   <p class="hint">关闭窗口后在托盘继续运行</p>
   </div>
-  <p class="hint">关闭窗口后在托盘继续运行</p>
+  <div class="sect">
+   <div class="sect-head"><h2>最近事件</h2>
+    <button class="btn ghost small" onclick="goPage('listeners')">查看全部</button></div>
+   <div id="home-events"><div class="ev-empty">加载中…</div></div>
+  </div>
  </section>
  <section class="page" id="page-listeners">
   <h1>监听</h1>
-  <div class="card" id="adapter-list"><div class="ev-empty">加载中…</div></div>
-  <div class="card">
-   <div class="row" style="margin:0;padding:0;border:0">
-    <div class="label">最近事件</div>
-    <button class="btn" onclick="loadListeners()">__ICON_refresh__刷新</button>
-   </div>
-   <div id="event-list" style="margin-top:10px">
-    <div class="ev-empty">暂无事件</div></div>
+  <div class="sect" id="adapter-list"><div class="ev-empty">加载中…</div></div>
+  <div class="sect">
+   <div class="sect-head"><h2>最近事件</h2>
+    <button class="btn ghost small" onclick="loadListeners()">刷新</button></div>
+   <div id="event-list"><div class="ev-empty">暂无事件</div></div>
   </div>
   <p class="hint">开启后，软件完成任务或等待确认时主动通知 Agent，不用盯着屏幕。各软件的注意事项写在它名字下面。</p>
  </section>
  <section class="page" id="page-settings">
   <h1>设置</h1>
-  <div class="card">
-   <div class="row"><div><div class="label">开机自启</div>
+  <div class="sect"><h2>通用</h2>
+   <div class="row"><div class="row-main"><div class="label">开机自启</div>
     <div class="sub">登录后进入托盘并启动服务</div></div>
     <label class="switch"><input type="checkbox" id="autostart"
      onchange="setAutostart(this)"><i></i></label></div>
-   <div class="row"><div><div class="label">控制光晕</div>
+   <div class="row"><div class="row-main"><div class="label">自动检查更新</div>
+    <div class="sub">打开面板时查一次 GitHub 新版本，有更新才提示，不会自动下载</div></div>
+    <label class="switch"><input type="checkbox" id="auto-update"
+     onchange="setAutoUpdate(this)"><i></i></label></div>
+  </div>
+  <div class="sect"><h2>气泡与接管</h2>
+   <div class="row"><div class="row-main"><div class="label">控制光晕</div>
     <div class="sub">Agent 接管鼠标键盘时气泡周围闪蓝光；你接管时变琥珀色</div></div>
     <label class="switch"><input type="checkbox" id="ov-glow"
      onchange="setOverlay()"><i></i></label></div>
-   <div class="row"><div><div class="label">控制标识</div>
+   <div class="row"><div class="row-main"><div class="label">控制标识</div>
     <div class="sub">顶部气泡一直显示 Agent 状态（等待操作/操作类型）</div></div>
     <label class="switch"><input type="checkbox" id="ov-badge"
      onchange="setOverlay()"><i></i></label></div>
-   <div class="row"><div><div class="label">用户接管暂停</div>
+   <div class="row"><div class="row-main"><div class="label">用户接管暂停</div>
     <div class="sub">你抢鼠标键盘时暂停 Agent，点顶部气泡或托盘菜单继续</div></div>
     <label class="switch"><input type="checkbox" id="ov-takeover"
      onchange="setOverlay()"><i></i></label></div>
-   <div class="row"><div><div class="label">允许 Agent 申请恢复</div>
+   <div class="row"><div class="row-main"><div class="label">允许 Agent 申请恢复</div>
     <div class="sub">暂停时 Agent 可弹窗申请继续，你点允许才恢复（远程桌面看不见气泡时用）</div></div>
     <label class="switch"><input type="checkbox" id="ov-resume-req"
      onchange="setOverlay()"><i></i></label></div>
-   <div class="row"><div><div class="label">__ICON_key__Token</div>
+  </div>
+  <div class="sect"><h2>安全</h2>
+   <div class="row token-row"><div class="row-main">
+    <div class="label">__ICON_key__Token</div>
     <div class="sub">重新生成后旧 Token 失效</div></div>
-    <div style="display:flex;gap:8px;align-items:center">
+    <div class="token-actions">
      <span class="token" id="token">—</span>
      <button class="btn" onclick="copyToken()">__ICON_copy__复制</button>
      <button class="btn" onclick="askRegen()">重新生成</button></div></div>
-  </div>
-  <div class="card">
-   <div class="label" style="margin-bottom:12px">监听地址</div>
-   <div style="display:flex;gap:8px">
-    <input id="host" spellcheck="false" placeholder="127.0.0.1 或 Tailscale 地址 100.x.x.x"
-     style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font:inherit">
-    <button class="btn primary" onclick="saveHost()">保存</button></div>
-   <p class="hint">Agent 在另一台机器上时，填这台电脑的内网地址。不要填 0.0.0.0。</p>
-  </div>
-  <div class="card">
-   <div class="label" style="margin-bottom:12px">__ICON_shield__允许访问的 IP</div>
-   <textarea id="ips" spellcheck="false"></textarea>
-   <div class="btns" style="justify-content:flex-end">
-    <button class="btn primary" onclick="saveIps()">保存</button></div>
+   <div class="field">
+    <div class="label" style="margin-bottom:10px">监听地址</div>
+    <div style="display:flex;gap:8px">
+     <input id="host" class="text-input" spellcheck="false"
+      placeholder="127.0.0.1 或 Tailscale 地址 100.x.x.x">
+     <button class="btn primary" onclick="saveHost()">保存</button></div>
+    <p class="hint">Agent 在另一台机器上时，填这台电脑的内网地址。不要填 0.0.0.0。</p>
+   </div>
+   <div class="field">
+    <div class="label" style="margin-bottom:10px">__ICON_shield__允许访问的 IP</div>
+    <textarea id="ips" spellcheck="false"></textarea>
+    <div class="btns" style="justify-content:flex-end;margin-top:12px">
+     <button class="btn primary" onclick="saveIps()">保存</button></div>
+   </div>
   </div>
  </section>
  <section class="page" id="page-logs">
@@ -814,48 +984,46 @@ div.log .empty{color:#64748b;padding:8px 6px}
   <div class="log" id="log"><div class="empty">加载中…</div></div>
   <div class="btns">
    <button class="btn" onclick="loadLog()">__ICON_refresh__刷新</button>
-   <button class="btn" onclick="api.open_log_dir()">__ICON_folder__打开目录</button>
+   <button class="btn" onclick="api().open_log_dir()">__ICON_folder__打开目录</button>
   </div>
  </section>
  <section class="page" id="page-agent">
   <h1>Agent 接入</h1>
-  <div class="card">
+  <div class="sect">
    <div class="label">生成接入压缩包</div>
-   <p class="sub" style="line-height:1.8;margin:8px 0 14px">
+   <p class="sub" style="line-height:1.8;margin:8px 0 10px">
     把 Skills、MCP 适配器、接入文档打包成
     <b>FastMesh-AgentKit.zip</b>。导出到桌面后，拖给其他 Agent，
     它读完即可学会连接并操作这台电脑。</p>
-   <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px;
-    font-size:13px;color:#334155;cursor:pointer">
+   <label class="check">
     <input type="checkbox" id="kit-config" checked>
     包含连接配置（当前地址 + Token），一键拖过去即可连通</label>
-   <button class="btn primary" onclick="exportKit()">__ICON_folder__生成并导出到桌面</button>
-   <p class="hint" style="margin-top:14px;line-height:1.7">
-    含 Token 的压缩包等同于本机控制权，只拖给自己的 Agent。<br>
+   <div class="btns" style="margin-top:14px">
+    <button class="btn primary" onclick="exportKit()">__ICON_folder__生成并导出到桌面</button></div>
+   <p class="hint">含 Token 的压缩包等同于本机控制权，只拖给自己的 Agent。<br>
     Token 重置或 IP 变化后，重新生成一次即可，包内配置会自动更新。</p>
   </div>
  </section>
  <section class="page" id="page-about">
-  <div class="card">
-   <div class="about-name">FastMesh</div>
-   <p class="sub" id="about-ver" style="font-size:13px;margin:6px 0 16px">版本 —</p>
-   <p style="line-height:1.8;color:#334155">FastMesh 为个人 AI Agent 提供安全、私有的
-   本机执行接口。Agent 通过加密内网隧道访问本机服务，可执行命令、管理文件、
-   操作图形界面，无需将任何端口暴露到公网。</p>
-   <div style="margin-top:16px;line-height:1.9;color:#334155;font-size:13px">
-    <div><b>组网层</b>　Overlay VPN 建立点对点加密内网，服务仅监听内网地址</div>
-    <div><b>执行层</b>　FastAPI 结构化接口：命令、文件、截图与 GUI 操作</div>
-    <div><b>兜底层</b>　SSH 保留为服务不可用时的恢复通道</div>
-    <div><b>安全</b>　Token 鉴权、来源 IP 白名单、审计日志与敏感参数脱敏</div>
-   </div>
-   <div style="margin-top:18px">
-    <a class="link" onclick="api.open_url('repo')">GitHub 仓库__ICON_external__</a>
-    <a class="link" onclick="api.open_url('docs')">API 文档__ICON_external__</a>
-   </div>
-   <p class="hint" style="margin-top:22px">开源软件 · MIT License · © wulaxy</p>
+  <div class="about-name">FastMesh</div>
+  <div class="about-ver"><span id="about-ver">版本 —</span>
+   <button class="btn small" id="about-check"
+    onclick="checkUpdate(true)">__ICON_refresh__检查更新</button>
+   <span id="about-upd-state"></span></div>
+  <p style="line-height:1.8;color:var(--body)">FastMesh 为个人 AI Agent 提供安全、私有的
+  本机执行接口。Agent 通过加密内网隧道访问本机服务，可执行命令、管理文件、
+  操作图形界面，无需将任何端口暴露到公网。</p>
+  <div class="sect" style="margin-top:20px">
+   <div class="layer"><b>组网层</b><span>Overlay VPN 建立点对点加密内网，服务仅监听内网地址</span></div>
+   <div class="layer"><b>执行层</b><span>FastAPI 结构化接口：命令、文件、截图与 GUI 操作</span></div>
+   <div class="layer"><b>兜底层</b><span>SSH 保留为服务不可用时的恢复通道</span></div>
+   <div class="layer"><b>安全</b><span>Token 鉴权、来源 IP 白名单、审计日志与敏感参数脱敏</span></div>
   </div>
+  <button class="link" onclick="api().open_url('repo')">GitHub 仓库__ICON_external__</button>
+  <button class="link" onclick="api().open_url('docs')">API 文档__ICON_external__</button>
+  <p class="hint" style="margin-top:22px">开源软件 · MIT License · © wulaxy</p>
  </section>
-</main>
+</div></main>
 <div id="toast"></div>
 <div id="modal"><div class="dialog"><h2 id="m-title"></h2><p id="m-text"></p>
  <div class="btns"><button class="btn" onclick="closeModal()">取消</button>
@@ -863,44 +1031,63 @@ div.log .empty{color:#64748b;padding:8px 6px}
 <script>
 const api = () => window.pywebview.api;
 let busy=false, modalCb=null, upBase=null, upAt=0, isRunning=false, logLines=[];
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
- document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));
- b.classList.add('active');
- document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
- document.getElementById('page-'+b.dataset.page).classList.add('active');
- if(b.dataset.page==='logs')loadLog();
- if(b.dataset.page==='listeners')loadListeners();
-});
+let autoUpdate=true, upd=null, updDismissed=false, updDownloading=false;
+function goPage(name){
+ document.querySelectorAll('nav button').forEach(x=>
+  x.classList.toggle('active',x.dataset.page===name));
+ document.querySelectorAll('.page').forEach(p=>
+  p.classList.toggle('active',p.id==='page-'+name));
+ if(name==='logs')loadLog();
+ if(name==='listeners')loadListeners();
+ if(name==='home')loadHomeEvents();
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>goPage(b.dataset.page));
 const EV_LABEL={'trae.task_stop':'Trae 任务完成','trae.notification':'Trae 通知','claude.task_stop':'Claude 任务完成','claude.notification':'Claude 通知','codex.task_stop':'Codex 任务完成','cursor.task_stop':'Cursor 任务完成','workbuddy.task_stop':'WorkBuddy 任务完成','workbuddy.notification':'WorkBuddy 通知','minimax.task_stop':'MiniMax 任务完成','minimax.notification':'MiniMax 等待批准','opencode.session_idle':'OpenCode 任务完成','opencode.session_error':'OpenCode 会话出错'};
 function esc(t){const d=document.createElement('div');
  d.textContent=t==null?'':String(t);return d.innerHTML;}
+function evRow(e){
+ const t=e.ts?new Date(e.ts*1000).toLocaleString('zh-CN',
+  {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',
+   second:'2-digit',hour12:false}):'';
+ const label=EV_LABEL[e.type]||e.type;
+ const extra=e.notification_type?' · '+e.notification_type:'';
+ return '<div class="ev"><time>'+esc(t)+'</time>'+
+  '<span class="etype">'+esc(label)+esc(extra)+'</span>'+
+  '<span class="ecwd">'+esc(e.cwd||'')+'</span></div>';
+}
 function renderListeners(r){
  const list=document.getElementById('adapter-list');
- list.innerHTML=r.adapters.map(a=>
-  '<div class="row"><div><div class="label">'+esc(a.name)+
-  ' <span class="badge'+(a.detected?'':' off')+'">'+
-  (a.supported===false?'暂不支持':(a.detected?'已检测到':'未检测到'))+'</span></div>'+
-  '<div class="sub">'+esc(a.description)+'</div>'+
-  (a.note?'<div class="sub">'+esc(a.note)+'</div>':'')+'</div>'+
-  '<label class="switch"><input type="checkbox" data-adapter="'+
-  esc(a.id)+'" '+(a.enabled?'checked':'')+
-  ((a.detected&&a.supported!==false&&!(a.conflict&&!a.enabled))?'':' disabled')+
-  ' onchange="setListener(this)"><i></i></label></div>').join('')
-  ||'<div class="ev-empty">暂无适配器</div>';
+ list.innerHTML=r.adapters.map(a=>{
+  const usable=a.detected&&a.supported!==false&&!(a.conflict&&!a.enabled);
+  let state,cls='';
+  if(a.supported===false)state='暂不支持';
+  else if(a.conflict&&!a.enabled){state='冲突，暂不能开启';cls=' warn';}
+  else if(!a.detected)state='未检测到';
+  else if(a.enabled){state='已开启';cls=' on';}
+  else state='已关闭';
+  const note=a.note||(!a.detected&&a.supported!==false
+   ?'没检测到这个软件，装了之后重启面板即可开启':'');
+  return '<div class="row"><div class="row-main"><div class="label">'+
+   esc(a.name)+'</div><div class="sub">'+esc(a.description)+'</div>'+
+   (note?'<div class="sub">'+esc(note)+'</div>':'')+'</div>'+
+   '<div class="row-side"><span class="state'+cls+'">'+state+'</span>'+
+   '<label class="switch"><input type="checkbox" data-adapter="'+
+   esc(a.id)+'" '+(a.enabled?'checked':'')+(usable?'':' disabled')+
+   ' onchange="setListener(this)"><i></i></label></div></div>';
+ }).join('')||'<div class="ev-empty">暂无适配器</div>';
  const ev=document.getElementById('event-list');
- ev.innerHTML=r.events.length?r.events.map(e=>{
-  const t=e.ts?new Date(e.ts*1000).toLocaleString('zh-CN',
-   {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',
-    second:'2-digit',hour12:false}):'';
-  const label=EV_LABEL[e.type]||e.type;
-  const extra=e.notification_type?' · '+e.notification_type:'';
-  return '<div class="ev"><time>'+esc(t)+'</time>'+
-   '<span class="etype">'+esc(label)+esc(extra)+'</span>'+
-   '<span class="ecwd">'+esc(e.cwd||'')+'</span></div>';
- }).join(''):'<div class="ev-empty">暂无事件</div>';
+ ev.innerHTML=r.events.length?r.events.map(evRow).join('')
+  :'<div class="ev-empty">暂无事件</div>';
 }
 async function loadListeners(){
  try{renderListeners(await api().get_listeners());}catch(e){}}
+async function loadHomeEvents(){
+ try{
+  const r=await api().get_recent_events(5);
+  document.getElementById('home-events').innerHTML=r.events.length
+   ?r.events.map(evRow).join('')
+   :'<div class="ev-empty">暂无事件。开启监听后，软件完成任务会出现在这里。</div>';
+ }catch(e){}}
 async function setListener(el){
  const r=await api().set_listener(el.dataset.adapter,el.checked);
  if(r&&r.ok){renderListeners(r);
@@ -924,7 +1111,6 @@ function setText(id,t){const e=document.getElementById(id);
 function setChecked(id,v){const e=document.getElementById(id);
  if(e.checked!==!!v)e.checked=!!v;}
 function apply(s){
- setText('ver','v'+s.version);
  setText('about-ver','版本 '+s.version);
  if(!busy){
   const dot=document.getElementById('dot');
@@ -936,7 +1122,7 @@ function apply(s){
  pid.hidden=!(s.running&&s.pid);
  if(s.pid)setText('m-pid','PID '+s.pid);
  setText('m-listen',s.host+':'+s.port);
- setText('m-version','v'+s.service_version);
+ setText('m-version','v'+s.version);
  isRunning=s.running;
  upBase=(s.running&&s.uptime_seconds!=null)?s.uptime_seconds:null;
  upAt=Date.now();tickUptime();
@@ -944,6 +1130,8 @@ function apply(s){
  document.getElementById('btn-stop').disabled=busy||!s.running;
  document.getElementById('btn-restart').disabled=busy||!s.running;
  setChecked('autostart',s.autostart);
+ autoUpdate=!!s.auto_update_check;
+ setChecked('auto-update',s.auto_update_check);
  setChecked('ov-glow',s.overlay_glow);
  const host=document.getElementById('host');
  if(document.activeElement!==host&&host.value!==s.host)
@@ -958,7 +1146,9 @@ function apply(s){
   ips.value=ipsText;
 }
 async function refresh(){if(busy||document.hidden)return;
- try{apply(await api().get_state());}catch(e){}}
+ try{apply(await api().get_state());}catch(e){}
+ if(document.getElementById('page-home').classList.contains('active'))
+  loadHomeEvents();}
 const ACT_UI={start_service:['btn-start','正在启动…','已启动'],
  stop_service:['btn-stop','正在停止…','已停止'],
  restart_service:['btn-restart','正在重启…','已重启']};
@@ -988,6 +1178,10 @@ async function setOverlay(){await api().set_overlay(
  document.getElementById('ov-resume-req').checked);toast('已保存');}
 async function setAutostart(el){const r=await api().set_autostart(el.checked);
  if(!r.ok){el.checked=!el.checked;toast(r.error||'设置失败');}}
+async function setAutoUpdate(el){const r=await api().set_auto_update(el.checked);
+ if(r.ok){autoUpdate=el.checked;
+  toast(el.checked?'已开启自动检查更新':'已关闭自动检查更新');}
+ else{el.checked=!el.checked;toast('设置失败',true);}}
 async function copyToken(){const r=await api().copy_token();
  toast(r.ok?'Token 已复制':'复制失败');}
 function askRegen(){ask('重新生成 Token',
@@ -1026,7 +1220,7 @@ function renderLog(){const q=document.getElementById('log-q').value.trim().toLow
  const rows=all.slice(-300);
  const e=document.getElementById('log');
  e.innerHTML=rows.length?rows.map(t=>{
-  const m=t.match(/\b(DEBUG|INFO|WARNING|ERROR|CRITICAL)\b/);
+  const m=t.match(/(DEBUG|INFO|WARNING|ERROR|CRITICAL)/);
   const d=document.createElement('div');
   d.className='ln'+(m?' lv-'+m[1]:'');d.textContent=t;return d.outerHTML;
  }).join(''):'<div class="empty">没有匹配的日志</div>';
@@ -1038,8 +1232,86 @@ async function exportKit(){const r=await api().export_agentkit(document.getEleme
  toast(r.ok?'已导出到桌面，拖给 Agent 即可':'导出失败');}
 async function loadLog(){const t=await api().get_log();
  logLines=t?t.split(/\r?\n/).filter(x=>x.trim()):[];renderLog();}
-window.addEventListener('pywebviewready',()=>{refresh();
- setInterval(refresh,5000);setInterval(tickUptime,1000);});
+/* update check */
+function updStateText(r){
+ if(!r)return'检查更新';
+ if(!r.ok)return r.latest?'检查失败，点击重试':'检查更新';
+ if(r.update_available)return'有新版本 v'+r.latest;
+ return'已是最新';
+}
+function renderUpdate(r,manual){
+ upd=r;
+ setText('upd-state',updStateText(r));
+ setText('about-upd-state',r&&r.ok
+  ?(r.update_available?'有新版本 v'+r.latest:'已是最新版本'):'');
+ const show=r&&r.ok&&r.update_available&&(!r.skipped||manual)
+  &&!updDismissed;
+ const banner=document.getElementById('upd-banner');
+ banner.classList.toggle('show',!!show);
+ if(show){
+  setText('upd-title','有新版本 v'+r.latest);
+  setText('upd-notes',r.notes||'');
+ }
+}
+async function checkUpdate(manual){
+ if(manual){updDismissed=false;
+  setText('upd-state','检查中…');setText('about-upd-state','检查中…');}
+ let r=null;
+ try{r=await api().check_update(!!manual);}catch(e){}
+ if(!r){if(manual)toast('检查更新失败',true);return;}
+ renderUpdate(r,manual);
+ if(manual){
+  if(!r.ok)toast('检查更新失败'+(r.error?'：'+r.error:''),true);
+  else if(!r.update_available)toast('已是最新版本');
+  else goPage('home');
+ }
+}
+async function skipUpdate(){
+ if(!upd)return;
+ await api().skip_update(upd.latest);
+ upd.skipped=true;
+ document.getElementById('upd-banner').classList.remove('show');
+ toast('已跳过 v'+upd.latest+'，手动检查更新仍会提示');
+}
+function dismissUpdate(){
+ updDismissed=true;
+ document.getElementById('upd-banner').classList.remove('show');
+}
+async function downloadUpdate(){
+ if(updDownloading)return;
+ updDownloading=true;
+ const actions=document.getElementById('upd-actions');
+ const prog=document.getElementById('upd-progress');
+ actions.style.display='none';prog.style.display='block';
+ setText('upd-progress-text','正在下载…');
+ const bar=document.querySelector('#upd-bar i');
+ bar.style.width='0';
+ const timer=setInterval(async()=>{
+  try{const p=await api().get_update_progress();
+   if(p.state==='downloading'&&p.total>0){
+    const pct=Math.min(100,Math.round(p.done/p.total*100));
+    bar.style.width=pct+'%';
+    setText('upd-progress-text','正在下载… '+pct+'%');
+   }}catch(e){}
+ },400);
+ let r=null;
+ try{r=await api().download_update();}catch(e){r={ok:false,error:String(e)};}
+ clearInterval(timer);updDownloading=false;
+ if(r&&r.ok){
+  bar.style.width='100%';
+  setText('upd-progress-text','下载完成，安装程序已启动，按提示完成安装即可（可能需要先关闭 FastMesh）。');
+  toast('安装程序已启动');
+ }else{
+  prog.style.display='none';actions.style.display='flex';
+  toast('下载失败'+(r&&r.error?'：'+r.error:''),true);
+ }
+}
+window.addEventListener('pywebviewready',async()=>{
+ await refresh();loadHomeEvents();
+ setInterval(refresh,5000);setInterval(tickUptime,1000);
+ if(autoUpdate)checkUpdate(false);
+ else setText('upd-state','检查更新');
+});
 document.addEventListener('visibilitychange',()=>{
  if(!document.hidden){refresh();tickUptime();}});
 </script></body></html>"""
