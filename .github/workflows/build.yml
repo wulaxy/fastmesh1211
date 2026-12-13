@@ -1,0 +1,36 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest -q
+      - run: pyinstaller installer/fastmesh1211.spec --noconfirm
+      - name: Selftest built exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\FastMesh\FastMesh.exe" -ArgumentList "--selftest" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FastMesh-windows
+          path: |
+            dist/FastMesh-*-setup.exe
+            dist/FastMesh/
