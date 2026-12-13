@@ -400,6 +400,25 @@ def gui_state():
             "monitors": _monitors()}
 
 
+class RequestResumeBody(BaseModel):
+    reason: str = Field(default="", max_length=500)
+
+
+@router.post("/gui/request-resume", dependencies=AUTH)
+def gui_request_resume(body: RequestResumeBody | None = None):
+    """Ask the user to let the Agent continue while paused.
+
+    Pops a normal (capture-visible) dialog on the PC with
+    允许继续 / 暂不允许 — for users on remote desktop who cannot
+    see the capture-excluded bubble.  One pending request at a
+    time; deny/dismiss start a cooldown.  Then wait with
+    /gui/wait-resume for the outcome."""
+    result = activity.agent_request_resume(
+        body.reason if body else "")
+    logger.info("gui request-resume status=%s", result["status"])
+    return result
+
+
 @router.get("/gui/control-state", dependencies=AUTH)
 def gui_control_state():
     """Who owns the desktop right now: normal / user_takeover /

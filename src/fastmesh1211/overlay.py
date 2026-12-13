@@ -183,6 +183,97 @@ def _compose_badge(pill, halo, halo_alpha: int) -> bytes:
     return img.tobytes("raw", "BGRA")
 
 
+# Resume-request dialog geometry (window coords).
+DIALOG_W = 430
+DIALOG_H = 168
+DIALOG_ALLOW = (226, 112, 184, 40)   # x, y, w, h
+DIALOG_DENY = (20, 112, 184, 40)
+DIALOG_CLOSE = (DIALOG_W - 40, 8, 32, 32)
+
+
+def _in_rect(x: int, y: int, rect) -> bool:
+    rx, ry, rw, rh = rect
+    return rx <= x < rx + rw and ry <= y < ry + rh
+
+
+def dialog_action_at(x: int, y: int) -> str | None:
+    """Pure hit test for the resume-request dialog buttons."""
+    if _in_rect(x, y, DIALOG_ALLOW):
+        return "allow"
+    if _in_rect(x, y, DIALOG_DENY):
+        return "deny"
+    if _in_rect(x, y, DIALOG_CLOSE):
+        return "dismiss"
+    return None
+
+
+def _wrap_text(draw, text: str, font, max_w: int, max_lines: int = 2):
+    lines, cur = [], ""
+    for ch in text:
+        if draw.textbbox((0, 0), cur + ch, font=font)[2] > max_w and cur:
+            lines.append(cur)
+            cur = ch
+            if len(lines) == max_lines:
+                break
+        else:
+            cur += ch
+    else:
+        if cur:
+            lines.append(cur)
+    if lines and len(lines) == max_lines and cur \
+            and lines[-1] != cur:
+        lines[-1] = lines[-1][:-1] + "…"
+    return lines[:max_lines]
+
+
+def _render_dialog(reason: str) -> bytes:
+    """Resume-request card as premultiplied BGRA.  Blue-white,
+    4x supersampled for smooth edges like the bubble.  Reason is
+    drawn as plain text (already sanitized/capped upstream)."""
+    from PIL import Image, ImageChops, ImageDraw
+
+    scale = 4
+    w, h = DIALOG_W, DIALOG_H
+    img = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    s = scale
+    # Card + soft shadow edge.
+    d.rounded_rectangle([2 * s, 2 * s, (w - 2) * s, (h - 2) * s],
+                        radius=18 * s, fill=(255, 255, 255, 248),
+                        outline=(147, 197, 253, 255), width=2 * s)
+    d.ellipse([22 * s, 24 * s, 34 * s, 36 * s], fill=AMBER + (255,))
+    d.text((44 * s, 30 * s), "Agent 请求继续操作", anchor="lm",
+           font=_font(16 * s), fill=(15, 23, 42, 255))
+    # Close X.
+    cx, cy = (DIALOG_CLOSE[0] + 16) * s, (DIALOG_CLOSE[1] + 16) * s
+    r = 7 * s
+    d.line([cx - r, cy - r, cx + r, cy + r], fill=(100, 116, 139, 255),
+           width=2 * s)
+    d.line([cx - r, cy + r, cx + r, cy - r], fill=(100, 116, 139, 255),
+           width=2 * s)
+    body = reason or "你接管桌面期间 Agent 已暂停。允许它继续操作吗？"
+    lines = _wrap_text(d, body, _font(13 * s), (w - 44) * s)
+    for i, line in enumerate(lines):
+        d.text((22 * s, (62 + i * 22) * s), line, anchor="lm",
+               font=_font(13 * s), fill=(71, 85, 105, 255))
+    for rect, label, fill, fg in (
+            (DIALOG_DENY, "暂不允许", (241, 245, 249, 255),
+             (51, 65, 85, 255)),
+            (DIALOG_ALLOW, "允许继续", (37, 99, 235, 255),
+             (255, 255, 255, 255))):
+        x, y, bw, bh = rect
+        d.rounded_rectangle([x * s, y * s, (x + bw) * s, (y + bh) * s],
+                            radius=12 * s, fill=fill)
+        d.text(((x + bw / 2) * s, (y + bh / 2) * s), label,
+               anchor="mm", font=_font(14 * s), fill=fg)
+    img = img.resize((w, h), Image.LANCZOS)
+    r, g, b, a = img.split()
+    img = Image.merge("RGBA", (
+        ImageChops.multiply(r, a), ImageChops.multiply(g, a),
+        ImageChops.multiply(b, a), a))
+    return img.tobytes("raw", "BGRA")
+
+
 def _halo_alpha(now: float, period: float) -> int:
     """Breathing alpha, quantized to steps of 8 so composed frames
     repeat and can be cached across cycles."""
@@ -340,7 +431,11 @@ class _LayeredWindow:
     halo breathing never reallocates GDI objects per frame."""
 
     def __init__(self, user32, gdi32, kernel32, class_name: str,
-                 x: int, y: int, w: int, h: int, on_click=None):
+                 x: int, y: int, w: int, h: int, on_click=None,
+                 capture_excluded: bool = True, clickable: bool = False):
+        # capture_excluded=False for the resume-request dialog: it
+        # MUST be visible in screen capture (UU remote etc.), unlike
+        # the bubble.  clickable=True starts without WS_EX_TRANSPARENT.
         self.user32, self.gdi32 = user32, gdi32
         self.x, self.y, self.w, self.h = x, y, w, h
         self.visible = False
@@ -358,8 +453,15 @@ class _LayeredWindow:
 
         def wndproc(hwnd, msg, wparam, lparam):
             if msg == _WM_LBUTTONUP and self._on_click is not None:
+                cx = ctypes.c_short(lparam & 0xFFFF).value
+                cy = ctypes.c_short((lparam >> 16) & 0xFFFF).value
                 try:
-                    self._on_click()
+                    self._on_click(cx, cy)
+                except TypeError:
+                    try:
+                        self._on_click()
+                    except Exception:
+                        pass
                 except Exception:
                     pass
                 return 0
@@ -392,13 +494,15 @@ class _LayeredWindow:
         wc = WNDCLASS(0, ctypes.cast(self._proc, ctypes.c_void_p), 0, 0,
                       hinst, None, None, None, None, class_name)
         user32.RegisterClassW(ctypes.byref(wc))  # may already exist
-        ex_style = (_WS_EX_LAYERED | _WS_EX_TRANSPARENT
-                    | _WS_EX_TOOLWINDOW | _WS_EX_TOPMOST
-                    | _WS_EX_NOACTIVATE)
+        ex_style = (_WS_EX_LAYERED | _WS_EX_TOOLWINDOW
+                    | _WS_EX_TOPMOST | _WS_EX_NOACTIVATE)
+        if not clickable:
+            ex_style |= _WS_EX_TRANSPARENT
+        self.clickable = clickable
         self.hwnd = user32.CreateWindowExW(
             ex_style, class_name, class_name, _WS_POPUP,
             x, y, w, h, None, None, hinst, None)
-        if self.hwnd:
+        if self.hwnd and capture_excluded:
             # WDA_EXCLUDEFROMCAPTURE: Agent screenshots stay clean.
             user32.SetWindowDisplayAffinity(self.hwnd, 0x11)
 
@@ -608,6 +712,10 @@ class Overlay:
                     lparam, ctypes.POINTER(_KbdllHookStruct)).contents
                 injected = bool(info.flags & (
                     _LLKHF_INJECTED | _LLKHF_LOWER_IL_INJECTED))
+                if (not injected and int(info.vkCode) == 0x1B
+                        and manager.resume_request_snapshot()["state"]
+                        == "pending"):
+                    manager.resolve_resume_request("dismiss")
                 manager.note_physical_input("key", injected=injected)
             return user32.CallNextHookEx(None, n_code, wparam, lparam)
 
@@ -651,6 +759,20 @@ class Overlay:
         if not badge.hwnd:
             self._log("overlay: window creation failed")
             return
+
+        def _dialog_click(cx, cy):
+            action = dialog_action_at(cx, cy)
+            if action:
+                self.manager.resolve_resume_request(action)
+
+        # NOT capture-excluded and clickable from birth: visible and
+        # usable in UU remote / screenshots, unlike the bubble.
+        dialog = _LayeredWindow(
+            user32, gdi32, kernel32, "FastMeshResumeDialog",
+            (sw - DIALOG_W) // 2, 84, DIALOG_W, DIALOG_H,
+            on_click=_dialog_click, capture_excluded=False,
+            clickable=True)
+        dialog_key = None
         self._user32 = user32
         self._hwnd = badge.hwnd
         # Any activity-manager state change wakes the loop at once;
@@ -751,6 +873,21 @@ class Overlay:
                     badge_key = None
                     frame_key = None
 
+                # --- resume-request dialog
+                snap = self.manager.resume_request_snapshot(now)
+                if snap["state"] == "pending":
+                    if dialog_key != snap["reason"]:
+                        dialog_key = snap["reason"]
+                        dialog.set_frame(
+                            _render_dialog(snap["reason"]),
+                            DIALOG_W, DIALOG_H,
+                            (sw - DIALOG_W) // 2, 84)
+                        dialog.raise_topmost()
+                    dialog.show()
+                else:
+                    dialog.hide()
+                    dialog_key = None
+
                 if now - last_raise >= 29.5:
                     last_raise = now
                     badge.raise_topmost()
@@ -778,4 +915,5 @@ class Overlay:
             for hook in hooks:
                 user32.UnhookWindowsHookEx(hook)
             badge.destroy()
+            dialog.destroy()
             self._hwnd = None

@@ -84,6 +84,9 @@ class Settings:
     # Pause the Agent when the user grabs the mouse/keyboard during
     # Agent control; resume by clicking the bubble / tray item.
     takeover_pause: bool = True
+    # Let the Agent pop an allow/deny dialog to request resuming
+    # while paused (bubble is invisible in remote-desktop capture).
+    resume_request: bool = True
 
     def __post_init__(self) -> None:
         if not str(self.data_dir).strip() or str(self.data_dir) == '.':
@@ -142,6 +145,7 @@ def load_settings(
         overlay_glow=bool(raw.get('overlay_glow', True)),
         overlay_badge=bool(raw.get('overlay_badge', True)),
         takeover_pause=bool(raw.get('takeover_pause', True)),
+        resume_request=bool(raw.get('resume_request', True)),
     )
     if not settings.token and settings.token_file and settings.token_file.is_file():
         settings.token = settings.token_file.read_text(encoding="utf-8").strip()

@@ -531,3 +531,136 @@ def test_failed_operation_red_halo():
     mgr.finish(op, 500)
     display = mgr.display()
     assert display.kind == "failed" and display.halo == "red"
+
+
+# ------------------------------------------------------- resume request
+
+def _locked_mgr(clock=None):
+    clock = clock or FakeClock()
+    mgr = ActivityManager(clock=clock, resume_grace=0.05)
+    _start_gui_session(mgr, clock)
+    assert mgr.note_physical_input("key", now=clock.now)
+    return mgr, clock
+
+
+def test_resume_request_pending_dedup_and_allow():
+    mgr, clock = _locked_mgr()
+    first = mgr.agent_request_resume("表单填好了，等你验证", now=clock.now)
+    assert first["status"] == "pending"
+    again = mgr.agent_request_resume("再问一次", now=clock.now)
+    assert again["status"] == "pending"
+    assert again["resume_request"]["reason"] == "表单填好了，等你验证"
+    assert mgr.control_state()["resume_request"]["state"] == "pending"
+    assert mgr.resolve_resume_request("allow", now=clock.now)
+    assert mgr.state_name == "resuming"
+    assert mgr.resume_request_snapshot()["state"] == "none"
+    clock.now += 1.1
+    mgr.tick(clock.now)
+    assert not mgr.is_locked()
+
+
+def test_resume_request_not_locked_and_disabled():
+    mgr = ActivityManager(clock=FakeClock())
+    assert mgr.agent_request_resume()["status"] == "not_locked"
+    mgr, clock = _locked_mgr()
+    mgr.set_resume_request_enabled(False)
+    assert mgr.agent_request_resume(now=clock.now)["status"] == "disabled"
+    assert mgr.resume_request_snapshot()["state"] == "none"
+
+
+def test_resume_request_deny_cooldown_then_reask():
+    mgr, clock = _locked_mgr()
+    mgr.agent_request_resume(now=clock.now)
+    assert mgr.resolve_resume_request("deny", now=clock.now)
+    snap = mgr.resume_request_snapshot(clock.now)
+    assert snap["state"] == "denied"
+    assert snap["cooldown_remaining_seconds"] == 300.0
+    blocked = mgr.agent_request_resume(now=clock.now + 10)
+    assert blocked["status"] == "denied"
+    clock.now += 301
+    assert mgr.agent_request_resume(now=clock.now)["status"] == "pending"
+
+
+def test_resume_request_dismiss_and_timeout_cooldown():
+    mgr, clock = _locked_mgr()
+    mgr.agent_request_resume(now=clock.now)
+    assert mgr.resolve_resume_request("dismiss", now=clock.now)
+    snap = mgr.resume_request_snapshot(clock.now)
+    assert snap["state"] == "dismissed"
+    assert snap["cooldown_remaining_seconds"] == 60.0
+    # Timeout expiry behaves like dismiss.
+    clock.now += 61
+    mgr.agent_request_resume(now=clock.now)
+    mgr._expire_resume_request(mgr._rr_generation)
+    snap = mgr.resume_request_snapshot(clock.now)
+    assert snap["state"] == "dismissed"
+    assert snap["cooldown_remaining_seconds"] == 60.0
+
+
+def test_resume_request_reason_sanitized():
+    mgr, clock = _locked_mgr()
+    result = mgr.agent_request_resume(
+        "  <b>hi</b>\n\n" + "x" * 200, now=clock.now)
+    reason = result["resume_request"]["reason"]
+    assert "\n" not in reason and len(reason) <= 80
+
+
+def test_wait_resume_wakes_on_deny():
+    mgr = ActivityManager(resume_grace=0.05)
+    op = mgr.begin_request("POST", "/gui/click")
+    mgr.finish(op, 200)
+    assert mgr.note_physical_input("click")
+    mgr.agent_request_resume("继续吗")
+    result = {}
+    waiter = threading.Thread(
+        target=lambda: result.update(mgr.wait_resume(5)))
+    waiter.start()
+    time.sleep(0.05)
+    assert mgr.resolve_resume_request("deny")
+    waiter.join(timeout=5)
+    assert result["resumed"] is False
+    assert result["outcome"] == "denied"
+    assert result["resume_request"]["cooldown_remaining_seconds"] > 0
+
+
+def test_bubble_resume_closes_pending_request():
+    mgr, clock = _locked_mgr()
+    mgr.agent_request_resume(now=clock.now)
+    assert mgr.request_resume(now=clock.now)  # bubble/tray path
+    assert mgr.resume_request_snapshot()["state"] == "none"
+
+
+def test_dialog_hit_test():
+    from fastmesh1211.overlay import (
+        DIALOG_ALLOW,
+        DIALOG_CLOSE,
+        DIALOG_DENY,
+        dialog_action_at,
+    )
+
+    def center(rect):
+        return rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
+
+    assert dialog_action_at(*center(DIALOG_ALLOW)) == "allow"
+    assert dialog_action_at(*center(DIALOG_DENY)) == "deny"
+    assert dialog_action_at(*center(DIALOG_CLOSE)) == "dismiss"
+    assert dialog_action_at(215, 60) is None
+
+
+def test_api_request_resume_endpoint(tmp_path):
+    client = TestClient(create_app())
+    # Not locked: clear no-op; unauthenticated: 401.
+    assert client.post("/gui/request-resume", json={}).status_code == 401
+    ok = client.post("/gui/request-resume", json={"reason": "hi"},
+                     headers=AUTH)
+    assert ok.status_code == 200 and ok.json()["status"] == "not_locked"
+    _lock_global_manager()
+    pending = client.post("/gui/request-resume",
+                          json={"reason": "等你点允许"}, headers=AUTH)
+    assert pending.json()["status"] == "pending"
+    state = client.get("/gui/control-state", headers=AUTH).json()
+    assert state["resume_request"]["state"] == "pending"
+    assert state["request_endpoint"] == "/gui/request-resume"
+    manager.resolve_resume_request("deny")
+    waited = client.get("/gui/wait-resume?timeout=1", headers=AUTH).json()
+    assert waited["outcome"] == "denied" and waited["resumed"] is False

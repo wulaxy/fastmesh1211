@@ -30,12 +30,26 @@ from fastapi import HTTPException
 
 USER_TAKEOVER_INSTRUCTION = (
     "用户正在接管桌面。停止鼠标和键盘操作，不要重试，"
-    "等待用户点击气泡恢复。恢复后先截图确认界面状态，不要沿用旧坐标。"
+    "用 /gui/wait-resume 等待用户恢复。等了一阵还没恢复时，"
+    "可以调用一次 POST /gui/request-resume 申请恢复"
+    "（用户可能在远程桌面里看不见顶部气泡，申请会弹窗让他点允许/拒绝）；"
+    "被拒绝或冷却中就继续等，不要反复申请。"
+    "恢复后先截图确认界面状态，不要沿用旧坐标。"
 )
 RESUMED_INSTRUCTION = (
     "用户已让 Agent 继续。先截图确认界面状态，不要沿用旧坐标。"
 )
+DENIED_INSTRUCTION = (
+    "用户暂不允许 Agent 继续。停止鼠标和键盘操作，"
+    "冷却结束前不要再次申请恢复；继续用 /gui/wait-resume 等待。"
+)
 WAIT_ENDPOINT = "/gui/wait-resume"
+REQUEST_RESUME_ENDPOINT = "/gui/request-resume"
+# Resume-request anti-nag timings (seconds).
+RESUME_REQUEST_TIMEOUT = 120.0   # dialog auto-close -> dismissed
+RESUME_REQUEST_DENY_COOLDOWN = 300.0
+RESUME_REQUEST_DISMISS_COOLDOWN = 60.0
+RESUME_REQUEST_REASON_MAX = 80
 
 # Display kinds.  ``agent_takeover`` is mouse/keyboard input (the only
 # class that gets the flashing blue bubble halo); ``user_takeover`` is the
@@ -105,7 +119,8 @@ def classify(method: str, path: str,
     path = "/" + (path or "").strip("/")
     query = query or {}
 
-    if path in ("/health", "/gui/control-state", "/gui/wait-resume"):
+    if path in ("/health", "/gui/control-state", "/gui/wait-resume",
+                "/gui/request-resume"):
         return None
     if path == "/system":
         return _spec(SYSTEM)
@@ -199,6 +214,13 @@ def should_trigger_takeover(event: str, *, injected: bool,
     return False
 
 
+def sanitize_resume_reason(reason: object) -> str:
+    """Plain-text-only, single-line, length-capped dialog reason."""
+    text = " ".join(str(reason or "").split())
+    text = "".join(ch for ch in text if ch.isprintable())
+    return text[:RESUME_REQUEST_REASON_MAX]
+
+
 class ActivityManager:
     def __init__(self, *, clock: Callable[[], float] = time.monotonic,
                  hold_seconds: float = 1.5, alert_hold_seconds: float = 2.5,
@@ -225,6 +247,16 @@ class ActivityManager:
         self._resume_deadline: float | None = None
         self._resume_generation = 0
         self._takeover_enabled = True
+        # Agent resume request ("申请恢复"): the bubble is
+        # capture-excluded, so a user on remote desktop (UU etc.)
+        # cannot see/click it.  The Agent may ask once; a normal
+        # capturable dialog lets the user allow/deny.
+        self._rr_enabled = True
+        self._rr_state = "none"  # none | pending | denied | dismissed
+        self._rr_reason = ""
+        self._rr_deadline: float | None = None  # dialog auto-close
+        self._rr_cooldown_until = 0.0
+        self._rr_generation = 0
 
         self._last_gui_input_at = float("-inf")
         self._move_anchor: tuple[float, float] | None = None
@@ -351,7 +383,8 @@ class ActivityManager:
             if self._state == "resuming":
                 return self._resume_deadline
             if self._state == "user_takeover":
-                return None
+                # Dialog auto-close (timer also drives it).
+                return self._rr_deadline
             if self._alert is not None and now < self._alert[1]:
                 return self._alert[1]
             if not self._ops and self._recent is not None \
@@ -391,6 +424,7 @@ class ActivityManager:
                 self._lock_since_wall = None
                 self._resume_deadline = None
                 self._resume_generation += 1
+                self._clear_resume_request_locked()
                 self._cond.notify_all()
         self._notify()
 
@@ -448,6 +482,8 @@ class ActivityManager:
             if triggered:
                 self._lock_since_wall = time.time()
                 self._reset_move_anchor()
+                # Fresh lock: previous request/cooldown do not carry.
+                self._clear_resume_request_locked()
         if triggered:
             self._notify()
             if self.on_user_takeover is not None:
@@ -467,10 +503,136 @@ class ActivityManager:
             self._resume_deadline = now + self.resume_grace
             self._resume_generation += 1
             generation = self._resume_generation
+            # Bubble/tray/allow all land here: close any dialog.
+            self._clear_resume_request_locked()
         timer = threading.Timer(self.resume_grace,
                                 self._complete_resume, args=(generation,))
         timer.daemon = True
         timer.start()
+        self._notify()
+        return True
+
+    # ------------------------------------------------ resume request
+    def _clear_resume_request_locked(self) -> None:
+        self._rr_state = "none"
+        self._rr_reason = ""
+        self._rr_deadline = None
+        self._rr_cooldown_until = 0.0
+        self._rr_generation += 1
+
+    def set_resume_request_enabled(self, enabled: bool) -> None:
+        with self._cond:
+            self._rr_enabled = bool(enabled)
+            if not enabled and self._rr_state == "pending":
+                self._rr_state = "dismissed"
+                self._rr_deadline = None
+                self._rr_generation += 1
+                self._cond.notify_all()
+        self._notify()
+
+    @property
+    def resume_request_enabled(self) -> bool:
+        with self._lock:
+            return self._rr_enabled
+
+    def resume_request_snapshot(self,
+                                now: float | None = None) -> dict:
+        now = self._clock() if now is None else now
+        with self._lock:
+            snap = {
+                "state": self._rr_state,
+                "enabled": self._rr_enabled,
+                "reason": self._rr_reason if self._rr_state == "pending"
+                else "",
+                "cooldown_remaining_seconds": round(
+                    max(0.0, self._rr_cooldown_until - now), 1),
+                "expires_in_seconds": round(
+                    max(0.0, self._rr_deadline - now), 1)
+                if self._rr_deadline is not None else None,
+            }
+            return snap
+
+    def agent_request_resume(self, reason: object = "",
+                             now: float | None = None) -> dict:
+        """Agent asks to continue while paused.  Shows the dialog
+        (via overlay listener wake) at most once per cooldown."""
+        now = self._clock() if now is None else now
+        clean = sanitize_resume_reason(reason)
+        with self._cond:
+            base = {"ok": True, "state": self._state,
+                    "wait_endpoint": WAIT_ENDPOINT,
+                    "request_endpoint": REQUEST_RESUME_ENDPOINT}
+            if self._state != "user_takeover":
+                return {**base, "status": "not_locked",
+                        "resume_request": self.resume_request_snapshot(now),
+                        "instruction": "当前没有用户接管暂停，无需申请恢复。"}
+            if not self._rr_enabled:
+                return {**base, "status": "disabled",
+                        "resume_request": self.resume_request_snapshot(now),
+                        "instruction": "用户已关闭「允许 Agent 申请恢复」。"
+                                       "继续用 /gui/wait-resume 等待。"}
+            if self._rr_state == "pending":
+                return {**base, "status": "pending",
+                        "resume_request": self.resume_request_snapshot(now),
+                        "instruction": "申请已在等待用户确认，不要重复申请；"
+                                       "用 /gui/wait-resume 等结果。"}
+            cooldown = self._rr_cooldown_until - now
+            if cooldown > 0:
+                return {**base, "status": self._rr_state,
+                        "resume_request": self.resume_request_snapshot(now),
+                        "instruction": DENIED_INSTRUCTION}
+            self._rr_state = "pending"
+            self._rr_reason = clean
+            self._rr_deadline = now + RESUME_REQUEST_TIMEOUT
+            self._rr_generation += 1
+            generation = self._rr_generation
+            result = {**base, "status": "pending",
+                      "resume_request": self.resume_request_snapshot(now),
+                      "instruction": "已弹窗申请恢复。用 /gui/wait-resume "
+                                     "等用户允许/拒绝，不要重复申请。"}
+        timer = threading.Timer(RESUME_REQUEST_TIMEOUT,
+                                self._expire_resume_request,
+                                args=(generation,))
+        timer.daemon = True
+        timer.start()
+        self._notify()
+        return result
+
+    def _expire_resume_request(self, generation: int) -> None:
+        with self._cond:
+            if (self._rr_state != "pending"
+                    or generation != self._rr_generation):
+                return
+            self._rr_state = "dismissed"
+            self._rr_deadline = None
+            self._rr_cooldown_until = (
+                self._clock() + RESUME_REQUEST_DISMISS_COOLDOWN)
+            self._cond.notify_all()
+        self._notify()
+
+    def resolve_resume_request(self, action: str,
+                               now: float | None = None) -> bool:
+        """Dialog buttons: allow / deny / dismiss (close, Esc)."""
+        now = self._clock() if now is None else now
+        if action == "allow":
+            # Existing bubble/tray resume path (grace + wake).
+            return self.request_resume(now)
+        with self._cond:
+            if self._rr_state != "pending":
+                return False
+            if action == "deny":
+                self._rr_state = "denied"
+                self._rr_cooldown_until = (
+                    now + RESUME_REQUEST_DENY_COOLDOWN)
+            elif action == "dismiss":
+                self._rr_state = "dismissed"
+                self._rr_cooldown_until = (
+                    now + RESUME_REQUEST_DISMISS_COOLDOWN)
+            else:
+                return False
+            self._rr_deadline = None
+            self._rr_generation += 1
+            self._cond.notify_all()
         self._notify()
         return True
 
@@ -513,6 +675,8 @@ class ActivityManager:
                 "takeover_pause_enabled": self._takeover_enabled,
                 "locked_since": self._lock_since_wall,
                 "wait_endpoint": WAIT_ENDPOINT,
+                "request_endpoint": REQUEST_RESUME_ENDPOINT,
+                "resume_request": self.resume_request_snapshot(),
             }
             if state != "normal":
                 out["code"] = "USER_TAKEOVER"
@@ -520,24 +684,47 @@ class ActivityManager:
             return out
 
     def wait_resume(self, timeout: float = 30.0) -> dict:
-        """Long-poll until the user lets the Agent continue."""
+        """Long-poll until the user lets the Agent continue, or a
+        resume request is denied/dismissed (wake early so the Agent
+        knows not to re-ask during cooldown)."""
         timeout = max(0.0, min(60.0, float(timeout)))
         deadline = time.monotonic() + timeout
+        outcome = None
         with self._cond:
             while self._state != "normal":
+                now = self._clock()
+                if (self._rr_state in ("denied", "dismissed")
+                        and self._rr_cooldown_until > now):
+                    outcome = self._rr_state
+                    break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
+                # Wake at cooldown end too, then keep waiting.
+                if self._rr_cooldown_until > now:
+                    remaining = min(remaining,
+                                    self._rr_cooldown_until - now)
                 self._cond.wait(timeout=remaining)
             state = self._state
+            snap = self.resume_request_snapshot()
         resumed = state == "normal"
+        if resumed:
+            outcome = "resumed"
+        elif outcome is None:
+            outcome = "timeout"
         return {
             "ok": True,
             "state": state,
             "resumed": resumed,
-            "instruction": (RESUMED_INSTRUCTION if resumed
-                            else USER_TAKEOVER_INSTRUCTION),
+            "outcome": outcome,
+            "resume_request": snap,
+            "instruction": (
+                RESUMED_INSTRUCTION if resumed
+                else DENIED_INSTRUCTION if outcome in ("denied",
+                                                       "dismissed")
+                else USER_TAKEOVER_INSTRUCTION),
             "wait_endpoint": WAIT_ENDPOINT,
+            "request_endpoint": REQUEST_RESUME_ENDPOINT,
         }
 
     def reset(self) -> None:
@@ -550,6 +737,7 @@ class ActivityManager:
             self._lock_since_wall = None
             self._resume_deadline = None
             self._resume_generation += 1
+            self._clear_resume_request_locked()
             self._last_gui_input_at = float("-inf")
             self._reset_move_anchor()
             self._cond.notify_all()
@@ -567,6 +755,7 @@ def user_takeover_error() -> HTTPException:
         "message": USER_TAKEOVER_INSTRUCTION,
         "instruction": USER_TAKEOVER_INSTRUCTION,
         "wait_endpoint": WAIT_ENDPOINT,
+        "request_endpoint": REQUEST_RESUME_ENDPOINT,
     })
 
 

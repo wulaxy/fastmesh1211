@@ -329,6 +329,9 @@ class FastMesh1211Client:
     def launch(self, program: str, args: list[str] | None = None, wait_title_contains: str | None = None, timeout: float = 15):
         return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout}, timeout=max(self.timeout, timeout + 30))
     def control_state(self): return self.request("GET", "/gui/control-state", timeout=min(self.timeout, 30))
+    def request_resume(self, reason: str = ""):
+        return self.request("POST", "/gui/request-resume",
+                            {"reason": reason})
     def wait_resume(self, timeout: float = 30):
         # Long-poll: HTTP timeout must exceed the server-side wait.
         return self.request("GET", "/gui/wait-resume?" + urllib.parse.urlencode({"timeout": timeout}), timeout=max(self.timeout, timeout + 30))

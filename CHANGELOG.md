@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.25 - 2026-12-13
+
+- Agent 申请恢复：用户接管暂停后，Agent 可调用
+  `POST /gui/request-resume` 申请继续，电脑上弹一个普通窗口
+  （不排除屏幕捕获，UU 等远程桌面里能看见、能点）让他点
+  「允许继续 / 暂不允许」；气泡本身仍不进截图。一次只能挂
+  一个申请，拒绝冷却 5 分钟、关闭/Esc/120 秒超时冷却 1 分钟，
+  冷却中不弹窗。`control-state` 增加 `resume_request` 状态，
+  `wait-resume` 被拒绝时提前唤醒并返回 `outcome`。面板设置
+  新增「允许 Agent 申请恢复」开关（默认开）。MCP 新增
+  `request_resume` 工具。
+
 ## 0.10.24 - 2026-12-13
 
 - Smoothness/performance round 2, all measured on the target PC.

@@ -118,6 +118,7 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "file_stat": client.file_stat,
         "control_state": client.control_state,
         "wait_resume": client.wait_resume,
+        "request_resume": client.request_resume,
         "events": client.events,
         "wait_event": client.wait_event,
         "adapters": client.adapters,
@@ -153,7 +154,8 @@ TOOL_DESCRIPTIONS = {
     "exec_stream": "Run a program and collect its streamed output into a transcript (MCP returns once; HTTP /exec/stream or CLI --stream is incremental).",
     "file_stat": "Stat a file/dir on the PC (size, mtime, optional sha256).",
     "control_state": "Who owns the desktop: normal / user_takeover / resuming. If user_takeover, the human grabbed the mouse/keyboard: stop GUI input and call wait_resume.",
-    "wait_resume": "Long-poll until the user clicks the bubble/tray to let you continue. After resumed=true, screenshot to re-confirm the UI before acting; never reuse old coordinates.",
+    "wait_resume": "Long-poll until the user lets you continue (bubble/tray click or allowing your resume request). Wakes early with outcome=denied/dismissed if they refuse. After resumed=true, screenshot to re-confirm the UI before acting; never reuse old coordinates.",
+    "request_resume": "While paused by user takeover, ask once to continue: pops an allow/deny dialog on the PC (visible in remote desktop where the bubble is not). Optional short reason. Then wait_resume for the outcome; if denied/cooldown, keep waiting, never spam requests.",
     "events": "Recent software events reported by hook adapters (e.g. Trae CN task finished / waiting for confirmation). since = last seen event id; filter by source/type.",
     "wait_event": "Long-poll for the next software event instead of polling screenshots. since=0 waits for the next event after the current latest; pass the last seen id to resume. Filter source='trae-cn', type='trae.task_stop' to wait for a Trae task to finish; 'trae.notification' also fires when it waits for user confirmation.",
     "adapters": "Hook adapters for local software: detected on this PC, enabled or not, and the event types they emit. Enable/disable in the FastMesh panel 监听 page.",
@@ -161,7 +163,8 @@ TOOL_DESCRIPTIONS = {
 
 _TAKEOVER_NOTE = (
     " If the result is USER_TAKEOVER, the user grabbed the mouse/"
-    "keyboard: stop, do not retry, call wait_resume, then screenshot "
+    "keyboard: stop, do not retry, call wait_resume (after waiting a "
+    "while you may request_resume once), then screenshot "
     "to re-confirm state before continuing (never reuse old "
     "coordinates).")
 for _gated in ("focus", "click", "move", "scroll", "drag", "type_text",

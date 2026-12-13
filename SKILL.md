@@ -66,7 +66,14 @@ with `code: "USER_TAKEOVER"` and an `instruction`. When that happens:
 2. Wait with `GET /gui/wait-resume?timeout=60` (long-poll; call again
    if it returns `resumed: false`). `GET /gui/control-state` reports
    `normal` / `user_takeover` / `resuming` without waiting.
-3. The user resumes you by clicking the top bubble (or tray menu).
+3. If you have waited a while with no resume, you may ask ONCE with
+   `POST /gui/request-resume` (optional short `reason`): the bubble
+   is capture-excluded, so a user on remote desktop (UU etc.) cannot
+   see/click it — this pops a capture-visible allow/deny dialog.
+   Then `wait-resume` for the outcome. Denied/dismissed means a
+   cooldown (5 min / 60s): keep waiting, never re-ask or spam.
+4. The user resumes you by clicking the top bubble, tray menu, or
+   allowing your request.
    After `resumed: true`, **screenshot and re-confirm the UI state
    before acting — never reuse old coordinates or focus assumptions**,
    because the user may have changed everything meanwhile.

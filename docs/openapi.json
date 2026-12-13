@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.23"
+    "version": "0.10.25"
   },
   "paths": {
     "/health": {
@@ -2220,6 +2220,84 @@
         }
       }
     },
+    "/gui/request-resume": {
+      "post": {
+        "summary": "Gui Request Resume",
+        "description": "Ask the user to let the Agent continue while paused.\n\nPops a normal (capture-visible) dialog on the PC with\n允许继续 / 暂不允许 — for users on remote desktop who cannot\nsee the capture-excluded bubble.  One pending request at a\ntime; deny/dismiss start a cooldown.  Then wait with\n/gui/wait-resume for the outcome.",
+        "operationId": "gui_request_resume_gui_request_resume_post",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RequestResumeBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/gui/control-state": {
       "get": {
         "summary": "Gui Control State",
@@ -2840,7 +2918,7 @@
     "/events/wait": {
       "get": {
         "summary": "Wait Events",
-        "description": "Long-poll: return as soon as an event newer than ``since``\nexists, else after ``timeout`` seconds with an empty list.\nPass the last seen id as ``since``; since=0 waits for the next\nevent after the current latest.",
+        "description": "Long-poll: return as soon as an event newer than ``since``\nexists, else after ``timeout`` seconds with an empty list.\nPass the last seen id as ``since``; since=0 waits for the next\nevent after the current latest.  Woken by ingest directly\n(condition variable), not by polling.",
         "operationId": "wait_events_events_wait_get",
         "parameters": [
           {
@@ -3613,6 +3691,18 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "RequestResumeBody": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "RequestResumeBody"
       },
       "UploadInit": {
         "properties": {

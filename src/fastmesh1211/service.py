@@ -52,6 +52,7 @@ def _start_activity_runtime():
     from .config import find_config_path, load_settings
 
     manager.set_takeover_enabled(settings.takeover_pause)
+    manager.set_resume_request_enabled(settings.resume_request)
     last_written: dict = {}
 
     def publish_state(_mgr=None) -> None:
@@ -117,7 +118,10 @@ def _start_activity_runtime():
                     settings.overlay_glow = fresh.overlay_glow
                     settings.overlay_badge = fresh.overlay_badge
                     settings.takeover_pause = fresh.takeover_pause
+                    settings.resume_request = fresh.resume_request
                     manager.set_takeover_enabled(fresh.takeover_pause)
+                    manager.set_resume_request_enabled(
+                        fresh.resume_request)
                     if overlay is not None:
                         overlay.wake()  # glow/badge toggles apply now
                 # Tray "让 Agent 继续" fallback (bubble hidden etc.).

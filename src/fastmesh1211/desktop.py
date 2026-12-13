@@ -100,6 +100,7 @@ class PanelApi:
             "overlay_glow": settings.overlay_glow,
             "overlay_badge": settings.overlay_badge,
             "takeover_pause": settings.takeover_pause,
+            "resume_request": settings.resume_request,
             "token_masked": control.mask_token(settings.token),
             "allowed_ips": sorted(settings.allowed_ips),
         }
@@ -123,14 +124,17 @@ class PanelApi:
                 "error": result.get("error")}
 
     def set_overlay(self, glow: bool, badge: bool,
-                    takeover_pause: bool = True) -> dict:
+                    takeover_pause: bool = True,
+                    resume_request: bool = True) -> dict:
         settings.overlay_glow = bool(glow)
         settings.overlay_badge = bool(badge)
         settings.takeover_pause = bool(takeover_pause)
+        settings.resume_request = bool(resume_request)
         control.save_config(settings, {
             "overlay_glow": bool(glow),
             "overlay_badge": bool(badge),
-            "takeover_pause": bool(takeover_pause)})
+            "takeover_pause": bool(takeover_pause),
+            "resume_request": bool(resume_request)})
         return {"ok": True}
 
     def set_autostart(self, enabled: bool) -> dict:
@@ -326,6 +330,7 @@ class DesktopApp:
             settings.overlay_glow = fresh.overlay_glow
             settings.overlay_badge = fresh.overlay_badge
             settings.takeover_pause = fresh.takeover_pause
+            settings.resume_request = fresh.resume_request
             if fresh.config_path:
                 settings.config_path = fresh.config_path
         except Exception:
@@ -768,6 +773,10 @@ div.log .empty{color:#64748b;padding:8px 6px}
     <div class="sub">你抢鼠标键盘时暂停 Agent，点顶部气泡或托盘菜单继续</div></div>
     <label class="switch"><input type="checkbox" id="ov-takeover"
      onchange="setOverlay()"><i></i></label></div>
+   <div class="row"><div><div class="label">允许 Agent 申请恢复</div>
+    <div class="sub">暂停时 Agent 可弹窗申请继续，你点允许才恢复（远程桌面看不见气泡时用）</div></div>
+    <label class="switch"><input type="checkbox" id="ov-resume-req"
+     onchange="setOverlay()"><i></i></label></div>
    <div class="row"><div><div class="label">__ICON_key__Token</div>
     <div class="sub">重新生成后旧 Token 失效</div></div>
     <div style="display:flex;gap:8px;align-items:center">
@@ -941,6 +950,7 @@ function apply(s){
   host.value=s.host;
  setChecked('ov-badge',s.overlay_badge);
  setChecked('ov-takeover',s.takeover_pause);
+ setChecked('ov-resume-req',s.resume_request);
  setText('token',s.token_masked);
  const ips=document.getElementById('ips');
  const ipsText=s.allowed_ips.join('\n');
@@ -974,7 +984,8 @@ async function act(name){if(busy)return;
 async function setOverlay(){await api().set_overlay(
  document.getElementById('ov-glow').checked,
  document.getElementById('ov-badge').checked,
- document.getElementById('ov-takeover').checked);toast('已保存');}
+ document.getElementById('ov-takeover').checked,
+ document.getElementById('ov-resume-req').checked);toast('已保存');}
 async function setAutostart(el){const r=await api().set_autostart(el.checked);
  if(!r.ok){el.checked=!el.checked;toast(r.error||'设置失败');}}
 async function copyToken(){const r=await api().copy_token();

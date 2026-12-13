@@ -102,16 +102,33 @@ clipboard-write return HTTP 423:
 
 ```json
 {"ok": false, "code": "USER_TAKEOVER",
- "instruction": "用户正在接管桌面。停止鼠标和键盘操作，不要重试，等待用户点击气泡恢复。恢复后先截图确认界面状态，不要沿用旧坐标。",
- "wait_endpoint": "/gui/wait-resume"}
+ "instruction": "用户正在接管桌面。停止鼠标和键盘操作，不要重试，用 /gui/wait-resume 等待用户恢复。等了一阵还没恢复时，可以调用一次 POST /gui/request-resume 申请恢复…恢复后先截图确认界面状态，不要沿用旧坐标。",
+ "wait_endpoint": "/gui/wait-resume",
+ "request_endpoint": "/gui/request-resume"}
 ```
 
 - `GET /gui/control-state` → `{state: normal|user_takeover|resuming,
-  locked, takeover_pause_enabled, locked_since, wait_endpoint}`
+  locked, takeover_pause_enabled, locked_since, wait_endpoint,
+  request_endpoint, resume_request: {state:
+  none|pending|denied|dismissed, enabled, reason,
+  cooldown_remaining_seconds, expires_in_seconds}}`
 - `GET /gui/wait-resume?timeout=30` → long-poll (timeout capped at
-  60s) until the user clicks the bubble/tray resume item; returns
-  `{resumed, state, instruction}`. On resume, screenshot and
-  re-confirm the UI before acting; never reuse old coordinates.
+  60s) until the user lets the Agent continue; wakes early with
+  `outcome: denied|dismissed` if a resume request is refused.
+  Returns `{resumed, outcome, state, resume_request, instruction}`.
+  On resume, screenshot and re-confirm the UI before acting; never
+  reuse old coordinates.
+- `POST /gui/request-resume` `{reason?: string}` → ask to continue
+  while paused. The bubble is capture-excluded, so a user on remote
+  desktop (UU etc.) cannot see/click it; this pops a normal,
+  capture-visible dialog ("Agent 请求继续操作" + 允许继续/暂不允许,
+  Esc/close = dismiss, auto-close 120s). One pending request at a
+  time; deny → 5 min cooldown, dismiss/timeout → 60s cooldown,
+  during which it returns `status: denied|dismissed` with no dialog.
+  Not locked → `status: not_locked`; panel toggle off
+  (`resume_request: false`) → `status: disabled`. Reason is
+  plain-text, single-line, capped at 80 chars. Ask at most once,
+  then `wait-resume`; never spam.
 - Every response carries `X-FastMesh-Control-State`. File, exec and
   read-only routes keep working while locked; do not use them to
   circumvent the pause. The feature can be disabled in panel

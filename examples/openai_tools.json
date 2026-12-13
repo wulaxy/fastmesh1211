@@ -666,6 +666,23 @@
           "properties": {}
         }
       }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_request_resume",
+        "description": "While paused by user takeover, ask once to continue: pops an allow/deny dialog on the PC (visible in remote desktop where the bubble is not). Then wait_resume for the outcome; if denied/cooldown, keep waiting, never spam.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "description": "Short plain-text reason shown in the dialog."
+            }
+          },
+          "required": []
+        }
+      }
     }
   ]
 }
