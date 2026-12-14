@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -20,6 +21,19 @@ from .security import redact_args, require_token
 from .util import decode_bytes, truncate
 
 router = APIRouter()
+
+def _exec_creation_flags():
+    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return flags
+
+def _hidden_startupinfo():
+    if os.name != "nt":
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = subprocess.SW_HIDE
+    return si
 
 class ExecRequest(BaseModel):
     program: str
@@ -146,7 +160,7 @@ def run_task(task: TaskInfo):
         proc = subprocess.Popen(
             [task.program, *task.args], cwd=task.cwd, shell=False,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            creationflags=getattr(subprocess,"CREATE_NEW_PROCESS_GROUP",0), close_fds=True)
+            creationflags=_exec_creation_flags(), startupinfo=_hidden_startupinfo(), close_fds=True)
         task.pid=proc.pid; task.save()
         try:
             out_b, err_b = proc.communicate(timeout=task.timeout)
@@ -246,7 +260,7 @@ def _stream_events(req: ExecStreamRequest):
             [req.program, *req.args], cwd=req.cwd, shell=False,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            creationflags=_exec_creation_flags(), startupinfo=_hidden_startupinfo(),
             close_fds=True)
     except FileNotFoundError:
         task.status = "failed"
