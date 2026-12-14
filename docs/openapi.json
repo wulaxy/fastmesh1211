@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.30"
+    "version": "0.10.31"
   },
   "paths": {
     "/health": {
@@ -4093,8 +4093,140 @@
     "/timeline": {
       "get": {
         "summary": "Timeline",
-        "description": "Recent executions across tasks, newest first.",
+        "description": "Recent executions across tasks, newest first, with\nserver-derived stats summary.",
         "operationId": "timeline_timeline_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/protocol/stats": {
+      "get": {
+        "summary": "Protocol Stats",
+        "description": "Trusted server-derived counts (rejected unregistered,\nfailed, unconfirmed, screenshots per task). No agent\nself-reported metrics, no scoring.",
+        "operationId": "protocol_stats_protocol_stats_get",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/protocol/tree": {
+      "get": {
+        "summary": "Protocol Tree",
+        "description": "Task tree: roots with nested children (subtasks).",
+        "operationId": "protocol_tree_protocol_tree_get",
         "parameters": [
           {
             "name": "limit",
@@ -5545,6 +5677,27 @@
           "activity_note": {
             "type": "string",
             "title": "Activity Note",
+            "default": ""
+          },
+          "parent_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Task Id"
+          },
+          "claimed_actor_id": {
+            "type": "string",
+            "title": "Claimed Actor Id",
+            "default": ""
+          },
+          "delegation_note": {
+            "type": "string",
+            "title": "Delegation Note",
             "default": ""
           }
         },

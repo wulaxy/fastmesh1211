@@ -19,6 +19,7 @@ import socket
 import ssl
 import threading
 import time
+import uuid
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -71,6 +72,28 @@ def _env_proxy(base_url: str) -> str | None:
         if os.environ.get(name):
             return os.environ[name]
     return None
+
+
+class _TaskScope:
+    def __init__(self, client, task_id, restore_id):
+        self.client = client
+        self.task_id = task_id
+        self.restore_id = restore_id
+
+    def __enter__(self):
+        self.client.protocol_task_id = self.task_id
+        return self.task_id
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                # May 409 if children/reconciliation pending:
+                # that propagates — honest, not swallowed.
+                self.client.protocol_task("complete",
+                                          task_id=self.task_id)
+        finally:
+            self.client.protocol_task_id = self.restore_id
+        return False
 
 
 class FastMesh1211Client:
@@ -347,6 +370,9 @@ class FastMesh1211Client:
         query = urllib.parse.urlencode(params)
         return self.request("GET", f"/snapshot?{query}",
                             timeout=min(self.timeout, 60))
+    def _rid(self, request_id):
+        return request_id or uuid.uuid4().hex
+
     def sequence(self, ops: list, expected_epoch: int | None = None, request_id: str | None = None):
         """Ordered input ops in one request; see POST /gui/sequence.
         request_id makes retries safe (original outcome returned,
@@ -354,13 +380,12 @@ class FastMesh1211Client:
         body = {"ops": ops}
         if expected_epoch is not None:
             body["expected_epoch"] = expected_epoch
-        if request_id is not None:
-            body["request_id"] = request_id
+        body["request_id"] = self._rid(request_id)
         return self.request("POST", "/gui/sequence", body,
                             timeout=max(self.timeout, 180))
     def focus(self, **kwargs): return self.request("POST", "/gui/focus", kwargs)
     def click(self, x: int, y: int, button: str = "left", clicks: int = 1, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0, request_id: str | None = None):
-        return self.request("POST", "/gui/click", {"x": x, "y": y, "button": button, "clicks": clicks, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout, "request_id": request_id})
+        return self.request("POST", "/gui/click", {"x": x, "y": y, "button": button, "clicks": clicks, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout, "request_id": self._rid(request_id)})
     def move(self, x: int, y: int, expected_epoch: int | None = None):
         return self.request("POST", "/gui/move", {"x": x, "y": y, "expected_epoch": expected_epoch})
     def scroll(self, x: int, y: int, amount: int, horizontal: bool = False, expected_epoch: int | None = None):
@@ -368,11 +393,11 @@ class FastMesh1211Client:
     def drag(self, x1: int, y1: int, x2: int, y2: int, duration: float = 0.5, button: str = "left", expected_epoch: int | None = None):
         return self.request("POST", "/gui/drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration": duration, "button": button, "expected_epoch": expected_epoch})
     def type_text(self, text: str, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0, request_id: str | None = None):
-        return self.request("POST", "/gui/type", {"text": text, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout, "request_id": request_id})
+        return self.request("POST", "/gui/type", {"text": text, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout, "request_id": self._rid(request_id)})
     def key(self, *keys: str, expected_epoch: int | None = None):
         return self.request("POST", "/gui/key", {"keys": list(keys), "expected_epoch": expected_epoch})
     def launch(self, program: str, args: list[str] | None = None, wait_title_contains: str | None = None, timeout: float = 15, request_id: str | None = None, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0):
-        return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout, "request_id": request_id, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout}, timeout=max(self.timeout, timeout + 30))
+        return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout, "request_id": self._rid(request_id), "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout}, timeout=max(self.timeout, timeout + 30))
     def wait_for(self, condition: dict, timeout: float = 30):
         """Long-poll a desktop condition (window/element/event/
         control_state) server-side; see POST /wait."""
@@ -419,7 +444,7 @@ class FastMesh1211Client:
     def exec(self, program: str, args: list[str] | None = None, cwd: str | None = None, timeout: int = 300, detached: bool = False, request_id: str | None = None, wait_seconds: float = 0.0):
         """request_id: safe-retry idempotency key.  wait_seconds:
         wait inline for completion (one round trip for fast cmds)."""
-        return self.request("POST", "/exec", {"program": program, "args": args or [], "cwd": cwd, "timeout": timeout, "detached": detached, "request_id": request_id, "wait_seconds": wait_seconds}, timeout=max(self.timeout, wait_seconds + 30))
+        return self.request("POST", "/exec", {"program": program, "args": args or [], "cwd": cwd, "timeout": timeout, "detached": detached, "request_id": self._rid(request_id), "wait_seconds": wait_seconds}, timeout=max(self.timeout, wait_seconds + 30))
     def task(self, task_id: str, wait: float = 0.0):
         return self.request("GET", f"/tasks/{task_id}?wait={wait}", timeout=max(min(self.timeout, 30), wait + 30))
     def task_events(self, task_id: str, after_seq: int = 0, wait: float = 0.0, limit: int = 1000):
@@ -470,9 +495,12 @@ class FastMesh1211Client:
         after_seq=<last seq> to resume without gaps/duplicates."""
         body = {"program": program, "args": args or [], "cwd": cwd,
                 "timeout": timeout, "heartbeat_seconds": heartbeat_seconds,
-                "request_id": request_id, "after_seq": after_seq}
+                "request_id": self._rid(request_id),
+                "after_seq": after_seq}
         headers = {"X-FastMesh-Token": self.token,
                    "Content-Type": "application/json"}
+        if self.protocol_task_id:
+            headers["X-FastMesh-Task"] = self.protocol_task_id
         conn, resp = self._open_stream(
             "POST", "/exec/stream",
             json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -572,13 +600,22 @@ class FastMesh1211Client:
     def protocol_task(self, action: str, title: str | None = None,
                       task_id: str | None = None,
                       status: str | None = None,
-                      activity_note: str | None = None):
+                      activity_note: str | None = None,
+                      parent_task_id: str | None = None,
+                      claimed_actor_id: str = "",
+                      delegation_note: str = ""):
         """start/update/complete/cancel/list/get a protocol task.
-        start remembers the id: later writes carry it automatically."""
+        start remembers the id: later writes carry it automatically
+        (X-FastMesh-Task auto-injected). parent_task_id makes a
+        subtask; claimed_actor_id is self-report traceability only
+        (server auth_principal stays token-holder)."""
         if action == "start":
             out = self.request("POST", "/protocol/tasks",
                                {"title": title or "未命名任务",
-                                "activity_note": activity_note or ""})
+                                "activity_note": activity_note or "",
+                                "parent_task_id": parent_task_id,
+                                "claimed_actor_id": claimed_actor_id,
+                                "delegation_note": delegation_note})
             self.protocol_task_id = out["task"]["id"]
             return out
         tid = task_id or self.protocol_task_id
@@ -616,7 +653,7 @@ class FastMesh1211Client:
         return self.request("POST", "/files/text-write",
                             {"path": path, "text": text,
                              "expected_hash": expected_hash,
-                             "request_id": request_id})
+                             "request_id": self._rid(request_id)})
 
     def reconcile(self, execution_id: str, action: str,
                   task_id: str | None = None, note: str = ""):
@@ -628,6 +665,48 @@ class FastMesh1211Client:
 
     def admission(self):
         return self.request("GET", "/protocol/admission")
+
+    def stats(self):
+        """Trusted server-derived counts; no self-reported metrics."""
+        return self.request("GET", "/protocol/stats")
+
+    def task_tree(self, limit: int = 100):
+        return self.request("GET", f"/protocol/tree?limit={limit}")
+
+    def activity(self, note: str, status: str | None = None):
+        """Phase-boundary activity hint (timestamped, not proof
+        of thinking). Call at planning/observing/acting/waiting."""
+        return self.protocol_task("update", status=status,
+                                  activity_note=note)
+
+    def subtask(self, title: str, claimed_actor_id: str = "",
+                delegation_note: str = ""):
+        """Register a child of the current task and switch to it.
+        Returns a context manager: clean exit completes the child
+        and restores the parent; exception/crash does NOT fake
+        completion (task stays open -> stale/needs_reconciliation
+        server-side). Parent completion is blocked while the
+        child is open."""
+        parent = self.protocol_task_id
+        out = self.protocol_task(
+            "start", title=title, parent_task_id=parent,
+            claimed_actor_id=claimed_actor_id,
+            delegation_note=delegation_note)
+        return _TaskScope(self, out["task"]["id"], parent)
+
+    def task_scope(self, title: str, claimed_actor_id: str = "",
+                   parent_task_id: str | None = None,
+                   delegation_note: str = ""):
+        """Context manager for one owner request:
+        with client.task_scope("...") as task_id: ...writes...
+        Clean exit completes; exception leaves it open honestly
+        (never auto-complete on crash)."""
+        out = self.protocol_task(
+            "start", title=title, parent_task_id=parent_task_id,
+            claimed_actor_id=claimed_actor_id,
+            delegation_note=delegation_note)
+        return _TaskScope(self, out["task"]["id"],
+                          parent_task_id)
 
     def window_action(self, hwnd: int, action: str, **kwargs):
         return self.request("POST", "/gui/window-action",

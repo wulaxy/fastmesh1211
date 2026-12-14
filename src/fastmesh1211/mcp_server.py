@@ -43,13 +43,25 @@ def _guard(fn: Callable[..., Any]) -> Callable[..., Any]:
         try:
             return fn(*args, **kwargs)
         except FastMesh1211Error as exc:
-            if exc.code == "USER_TAKEOVER":
+            if exc.code in ("USER_TAKEOVER", "GUI_BUSY"):
+                # Conflict hint: owner (423) vs other task (409).
+                detail = {}
+                try:
+                    import json as _j
+                    detail = _j.loads(exc.body)
+                except Exception:
+                    pass
                 return {
                     "ok": False,
-                    "code": "USER_TAKEOVER",
+                    "code": exc.code,
+                    "conflict_kind": detail.get("conflict_kind"),
+                    "holder": detail.get("holder"),
+                    "holder_task_id": detail.get("holder_task_id"),
+                    "do_not_retry": True,
                     "epoch": exc.epoch,
                     "instruction": exc.instruction or exc.message,
                     "wait_endpoint": exc.wait_endpoint
+                    or detail.get("wait_endpoint")
                     or "/gui/wait-resume",
                 }
             if exc.code == "STALE_EPOCH":
@@ -148,6 +160,7 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "wait_for": client.wait_for,
         "protocol_task": client.protocol_task,
         "timeline": client.timeline,
+        "stats": client.stats,
         "text_read": client.text_read,
         "text_write": client.text_write,
         "window_action": client.window_action,
@@ -194,8 +207,9 @@ TOOL_DESCRIPTIONS = {
     "events": "Recent software events reported by hook adapters (e.g. Trae CN task finished / waiting for confirmation). since = last seen event id; filter by source/type.",
     "wait_event": "Long-poll for the next software event instead of polling screenshots. since=0 waits for the next event after the current latest; pass the last seen id to resume. Filter source='trae-cn', type='trae.task_stop' to wait for a Trae task to finish; 'trae.notification' also fires when it waits for user confirmation.",
     "adapters": "Hook adapters for local software: detected on this PC, enabled or not, and the event types they emit. Enable/disable in the FastMesh panel 监听 page.",
-    "protocol_task": "REQUIRED first: action=start (title) registers a task; strict admission rejects writes without one (428). update/complete/cancel/list/get. Complete is blocked (409) while executions need reconciliation — check reality, then reconcile via HTTP. Read result{transport,execution,verification,task}; HTTP 200 is not success.",
-    "timeline": "Recent executions across protocol tasks with evidence.",
+    "protocol_task": "REQUIRED first: action=start (title) registers a task, auto-injected into writes; strict rejects unregistered (428). Subtask: start with parent_task_id+claimed_actor_id. update/complete/cancel/list/get; complete blocked (409) by open children or pending reconciliation. Read result{transport,execution,verification,task}; HTTP 200 is not success.",
+    "timeline": "Recent executions across protocol tasks with evidence + server-derived stats.",
+    "stats": "Trusted server-derived counts: rejected unregistered, failed, unconfirmed, screenshots per task. No self-reported metrics, no scoring.",
     "text_read": "Read a UTF-8 text file (1MB cap) with sha256.",
     "text_write": "Atomic UTF-8 write; expected_hash guards overwrites (409). request_id makes retries safe (24h). Returns confirmed hash evidence.",
     "window_action": "Focus/minimize/maximize/restore a window by hwnd (expected_pid/process guards HWND reuse).",

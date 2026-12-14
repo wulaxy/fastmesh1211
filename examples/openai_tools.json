@@ -818,6 +818,18 @@
     {
       "type": "function",
       "function": {
+        "name": "fastmesh1211_stats",
+        "description": "Trusted server-derived counts: rejected unregistered, failed, unconfirmed, screenshots per task. No self-reported metrics, no scoring.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
         "name": "fastmesh1211_text_read",
         "description": "Read a UTF-8 text file (1MB cap) with sha256.",
         "parameters": {

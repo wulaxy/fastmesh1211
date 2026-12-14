@@ -103,7 +103,43 @@ Write responses gain `protocol_task_id` + `execution_id`.
 - `POST /protocol/tasks/{task_id}/reconcile`
   `{execution_id, action: confirm|void, note?}`
 - `GET /protocol/admission` → `{admission_mode, register}`
-- `GET /timeline?limit=` → recent executions across tasks
+- `GET /timeline?limit=` → recent executions + server stats
+- `GET /protocol/tree?limit=` → task tree (nested children)
+- `GET /protocol/stats` → trusted server-derived counts
+
+**Subtasks & delegation (0.10.31).** `POST /protocol/tasks`
+accepts `parent_task_id`, `claimed_actor_id`, `delegation_note`.
+Parent must exist and be non-terminal. `claimed_actor_id` is
+agent self-report for traceability only; `auth_principal` is the
+server-confirmed principal (`token-holder` on single-token
+installs) — never conflated, claimed identity grants nothing.
+Parent completion → 409 `CHILD_TASKS_OPEN` while any child is
+non-terminal (incl. needs_reconciliation). Timeline rows carry
+`depth`/`parent_task_id`; panel indents subtasks.
+
+**Conflict hint (0.10.31).** Desktop conflicts say who holds it:
+423 `USER_TAKEOVER` = `conflict_kind: user_takeover`,
+`holder: owner`, `do_not_retry: true`, epoch + wait/request
+endpoints — only the owner resuming helps. 409 `GUI_BUSY` =
+`conflict_kind: other_agent`, `holder_task_id`, `same_task`,
+`do_not_retry: true` — wait, re-observe via `/snapshot`, never
+retry-loop or run GUI ops concurrently.
+
+**Trusted stats (0.10.31).** `GET /protocol/stats` counts are
+derived server-side from recorded executions only: rejected
+unregistered, would_reject, failed, unconfirmed, pending
+reconciliation, screenshots (per task + totals; screenshots
+carrying a valid task are recorded, still admission-exempt).
+No agent self-reported metrics, no scoring/ranking.
+
+**SDK (0.10.31).** Python client auto-injects `X-FastMesh-Task`
+and generates `request_id` defaults (click/type/sequence/launch/
+exec/stream/text-write). `client.task_scope(title)` /
+`client.subtask(title, claimed_actor_id=...)` context managers
+register on enter and complete only on clean exit — exception/
+crash never fakes completion. `client.activity(note)` updates
+the phase hint; `client.stats()` / `client.task_tree()` read
+the above. MCP uses the same client.
 
 (`/tasks/{id}` remains the exec-job route; protocol tasks live
 under `/protocol/` to avoid the clash.)

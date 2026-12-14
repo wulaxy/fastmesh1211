@@ -1,4 +1,10 @@
-"""Operation protocol: Task / Execution / Evidence timeline (0.10.30).
+"""Operation protocol: Task / Execution / Evidence timeline (0.10.31).
+
+P1: subtask tree (parent_task_id + delegation metadata:
+claimed_actor_id is agent self-report, auth_principal is the
+server-confirmed token holder — never conflated), parent
+completion blocked by open children, trusted server-derived
+stats (no agent self-reported metrics, no scoring).
 
 Foundation layer below MCP/skills. HTTP stays stateless — no
 Session, no heartbeat, no fake "connected". What the PC can prove
@@ -183,13 +189,42 @@ class ProtocolStore:
 
     # ---------------------------------------------------------- tasks
     def create_task(self, title: str, *, temporary: bool = False,
-                    activity_note: str = "") -> dict:
+                    activity_note: str = "",
+                    parent_task_id: str | None = None,
+                    claimed_actor_id: str = "",
+                    delegation_note: str = "") -> dict:
         now = _now()
+        with self._lock:
+            self._ensure_loaded()
+            parent = None
+            if parent_task_id:
+                parent = self._tasks.get(parent_task_id)
+                if parent is None or parent.get("temporary"):
+                    raise HTTPException(400, detail={
+                        "ok": False, "code": "PARENT_TASK_INVALID",
+                        "message": "parent_task_id not found",
+                        "instruction": "父任务不存在或已清理：先登记"
+                            "父任务，再以 parent_task_id 建子任务。"})
+                if parent.get("status") in TERMINAL:
+                    raise HTTPException(409, detail={
+                        "ok": False, "code": "PARENT_TASK_TERMINAL",
+                        "message": "parent task already finished",
+                        "instruction": "父任务已收尾，不能再挂子任务；"
+                            "重新登记一个任务。"})
         task = {
             "id": uuid.uuid4().hex[:16],
             "title": sanitize_text(title, 120) or "未命名任务",
             "status": "registered",
             "temporary": temporary,
+            "parent_task_id": parent_task_id,
+            "claimed_actor_id": sanitize_text(claimed_actor_id, 80),
+            # Server-confirmed principal: single-token installs can
+            # only prove "token holder"; claimed_actor_id above is
+            # self-report for traceability, never authorization.
+            "auth_principal": "token-holder",
+            "delegation_note": sanitize_text(delegation_note),
+            "depth": (int(parent.get("depth") or 0) + 1)
+                     if parent else 0,
             "activity_note": sanitize_text(activity_note),
             "activity_note_at": now if activity_note else None,
             "created_at": now, "updated_at": now,
@@ -274,6 +309,19 @@ class ProtocolStore:
             if task is None:
                 return None
             now = _now()
+            if status == "completed":
+                open_children = [t for t in self._tasks.values()
+                                 if t.get("parent_task_id") == task_id
+                                 and t.get("status") not in TERMINAL]
+                if open_children:
+                    raise HTTPException(409, detail={
+                        "ok": False, "code": "CHILD_TASKS_OPEN",
+                        "message": "child tasks still open",
+                        "open_child_task_ids": [
+                            t["id"] for t in open_children],
+                        "instruction": "子任务未收尾（或有待核对）："
+                            "等子任务完成/取消并核对完，父任务才能"
+                            "完成。不要替子任务假装完成。"})
             if status is not None:
                 if status not in TASK_STATUSES:
                     raise HTTPException(
@@ -320,7 +368,8 @@ class ProtocolStore:
                          retries: int = 0,
                          evidence: dict | None = None,
                          transport: str = "ok",
-                         would_reject: bool = False) -> dict:
+                         would_reject: bool = False,
+                         rejected_unregistered: bool = False) -> dict:
         """Attach an execution; auto-create temp task if unregistered
         (audit mode only — strict rejects before execution).
 
@@ -348,6 +397,7 @@ class ProtocolStore:
                 "retries": int(retries),
                 "evidence": evidence,
                 "would_reject": bool(would_reject),
+                "rejected_unregistered": bool(rejected_unregistered),
             }
             if _needs_recon(ex):
                 ex["reconciliation"] = {"state": "needed",
@@ -386,10 +436,90 @@ class ProtocolStore:
                 self._refresh_stale_locked(task)
                 for ex in task.get("executions", []):
                     rows.append({**ex, "task_title": task["title"],
-                                 "task_status": task["status"]})
+                                 "task_status": task["status"],
+                                 "parent_task_id":
+                                     task.get("parent_task_id"),
+                                 "depth": int(task.get("depth") or 0),
+                                 "claimed_actor_id":
+                                     task.get("claimed_actor_id", "")})
             rows.sort(key=lambda r: r.get("started_at") or 0,
                       reverse=True)
             return rows[:max(1, min(500, limit))]
+
+    def stats(self) -> dict:
+        """Trusted counts derived server-side from recorded
+        executions only. Agent self-reports never feed this; no
+        scoring/ranking — raw counts for owner/agent review."""
+        with self._lock:
+            self._ensure_loaded()
+            per_task = {}
+            totals = {"executions": 0, "rejected_unregistered": 0,
+                      "would_reject": 0, "failed": 0,
+                      "unconfirmed": 0, "pending_reconciliation": 0,
+                      "screenshots": 0, "tasks": len(self._tasks),
+                      "open_tasks": 0}
+            for task in self._tasks.values():
+                self._refresh_stale_locked(task)
+                if task.get("status") not in TERMINAL:
+                    totals["open_tasks"] += 1
+                row = {"task_id": task["id"], "title": task["title"],
+                       "status": task["status"],
+                       "parent_task_id": task.get("parent_task_id"),
+                       "depth": int(task.get("depth") or 0),
+                       "executions": 0, "failed": 0, "unconfirmed": 0,
+                       "screenshots": 0,
+                       "pending_reconciliation":
+                           len(_pending_recon(task))}
+                for ex in task.get("executions", []):
+                    totals["executions"] += 1
+                    row["executions"] += 1
+                    if ex.get("rejected_unregistered"):
+                        totals["rejected_unregistered"] += 1
+                    if ex.get("would_reject"):
+                        totals["would_reject"] += 1
+                    if ex.get("outcome") == "failed":
+                        totals["failed"] += 1; row["failed"] += 1
+                    eff = (ex.get("evidence") or {}).get(
+                        "effect_status")
+                    if eff in ("not_confirmed", "violated",
+                               "unknown"):
+                        totals["unconfirmed"] += 1
+                        row["unconfirmed"] += 1
+                    if ex.get("kind") == "screenshot":
+                        totals["screenshots"] += 1
+                        row["screenshots"] += 1
+                totals["pending_reconciliation"] += \
+                    row["pending_reconciliation"]
+                if row["executions"]:
+                    per_task[task["id"]] = row
+            return {"source": "server-derived",
+                    "totals": totals,
+                    "per_task": sorted(
+                        per_task.values(),
+                        key=lambda r: -r["executions"])[:50]}
+
+    def task_tree(self, limit: int = 100) -> list[dict]:
+        with self._lock:
+            self._ensure_loaded()
+            nodes = {}
+            for task in self._tasks.values():
+                self._refresh_stale_locked(task)
+                node = self._public(task)
+                node["children"] = []
+                nodes[task["id"]] = node
+            roots = []
+            for node in nodes.values():
+                parent = nodes.get(node.get("parent_task_id") or "")
+                if parent is not None:
+                    parent["children"].append(node)
+                else:
+                    roots.append(node)
+            for node in nodes.values():
+                node["children"].sort(
+                    key=lambda n: n.get("created_at") or "")
+            roots.sort(key=lambda n: n.get("updated_at") or "",
+                       reverse=True)
+            return roots[:max(1, min(200, limit))]
 
     def active_task(self) -> dict | None:
         """Most recently active non-terminal task, for the bubble."""
@@ -427,6 +557,12 @@ class ProtocolStore:
                                    or _now())), 1),
             "execution_count": len(task.get("executions", [])),
             "pending_reconciliation": len(_pending_recon(task)),
+            "parent_task_id": task.get("parent_task_id"),
+            "claimed_actor_id": task.get("claimed_actor_id", ""),
+            "auth_principal": task.get("auth_principal",
+                                       "token-holder"),
+            "delegation_note": task.get("delegation_note", ""),
+            "depth": int(task.get("depth") or 0),
         }
         if full:
             out["executions"] = task.get("executions", [])
@@ -443,6 +579,9 @@ AUTH = [Depends(require_token)]
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     activity_note: str = ""
+    parent_task_id: str | None = None
+    claimed_actor_id: str = ""
+    delegation_note: str = ""
 
 
 class TaskUpdate(BaseModel):
@@ -456,7 +595,10 @@ def create_task(req: TaskCreate):
     """Register a task before working; returns task with id.
     Pass the id as X-FastMesh-Task on write calls."""
     return {"ok": True, "task": store.create_task(
-        req.title, activity_note=req.activity_note)}
+        req.title, activity_note=req.activity_note,
+        parent_task_id=req.parent_task_id,
+        claimed_actor_id=req.claimed_actor_id,
+        delegation_note=req.delegation_note)}
 
 
 @router.get("/protocol/tasks", dependencies=AUTH)
@@ -522,8 +664,24 @@ def admission_info():
 
 @router.get("/timeline", dependencies=AUTH)
 def timeline(limit: int = 100):
-    """Recent executions across tasks, newest first."""
-    return {"ok": True, "executions": store.timeline(limit)}
+    """Recent executions across tasks, newest first, with
+    server-derived stats summary."""
+    return {"ok": True, "executions": store.timeline(limit),
+            "stats": store.stats()}
+
+
+@router.get("/protocol/stats", dependencies=AUTH)
+def protocol_stats():
+    """Trusted server-derived counts (rejected unregistered,
+    failed, unconfirmed, screenshots per task). No agent
+    self-reported metrics, no scoring."""
+    return {"ok": True, "stats": store.stats()}
+
+
+@router.get("/protocol/tree", dependencies=AUTH)
+def protocol_tree(limit: int = 100):
+    """Task tree: roots with nested children (subtasks)."""
+    return {"ok": True, "roots": store.task_tree(limit)}
 
 
 # ------------------------------------------------- recording middleware
@@ -607,6 +765,31 @@ class ProtocolMiddleware:
         path = scope.get("path", "")
         kind = _write_kind(method, path)
         if kind is None:
+            # Observation counting for trusted stats: a screenshot
+            # carrying a valid task is recorded (kind=screenshot);
+            # it stays exempt from admission.
+            if path == "/screenshot" and method.upper() == "POST":
+                hdrs = {k.decode("latin-1").lower():
+                        v.decode("latin-1")
+                        for k, v in scope.get("headers", [])}
+                tid = hdrs.get("x-fastmesh-task") or _query_task(scope)
+                started_s = _now()
+                holder = {}
+                async def shot_send(message):
+                    if message["type"] == "http.response.start":
+                        holder["status"] = message["status"]
+                    await send(message)
+                await self.app(scope, receive, shot_send)
+                if tid and store.valid_task(tid) and \
+                        holder.get("status", 500) < 400:
+                    try:
+                        store.record_execution(
+                            tid, kind="screenshot",
+                            summary="POST /screenshot",
+                            outcome="done", started_at=started_s)
+                    except Exception:
+                        logger.exception("protocol: record failed")
+                return
             await self.app(scope, receive, send)
             return
         headers0 = {k.decode("latin-1").lower():
@@ -631,7 +814,8 @@ class ProtocolMiddleware:
                         None, kind=kind,
                         summary=f"{method} {path} -> rejected "
                                 f"(no registered task)",
-                        outcome="rejected", transport="rejected")
+                        outcome="rejected", transport="rejected",
+                        rejected_unregistered=True)
                 except Exception:
                     logger.exception("protocol: record failed")
                 body = json.dumps({

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.31 - 2026-12-15
+
+- SDK 自动注入：Python 客户端自动带任务标识、自动生成
+  request_id；task_scope/subtask 上下文管理器登记/收尾，
+  异常不假装完成。MCP 走同一客户端。
+- 子任务树与委派元数据：parent_task_id 建子任务，
+  claimed_actor_id 自报追溯与服务端 auth_principal 分开；
+  父任务在子任务未收尾时不能完成；面板时间线缩进子任务。
+- 冲突提示：423 主人接管与 409 别的任务占用明确区分，
+  带 holder/do_not_retry/等待指引/epoch。
+- 可信统计：/protocol/stats 服务端派生计数（未登记被拒/
+  失败/未确认/每任务截图数），不收 Agent 自报、不评分；
+  面板时间线顶部摘要。
+
 ## 0.10.30 - 2026-12-15
 
 - 服务端强制准入：strict 模式下没登记有效任务的写操作在执行前

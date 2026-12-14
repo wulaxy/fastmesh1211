@@ -801,9 +801,15 @@ manager = ActivityManager()
 
 
 def user_takeover_error() -> HTTPException:
+    # Conflict hint (0.10.31): say WHO holds the desktop. This is
+    # the owner, not another agent — waiting for another task to
+    # finish will not help; only the owner resuming does.
     return HTTPException(status_code=423, detail={
         "ok": False,
         "code": "USER_TAKEOVER",
+        "conflict_kind": "user_takeover",
+        "holder": "owner",
+        "do_not_retry": True,
         "epoch": manager.epoch,
         "message": USER_TAKEOVER_INSTRUCTION,
         "instruction": USER_TAKEOVER_INSTRUCTION,

@@ -33,7 +33,7 @@ import threading
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from .core import logger, settings
 
@@ -43,21 +43,43 @@ OP_TTL_SECONDS = 24 * 3600  # request_id dedupe window
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$")
 
 _gui_lock = threading.Lock()
+_gui_holder: dict = {"task_id": None}
 
 
-def gui_serial():
-    """Yield dependency: hold the global GUI lock for the handler."""
+def gui_serial(request: Request = None):
+    """Yield dependency: hold the global GUI lock for the handler.
+
+    Conflict hint (0.10.31): GUI_BUSY means ANOTHER agent/task
+    holds the desktop (not the owner — that is 423 USER_TAKEOVER).
+    The holder's protocol task id is reported when known so the
+    caller can tell its own subtask from a stranger; do not retry
+    in a loop, wait and re-observe."""
+    task_id = None
+    if request is not None:
+        task_id = request.headers.get("x-fastmesh-task")
     acquired = _gui_lock.acquire(timeout=GUI_QUEUE_WAIT)
     if not acquired:
+        holder = _gui_holder.get("task_id")
         raise HTTPException(status_code=409, detail={
             "ok": False,
             "code": "GUI_BUSY",
+            "conflict_kind": "other_agent",
+            "holder": "other_task",
+            "holder_task_id": holder,
+            "same_task": bool(holder and task_id
+                              and holder == task_id),
+            "do_not_retry": True,
             "message": "another GUI operation is still running",
-            "instruction": "等当前桌面操作结束再重试；不要并发发 GUI 操作。",
+            "instruction": "另一个任务正在操作桌面（不是主人接管，"
+                "主人接管是 423）。不要循环重试：等几秒后先 "
+                "GET /snapshot 重新观察，再决定；不要并发发 GUI 操作。",
+            "wait_endpoint": "/snapshot",
         })
+    _gui_holder["task_id"] = task_id
     try:
         yield
     finally:
+        _gui_holder["task_id"] = None
         _gui_lock.release()
 
 

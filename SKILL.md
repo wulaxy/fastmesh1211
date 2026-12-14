@@ -54,9 +54,17 @@ postconditions (`verify={kind:...}`); not_confirmed/violated/
 unknown enters needs_reconciliation: check reality, confirm or
 void via reconcile, never blindly retry; completion is blocked
 until resolved. click/type/text-write accept `request_id`
-(24h dedupe). Screenshot is the fallback observation,
-not the default. Skills: `skills/fastmesh-{setup,desktop,host-io}`,
-routing in `AGENTS.md`.
+(24h dedupe; SDK auto-generates). Screenshot is the fallback
+observation, not the default. Delegation: parent registers,
+passes task_id; child registers a subtask with
+`parent_task_id`+`claimed_actor_id` (self-report traceability,
+not authorization; server auth_principal is token-holder);
+parent cannot complete while children are open. Conflicts:
+423=user takeover (wait for owner), 409 GUI_BUSY=other task
+(wait, re-observe) — never retry-loop either. Trusted stats:
+`GET /protocol/stats` (server-derived, no self-report/scoring).
+Skills: `skills/fastmesh-{setup,desktop,host-io}`, routing in
+`AGENTS.md`.
 
 ## GUI workflow (mandatory order)
 

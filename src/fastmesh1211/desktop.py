@@ -208,7 +208,8 @@ class PanelApi:
         from .protocol import ProtocolStore
         store = ProtocolStore(data_dir=settings.data_dir)
         return {"tasks": store.list_tasks(30),
-                "executions": store.timeline(limit)}
+                "executions": store.timeline(limit),
+                "stats": store.stats()}
 
     def get_log(self) -> str:
         return control.tail_log(settings, lines=500)
@@ -960,6 +961,7 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
   <div class="sect">
    <div class="sect-head"><h2>任务与执行</h2>
     <button class="btn ghost small" onclick="loadTimeline()">刷新</button></div>
+   <div id="timeline-stats" class="hint"></div>
    <div id="timeline-list"><div class="ev-empty">加载中…</div></div>
   </div>
   <p class="hint">只记录电脑能证明的：任务、执行、效果证据。状态未知表示一段时间没收到 Agent 的下一步，不代表它离线。</p>
@@ -1140,6 +1142,9 @@ const TL_EFFECT={confirmed:'效果已确认',not_confirmed:'结果未确认',vio
 async function loadTimeline(){
  try{renderTimeline(await api().get_timeline(100));}catch(e){}}
 function renderTimeline(r){
+  const st=r.stats&&r.stats.totals;
+  const se=document.getElementById('timeline-stats');
+  if(se&&st)se.textContent='服务端统计：执行 '+st.executions+' · 未登记被拒 '+st.rejected_unregistered+' · 失败 '+st.failed+' · 未确认 '+st.unconfirmed+' · 待核对 '+st.pending_reconciliation+' · 截图 '+st.screenshots+'（电脑记录，非 Agent 自报）';
   const el=document.getElementById('timeline-list');
   if(!r.executions.length){el.innerHTML='<div class="ev-empty">暂无执行记录。Agent 操作电脑后会出现在这里。</div>';return;}
   el.innerHTML=r.executions.map(e=>{
@@ -1148,7 +1153,8 @@ function renderTimeline(r){
    const recon=e.reconciliation&&e.reconciliation.state==='needed';
    const btns=recon?' <button class="btn ghost small" onclick="reconcileExec(\''+e.task_id+'\',\''+e.id+'\',\'confirm\')">确认生效</button>'
     +' <button class="btn ghost small" onclick="reconcileExec(\''+e.task_id+'\',\''+e.id+'\',\'void\')">作废</button>':'';
-   return '<div class="ev"><time>'+esc(t)+'</time><span class="etype">'+
+   const indent='&nbsp;'.repeat(Math.min(6,(e.depth||0)*3))+(e.depth?'└ ':'');
+   return '<div class="ev"><time>'+esc(t)+'</time><span class="etype">'+indent+
     esc(e.task_title||'')+' · '+esc(TL_STATUS[e.task_status]||e.task_status||'')+'</span>'+
     '<span class="ecwd">'+esc(e.summary||'')+' · '+esc(e.outcome||'')+
     ' · '+(e.duration_ms!=null?e.duration_ms+'ms':'')+

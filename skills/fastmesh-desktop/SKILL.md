@@ -14,7 +14,10 @@ needs_reconciliation: do NOT blindly retry (the action may have
 landed) — observe structured state, then confirm/void the
 execution; task completion is blocked until resolved. Strict
 admission rejects unregistered writes (428) before execution.
-click/type accept `request_id` for safe retries (24h).
+click/type accept `request_id` for safe retries (24h, SDK
+auto-generates). 423 USER_TAKEOVER = owner holds desktop (wait
+for resume); 409 GUI_BUSY = another task holds it (wait,
+re-observe snapshot) — do_not_retry both, never retry-loop.
 
 - Prefer `elements`/`element_click` over coordinates.
 - Pass `expected_epoch` from snapshot on GUI ops.
