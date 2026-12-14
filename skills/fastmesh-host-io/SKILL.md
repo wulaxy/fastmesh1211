@@ -1,0 +1,19 @@
+---
+name: fastmesh-host-io
+description: Run commands and manage files/processes on the owner's PC via FastMesh. Use for exec, text/binary files, transfers, and process management.
+---
+
+# FastMesh Host I/O
+
+- Register task first (`protocol_task` start); writes attach to
+  the timeline automatically. Complete/cancel at the end.
+- `exec`: no shell; `request_id` safe retry; `wait_seconds` inline
+  for fast commands; detached for GUI/long-lived. Exit code and
+  output are the evidence; no screenshot needed.
+- Text: `text_read` (sha256) → edit → `text_write` with
+  `expected_hash`. Binary small: file_upload/download base64;
+  large: resumable client upload or owner-approved link, never
+  parallel tunnel transfers.
+- Processes: `processes` list; `process_kill` needs pid +
+  create_time, never by name. Destructive: confirm with owner.
+- Ask before deleting/overwriting/installing/system changes.

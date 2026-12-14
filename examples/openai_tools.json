@@ -790,6 +790,102 @@
           ]
         }
       }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_protocol_task",
+        "description": "Operation-protocol task lifecycle: action=start (title) registers a task and later writes attach automatically; update (status/activity_note hint), complete, cancel, list, get. Start one per owner request so the bubble/timeline show real state.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_timeline",
+        "description": "Recent executions across protocol tasks with evidence.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_text_read",
+        "description": "Read a UTF-8 text file (1MB cap) with sha256.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_text_write",
+        "description": "Atomic UTF-8 write; pass expected_hash from text_read to avoid overwriting changes (409 on mismatch). Returns confirmed hash evidence.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_window_action",
+        "description": "Focus/minimize/maximize/restore a window by hwnd (expected_pid/process guards HWND reuse). If the result is USER_TAKEOVER, the user grabbed the mouse/keyboard: stop, do not retry, call wait_resume (after waiting a while you may request_resume once), then screenshot to re-confirm state before continuing (never reuse old coordinates). Pass expected_epoch (from snapshot/control_state/any desktop-op response state.control.epoch) when you have one: a stale epoch returns STALE_EPOCH instead of acting on outdated coordinates.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_window_close",
+        "description": "Ask a window to close (WM_CLOSE, not a kill); evidence waits for it to disappear. If the result is USER_TAKEOVER, the user grabbed the mouse/keyboard: stop, do not retry, call wait_resume (after waiting a while you may request_resume once), then screenshot to re-confirm state before continuing (never reuse old coordinates). Pass expected_epoch (from snapshot/control_state/any desktop-op response state.control.epoch) when you have one: a stale epoch returns STALE_EPOCH instead of acting on outdated coordinates.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_processes",
+        "description": "List processes with pid/name/create_time.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_process_kill",
+        "description": "Kill by pid+create_time only (never by name; PID reuse = 409). Destructive: confirm with the user first.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
     }
   ]
 }

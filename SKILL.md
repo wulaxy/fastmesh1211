@@ -11,7 +11,7 @@ WireGuard / Headscale). You think on your side; it executes on the PC:
 commands, files, screenshots, desktop GUI. SSH is only the recovery path
 when the service is down.
 
-Full guide: [docs/AGENT.md](docs/AGENT.md) · API reference:
+Full guide: [docs/AGENTS.md](docs/AGENTS.md) · API reference:
 [docs/API.md](docs/API.md) · MCP adapter: `fastmesh1211-mcp`
 
 ## Connect
@@ -38,6 +38,20 @@ observe step in one round trip. `desktop_state.state` tells you
 locked/secure-desktop; `capabilities` lists feature flags.
 Responses carry `X-FastMesh-Processing-Ms` (server time) and
 `X-FastMesh-Control-Epoch` headers.
+
+## Operation protocol (mandatory)
+
+Register one task per owner request first:
+`POST /protocol/tasks {title}` (MCP: `protocol_task` start), pass
+`X-FastMesh-Task: <id>` on writes (client/MCP do it automatically
+after start), complete/cancel at the end. The bubble and panel
+timeline show this task; unregistered writes still land on the
+timeline as one-shot tasks. Act with postconditions
+(`verify={kind:...}`) and read `evidence.effect_status`:
+confirmed / not_confirmed / violated / unknown / not_requested.
+Unconfirmed is not done. Screenshot is the fallback observation,
+not the default. Skills: `skills/fastmesh-{setup,desktop,host-io}`,
+routing in `AGENTS.md`.
 
 ## GUI workflow (mandatory order)
 

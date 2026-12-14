@@ -1,7 +1,7 @@
 # FastMesh Agent 接入包
 
 把这个文件夹（或压缩包）拖给你的 AI Agent（Muse 等），它读完
-SKILL.md 和 docs/AGENT.md 就能学会连接并操作这台电脑。
+START-HERE.md 和 AGENTS.md 就能学会连接并操作这台电脑。
 
 ## 需要你提供给 Agent 的两样东西
 
@@ -20,11 +20,13 @@ FASTMESH1211_URL、FASTMESH1211_TOKEN
 
 ## 包内文件
 
-- SKILL.md：Agent 技能说明（先读这个）
-- docs/AGENT.md：完整接入指南
+- START-HERE.md：先读这个
+- AGENTS.md：路由到三份 skills（setup/desktop/host-io）
+- install.py：合并 MCP 配置（不覆盖、Token 不进包）
+- docs/AGENTS.md：完整接入指南
 - docs/API.md：接口参考
 - examples/：MCP 配置、Python 客户端、curl 示例
-- mcp_server.py：MCP 适配器（默认约 13 个核心工具，`FASTMESH1211_MCP_TOOLS=all` 全开）
+- mcp_server.py：MCP 适配器（核心工具按 schema 预算约 6.5KB，`FASTMESH1211_MCP_TOOLS=all` 全开）
 - client.py：Python 客户端库
 
 第一次连接先 GET /health，返回 {"status":"ok"} 即通。

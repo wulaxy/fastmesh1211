@@ -232,10 +232,14 @@ class PanelApi:
         files = {
             "README-接入说明.md": "agentkit/README.md",
             "SKILL.md": "SKILL.md",
-            "docs/AGENT.md": "docs/AGENT.md",
+            "docs/AGENTS.md": "docs/AGENTS.md",
             "docs/API.md": "docs/API.md",
             "mcp_server.py": "src/fastmesh1211/mcp_server.py",
             "client.py": "src/fastmesh1211/client.py",
+            "AGENTS.md": "AGENTS.md",
+            "START-HERE.md": "agentkit/START-HERE.md",
+            "install.py": "agentkit/install.py",
+            "manifest.json": "agentkit/manifest.json",
         }
         desktop = Path.home() / "Desktop"
         out = desktop / "FastMesh-AgentKit.zip"
@@ -260,6 +264,14 @@ class PanelApi:
                     z.writestr(
                         "FastMesh-AgentKit/.env",
                         "\n".join(f"{k}={v}" for k, v in cfg.items()) + "\n")
+                for root in roots:
+                    sk = root / "skills"
+                    if sk.is_dir():
+                        for f in sorted(sk.rglob("*")):
+                            if f.is_file():
+                                z.write(f, "FastMesh-AgentKit/skills/"
+                                        + f.relative_to(sk).as_posix())
+                        break
                 for root in roots:
                     ex = root / "examples"
                     if ex.is_dir():

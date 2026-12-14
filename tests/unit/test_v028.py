@@ -182,7 +182,7 @@ def test_mcp_core_grouping():
 
     core = mcp_server.select_tools(FakeClient(), "core")
     assert set(core) == set(mcp_server.CORE_TOOLS)
-    assert len(core) <= 13
+    assert mcp_server.tool_list_size("core") <= mcp_server.CORE_SCHEMA_BUDGET
     for name in ("click", "type_text", "key", "sequence"):
         assert name in core  # closed-loop single steps stay core
     advanced = mcp_server.select_tools(FakeClient(), "advanced")

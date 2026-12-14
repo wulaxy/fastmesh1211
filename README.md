@@ -75,7 +75,7 @@ Token 重置了、IP 变了，重新导出一份就行。
 - `POST /gui/click`、`/gui/type`、`/gui/key` 鼠标键盘
 - `GET /gui/windows`、`/gui/elements` 窗口和控件列表
 
-全部接口见 [docs/API.md](docs/API.md)，Agent 接入说明见 [docs/AGENT.md](docs/AGENT.md)，也可以用 MCP（`fastmesh1211-mcp`）或 Python 客户端，示例在 `examples/`。
+全部接口见 [docs/API.md](docs/API.md)，Agent 接入说明见 [docs/AGENTS.md](docs/AGENTS.md)，也可以用 MCP（`fastmesh1211-mcp`）或 Python 客户端，示例在 `examples/`。
 
 ## 监听本机软件
 

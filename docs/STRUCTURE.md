@@ -25,7 +25,7 @@ fastmesh1211/
 ├── assets/                图标 icon.svg / icon.png / icon.ico
 ├── docs/
 │   ├── API.md             全部 HTTP 接口清单
-│   ├── AGENT.md           Agent 侧接入指南（中文）
+│   ├── AGENTS.md           Agent 侧接入指南（中文）
 │   ├── STRUCTURE.md       本文件
 │   └── openapi.json       离线 OpenAPI schema（运行时文档端点关闭）
 ├── examples/              Python / curl / MCP / 工具 JSON 接入示例

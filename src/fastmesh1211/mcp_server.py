@@ -146,6 +146,14 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "wait_event": client.wait_event,
         "adapters": client.adapters,
         "wait_for": client.wait_for,
+        "protocol_task": client.protocol_task,
+        "timeline": client.timeline,
+        "text_read": client.text_read,
+        "text_write": client.text_write,
+        "window_action": client.window_action,
+        "window_close": client.window_close,
+        "processes": client.processes,
+        "process_kill": client.process_kill,
     }
     return {name: _guard(fn) for name, fn in tools.items()}
 
@@ -186,16 +194,28 @@ TOOL_DESCRIPTIONS = {
     "events": "Recent software events reported by hook adapters (e.g. Trae CN task finished / waiting for confirmation). since = last seen event id; filter by source/type.",
     "wait_event": "Long-poll for the next software event instead of polling screenshots. since=0 waits for the next event after the current latest; pass the last seen id to resume. Filter source='trae-cn', type='trae.task_stop' to wait for a Trae task to finish; 'trae.notification' also fires when it waits for user confirmation.",
     "adapters": "Hook adapters for local software: detected on this PC, enabled or not, and the event types they emit. Enable/disable in the FastMesh panel 监听 page.",
+    "protocol_task": "Operation-protocol task lifecycle: action=start (title) registers a task and later writes attach automatically; update (status/activity_note hint), complete, cancel, list, get. Start one per owner request so the bubble/timeline show real state.",
+    "timeline": "Recent executions across protocol tasks with evidence.",
+    "text_read": "Read a UTF-8 text file (1MB cap) with sha256.",
+    "text_write": "Atomic UTF-8 write; pass expected_hash from text_read to avoid overwriting changes (409 on mismatch). Returns confirmed hash evidence.",
+    "window_action": "Focus/minimize/maximize/restore a window by hwnd (expected_pid/process guards HWND reuse).",
+    "window_close": "Ask a window to close (WM_CLOSE, not a kill); evidence waits for it to disappear.",
+    "processes": "List processes with pid/name/create_time.",
+    "process_kill": "Kill by pid+create_time only (never by name; PID reuse = 409). Destructive: confirm with the user first.",
     "wait_for": "Long-poll a desktop condition server-side instead of polling: condition={kind: window_exists|window_gone|window_title, title_contains/process/hwnd} or {kind: element_exists, name/automation_id/control_type} (foreground window) or {kind: event, since, source, type} or {kind: control_state, state}. Returns met=true with the match, or timed_out=true after timeout seconds (max 120).",
 }
 
 # Core = the observe/act loop.  Everything else is advanced and
 # only listed when explicitly opted in.
 CORE_TOOLS = (
-    "snapshot", "screenshot", "elements", "element_click",
-    "click", "type_text", "key", "sequence", "wait_for",
-    "exec", "files_list", "file_upload", "file_download",
+    "protocol_task", "snapshot", "screenshot", "elements",
+    "element_click", "click", "type_text", "key", "sequence",
+    "wait_for", "exec", "files_list", "text_read", "text_write",
+    "window_action", "file_upload", "file_download",
 )
+# Core budget: descriptions+names stay within ~6.5KB (test-enforced),
+# not a fixed tool count.
+CORE_SCHEMA_BUDGET = 6500
 
 
 def select_tools(client: FastMesh1211Client,
@@ -233,7 +253,7 @@ _TAKEOVER_NOTE = (
     "any desktop-op response state.control.epoch) when you have one: "
     "a stale epoch returns STALE_EPOCH instead of acting on outdated "
     "coordinates.")
-for _gated in ("focus", "click", "move", "scroll", "drag", "type_text",
+for _gated in ("focus", "click", "move", "scroll", "drag", "type_text", "window_action", "window_close",
                "key", "clipboard_set", "launch", "element_click",
                "element_focus", "sequence"):
     TOOL_DESCRIPTIONS[_gated] += _TAKEOVER_NOTE

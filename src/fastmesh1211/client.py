@@ -114,6 +114,7 @@ class FastMesh1211Client:
                     token = candidate.read_text(encoding="utf-8").strip()
                     break
         self.token = token or ""
+        self.protocol_task_id: str | None = None
         self.timeout = timeout
         self.retries = max(0, retries)
         self._proxy = _env_proxy(self.base_url) if proxy is None else proxy
@@ -254,6 +255,8 @@ class FastMesh1211Client:
         headers = {"X-FastMesh-Token": self.token,
                    "Accept-Encoding": "gzip",
                    "Connection": "keep-alive"}
+        if getattr(self, "protocol_task_id", None):
+            headers["X-FastMesh-Task"] = self.protocol_task_id
         if extra_headers:
             headers.update(extra_headers)
         data = None
@@ -356,20 +359,20 @@ class FastMesh1211Client:
         return self.request("POST", "/gui/sequence", body,
                             timeout=max(self.timeout, 180))
     def focus(self, **kwargs): return self.request("POST", "/gui/focus", kwargs)
-    def click(self, x: int, y: int, button: str = "left", clicks: int = 1, expected_epoch: int | None = None):
-        return self.request("POST", "/gui/click", {"x": x, "y": y, "button": button, "clicks": clicks, "expected_epoch": expected_epoch})
+    def click(self, x: int, y: int, button: str = "left", clicks: int = 1, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0):
+        return self.request("POST", "/gui/click", {"x": x, "y": y, "button": button, "clicks": clicks, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout})
     def move(self, x: int, y: int, expected_epoch: int | None = None):
         return self.request("POST", "/gui/move", {"x": x, "y": y, "expected_epoch": expected_epoch})
     def scroll(self, x: int, y: int, amount: int, horizontal: bool = False, expected_epoch: int | None = None):
         return self.request("POST", "/gui/scroll", {"x": x, "y": y, "amount": amount, "horizontal": horizontal, "expected_epoch": expected_epoch})
     def drag(self, x1: int, y1: int, x2: int, y2: int, duration: float = 0.5, button: str = "left", expected_epoch: int | None = None):
         return self.request("POST", "/gui/drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration": duration, "button": button, "expected_epoch": expected_epoch})
-    def type_text(self, text: str, expected_epoch: int | None = None):
-        return self.request("POST", "/gui/type", {"text": text, "expected_epoch": expected_epoch})
+    def type_text(self, text: str, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0):
+        return self.request("POST", "/gui/type", {"text": text, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout})
     def key(self, *keys: str, expected_epoch: int | None = None):
         return self.request("POST", "/gui/key", {"keys": list(keys), "expected_epoch": expected_epoch})
-    def launch(self, program: str, args: list[str] | None = None, wait_title_contains: str | None = None, timeout: float = 15, request_id: str | None = None, expected_epoch: int | None = None):
-        return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout, "request_id": request_id, "expected_epoch": expected_epoch}, timeout=max(self.timeout, timeout + 30))
+    def launch(self, program: str, args: list[str] | None = None, wait_title_contains: str | None = None, timeout: float = 15, request_id: str | None = None, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0):
+        return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout, "request_id": request_id, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout}, timeout=max(self.timeout, timeout + 30))
     def wait_for(self, condition: dict, timeout: float = 30):
         """Long-poll a desktop condition (window/element/event/
         control_state) server-side; see POST /wait."""
@@ -563,3 +566,66 @@ class FastMesh1211Client:
             conn.close()
         return {"path": str(dest), "size": dest.stat().st_size,
                 "resumed_from": have}
+
+
+    # ------------------------------------------ operation protocol
+    def protocol_task(self, action: str, title: str | None = None,
+                      task_id: str | None = None,
+                      status: str | None = None,
+                      activity_note: str | None = None):
+        """start/update/complete/cancel/list/get a protocol task.
+        start remembers the id: later writes carry it automatically."""
+        if action == "start":
+            out = self.request("POST", "/protocol/tasks",
+                               {"title": title or "未命名任务",
+                                "activity_note": activity_note or ""})
+            self.protocol_task_id = out["task"]["id"]
+            return out
+        tid = task_id or self.protocol_task_id
+        if action == "list":
+            return self.request("GET", "/protocol/tasks")
+        if action == "get":
+            return self.request("GET", f"/protocol/tasks/{tid}")
+        if action in ("complete", "cancel"):
+            out = self.request(
+                "POST", f"/protocol/tasks/{tid}/{action}", {})
+            if tid == self.protocol_task_id:
+                self.protocol_task_id = None
+            return out
+        if action == "update":
+            return self.request(
+                "POST", f"/protocol/tasks/{tid}/update",
+                {"status": status, "activity_note": activity_note,
+                 "title": title})
+        raise ValueError(f"unknown protocol task action: {action}")
+
+    def timeline(self, limit: int = 100):
+        return self.request("GET", f"/timeline?limit={limit}")
+
+    def text_read(self, path: str, max_bytes: int = 1048576):
+        query = urllib.parse.urlencode(
+            {"path": path, "max_bytes": max_bytes})
+        return self.request("GET", f"/files/text-read?{query}")
+
+    def text_write(self, path: str, text: str,
+                   expected_hash: str | None = None):
+        return self.request("POST", "/files/text-write",
+                            {"path": path, "text": text,
+                             "expected_hash": expected_hash})
+
+    def window_action(self, hwnd: int, action: str, **kwargs):
+        return self.request("POST", "/gui/window-action",
+                            {"hwnd": hwnd, "action": action, **kwargs})
+
+    def window_close(self, hwnd: int, **kwargs):
+        return self.request("POST", "/gui/window-close",
+                            {"hwnd": hwnd, "action": "close", **kwargs})
+
+    def processes(self, limit: int = 100, name_contains: str = ""):
+        query = urllib.parse.urlencode(
+            {"limit": limit, "name_contains": name_contains})
+        return self.request("GET", f"/system/processes?{query}")
+
+    def process_kill(self, pid: int, create_time: float):
+        return self.request("POST", "/system/process-kill",
+                            {"pid": pid, "create_time": create_time})

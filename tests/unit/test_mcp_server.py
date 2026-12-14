@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class FakeClient:
+    def __getattr__(self, name):
+        return lambda *a, **kw: {}
     def health(self): return {"status": "ok"}
     def snapshot(self, events=5, screenshot=False, max_width=1280):
         return {"ok": True, "control": {"epoch": 0}}

@@ -32,7 +32,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from .core import logger, settings
@@ -442,7 +442,7 @@ class ProtocolMiddleware:
                 try:
                     store.record_execution(
                         hdrs.get("x-fastmesh-task") or None,
-                        kind="exec", summary="POST /exec/stream -> %d" % st,
+                        kind="exec", summary=f"POST /exec/stream -> {st}",
                         outcome="done" if st < 400 else "failed",
                         started_at=started_s)
                 except Exception:

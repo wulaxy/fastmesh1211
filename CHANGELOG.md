@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.10.29 - 2026-12-14
+
+- 操作协议地基：Task/Execution/Evidence 三对象与协作时间线
+  （`/protocol/tasks`、`/timeline`）。无 Session 无心跳；写操作
+  带 `X-FastMesh-Task` 挂任务，没带自动建「未登记操作」临时
+  任务；超时变 stale 不证明离线；重启后进行中执行标 unknown。
+- 面板新增时间线页；气泡显示「任务标题 · 状态短语 · 最后更新
+  时长」，只报能证明的状态，不编造思考中/卡住。
+- 效果验证：GUI/launch/type/元素点击可带 `verify` 后置条件，
+  本地轮询返回 evidence（confirmed/not_confirmed/violated/
+  unknown/not_requested）；launch/type/toggle/文本写有服务端
+  默认验证模板，普通点击不宣称效果。
+- 基础操作补齐：文本读写（UTF-8、1MB、expected_hash 防覆盖、
+  原子写）、窗口动作（聚焦/最小化/最大化/恢复）、关窗口、
+  进程列表/结束（pid+创建时间校验，不按名杀）。
+- MCP 新增 protocol_task/timeline/text_read/text_write/
+  window_action（核心）与 window_close/processes/process_kill
+  （高级），核心组按 schema 预算约 6.5KB；skills 拆三份
+  （setup/desktop/host-io）+ AGENTS.md 路由；AgentKit 带
+  START-HERE 与合并式安装脚本，Token 不进包。
+
 ## 0.10.28 - 2026-12-14
 
 - 小响应多一趟往返定位并修复：实测小响应首字节约 325ms、完整

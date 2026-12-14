@@ -1,9 +1,7 @@
 """0.10.29 batch3: effect verification + missing basics."""
 import hashlib
-import os
 import subprocess
 import sys
-import time
 
 from fastapi.testclient import TestClient
 
