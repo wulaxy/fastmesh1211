@@ -25,6 +25,7 @@ from starlette.background import BackgroundTask
 
 from .activity import manager as activity
 from .core import logger, settings
+from .lifecycle import run_idempotent
 from .security import require_token
 
 router = APIRouter()
@@ -487,6 +488,7 @@ class TextWrite(BaseModel):
     text: str
     expected_hash: str | None = None
     create_dirs: bool = True
+    request_id: str | None = None
 
 
 @router.get("/files/text-read", dependencies=[Depends(require_token)])
@@ -506,6 +508,16 @@ def text_read(path: str = Query(...),
 
 @router.post("/files/text-write", dependencies=[Depends(require_token)])
 def text_write(req: TextWrite):
+    return run_idempotent(
+        "text-write", req.request_id,
+        {"path": req.path,
+         "text_sha256": hashlib.sha256(
+             req.text.encode("utf-8")).hexdigest(),
+         "expected_hash": req.expected_hash},
+        lambda: _text_write(req))
+
+
+def _text_write(req: TextWrite):
     """Atomic UTF-8 write; expected_hash guards against overwrite
     races (409 when the file changed since it was read)."""
     data = req.text.encode("utf-8")

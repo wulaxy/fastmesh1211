@@ -5,8 +5,11 @@ description: Run commands and manage files/processes on the owner's PC via FastM
 
 # FastMesh Host I/O
 
-- Register task first (`protocol_task` start); writes attach to
-  the timeline automatically. Complete/cancel at the end.
+- Register task first (`protocol_task` start) — strict admission
+  rejects unregistered writes before execution (428). Read
+  `result{transport,execution,verification,task}`: HTTP 200 with
+  nonzero exit is execution failed. Complete/cancel at the end;
+  completion is blocked while reconciliation is pending.
 - `exec`: no shell; `request_id` safe retry; `wait_seconds` inline
   for fast commands; detached for GUI/long-lived. Exit code and
   output are the evidence; no screenshot needed.

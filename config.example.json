@@ -2,12 +2,15 @@
   "host": "127.0.0.1",
   "port": 8001,
   "token": "",
-  "allowed_ips": ["127.0.0.1"],
+  "allowed_ips": [
+    "127.0.0.1"
+  ],
   "data_dir": "",
   "log_dir": "",
   "tasks_dir": "",
   "token_file": "",
   "overlay_glow": true,
   "overlay_badge": true,
-  "takeover_pause": true
+  "takeover_pause": true,
+  "admission_mode": "strict"
 }

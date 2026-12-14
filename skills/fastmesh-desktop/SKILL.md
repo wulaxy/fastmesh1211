@@ -9,8 +9,12 @@ Loop: register task (`protocol_task` start) → observe structured
 first (`snapshot` include=elements; screenshot is fallback, it is
 the slowest step) → act with a postcondition (`verify={kind:...}`)
 → read `evidence.effect_status` → adjust or stop and report.
-`not_confirmed`/`violated` is not success; retry with a cap, then
-report the blocker instead of looping.
+`not_confirmed`/`violated`/`unknown` is not success and enters
+needs_reconciliation: do NOT blindly retry (the action may have
+landed) — observe structured state, then confirm/void the
+execution; task completion is blocked until resolved. Strict
+admission rejects unregistered writes (428) before execution.
+click/type accept `request_id` for safe retries (24h).
 
 - Prefer `elements`/`element_click` over coordinates.
 - Pass `expected_epoch` from snapshot on GUI ops.

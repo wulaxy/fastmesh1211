@@ -39,6 +39,7 @@ from .core import logger, settings
 
 GUI_QUEUE_WAIT = 60.0
 MAX_GUI_OPS = 500
+OP_TTL_SECONDS = 24 * 3600  # request_id dedupe window
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$")
 
 _gui_lock = threading.Lock()
@@ -58,6 +59,15 @@ def gui_serial():
         yield
     finally:
         _gui_lock.release()
+
+
+def _expired(record: dict) -> bool:
+    try:
+        created = datetime.fromisoformat(record.get("created_at") or "")
+    except Exception:
+        return False
+    return (datetime.now(UTC) - created).total_seconds() \
+        > OP_TTL_SECONDS
 
 
 def payload_hash(kind: str, payload: dict) -> str:
@@ -134,6 +144,10 @@ class GuiOpRegistry:
         with self._lock:
             self._ensure_loaded()
             existing = self._ops.get(request_id)
+            if existing is not None and _expired(existing):
+                # TTL elapsed: the id may be reused as a new op.
+                self._ops.pop(request_id, None)
+                existing = None
             if existing is not None:
                 if existing.get("payload_hash") != digest:
                     raise HTTPException(status_code=409, detail={
@@ -207,3 +221,28 @@ def deduped_response(record: dict) -> dict:
         out["instruction"] = ("上次执行结果未知（服务中途重启），先截图"
                               "确认界面状态再决定是否换 request_id 重做。")
     return out
+
+
+def run_idempotent(kind: str, request_id: str | None, payload: dict,
+                   fn) -> dict:
+    """Run fn once per request_id (24h TTL); retries return the
+    original outcome with deduplicated=true and never re-execute.
+    Same id + different payload is a 409. Used by click/type/
+    text-write; sequence/launch keep their inline variants."""
+    record, created = registry.begin(kind, request_id, payload)
+    if not created:
+        return deduped_response(record)
+    try:
+        result = fn()
+    except HTTPException as exc:
+        registry.finish(request_id, "failed",
+                        error=str(exc.detail)[:300])
+        raise
+    except Exception as exc:
+        registry.finish(request_id, "failed", error=str(exc)[:300])
+        raise
+    registry.finish(request_id, "done", result=result)
+    if request_id:
+        result = {**result, "request_id": request_id,
+                  "deduplicated": False, "status": "done"}
+    return result

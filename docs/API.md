@@ -50,21 +50,59 @@ handshake round trip (measured ~0.5s) on top of the request itself.
 ## Operation protocol (Task / Execution / Evidence)
 
 No Session, no heartbeat: state shown is only what the host can
-prove. Register a task, pass its id as `X-FastMesh-Task` header on
-write calls; a write without one auto-creates a one-shot
-"未登记操作" task on the timeline (never merged). Agent activity
-notes are timestamped hints, not authoritative state; a task with
-no activity for the stale threshold (default 120s) becomes
-`stale` — not offline, control is not released. Write responses
-gain `protocol_task_id` + `execution_id`.
+prove. Register a task first, pass its id as `X-FastMesh-Task`
+header (or `?task_id=`) on write calls.
+
+**Admission (0.10.30).** `admission_mode` config / panel switch:
+`strict` rejects a write without a valid registered, non-terminal
+task **before execution** with `428 TASK_NOT_REGISTERED` + how to
+register; `audit` allows it, records `would_reject: true` and a
+one-shot "未登记操作" temp task (deprecation path; audit will be
+removed in a future major version). New installs default strict;
+existing configs without the key default audit. Read-only calls,
+`/screenshot`, `/wait`, `/protocol/*` task management and
+`/events/ingest` (hook scripts, own ingest token, cannot act on
+the machine) are exempt. There is **no emergency bypass** — a
+token holder registers a task like any agent; the token alone is
+not an owner bypass. `GET /protocol/admission` reports the mode.
+
+**Four-dimension results.** Write responses and timeline
+executions carry `result: {transport, execution, verification,
+task}` — never one ambiguous done. HTTP 200 only proves
+transport: an exec with nonzero exit is `execution: "failed"`;
+gate refusals (400/403/404/409/423…) are `execution:
+"rejected"`; verification is the evidence `effect_status`;
+task is the protocol task state after the call.
+
+**Reconciliation.** `not_confirmed`/`violated`/`unknown`
+verification and `unknown`/`interrupted` executions enter
+`needs_reconciliation` (bubble: 结果未确认). The task cannot
+complete (409 `RECONCILIATION_REQUIRED`) until each pending
+execution is resolved after checking reality — do not blindly
+retry the original action. Restart converts running executions
+to unknown + needs_reconciliation.
+
+**Idempotency.** `request_id` on exec/stream, sequence, launch,
+click, type and text-write: same id + same payload returns the
+original outcome (`deduplicated: true`, never re-executes) for
+24h; same id + different payload → 409 `REQUEST_ID_CONFLICT`.
+
+Agent activity notes are timestamped hints, not authoritative
+state; a task with no activity for the stale threshold (default
+120s) becomes `stale` — not offline, control is not released.
+Write responses gain `protocol_task_id` + `execution_id`.
 
 - `POST /protocol/tasks` `{title, activity_note?}` → task
 - `GET /protocol/tasks?limit=` → recent tasks
 - `GET /protocol/tasks/{task_id}` → task with executions+evidence
 - `PATCH /protocol/tasks/{task_id}` `{status?, activity_note?, title?}`
 - `POST /protocol/tasks/{task_id}/update` same as PATCH
-- `POST /protocol/tasks/{task_id}/complete` → status completed
+- `POST /protocol/tasks/{task_id}/complete` → completed (409 if
+  reconciliation pending)
 - `POST /protocol/tasks/{task_id}/cancel` → status cancelled
+- `POST /protocol/tasks/{task_id}/reconcile`
+  `{execution_id, action: confirm|void, note?}`
+- `GET /protocol/admission` → `{admission_mode, register}`
 - `GET /timeline?limit=` → recent executions across tasks
 
 (`/tasks/{id}` remains the exec-job route; protocol tasks live

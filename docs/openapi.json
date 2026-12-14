@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.28"
+    "version": "0.10.30"
   },
   "paths": {
     "/health": {
@@ -1235,7 +1235,6 @@
     "/files/text-write": {
       "post": {
         "summary": "Text Write",
-        "description": "Atomic UTF-8 write; expected_hash guards against overwrite\nraces (409 when the file changed since it was read).",
         "operationId": "text_write_files_text_write_post",
         "parameters": [
           {
@@ -3950,6 +3949,147 @@
         }
       }
     },
+    "/protocol/tasks/{task_id}/reconcile": {
+      "post": {
+        "summary": "Reconcile Task",
+        "description": "Resolve one needs_reconciliation execution after checking\nreality: confirm = effect happened, void = it did not (or was\nsuperseded). Task completion is blocked until none pending.",
+        "operationId": "reconcile_task_protocol_tasks__task_id__reconcile_post",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/protocol/admission": {
+      "get": {
+        "summary": "Admission Info",
+        "description": "Current write-admission mode (strict/audit).",
+        "operationId": "admission_info_protocol_admission_get",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/timeline": {
       "get": {
         "summary": "Timeline",
@@ -4803,6 +4943,17 @@
             ],
             "title": "Expected Epoch"
           },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
           "verify": {
             "anyOf": [
               {
@@ -5214,6 +5365,17 @@
             ],
             "title": "Expected Epoch"
           },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
           "verify": {
             "anyOf": [
               {
@@ -5337,6 +5499,29 @@
         ],
         "title": "ProcessKill"
       },
+      "ReconcileRequest": {
+        "properties": {
+          "execution_id": {
+            "type": "string",
+            "title": "Execution Id"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "execution_id",
+          "action"
+        ],
+        "title": "ReconcileRequest"
+      },
       "RequestResumeBody": {
         "properties": {
           "reason": {
@@ -5433,6 +5618,17 @@
             "type": "boolean",
             "title": "Create Dirs",
             "default": true
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
           }
         },
         "type": "object",

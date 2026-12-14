@@ -911,6 +911,7 @@ def _protocol_display() -> DisplayState | None:
     status = task.get("status")
     phrase, dot = {
         "waiting_user": ("等待你", "amber"),
+        "needs_reconciliation": ("结果未确认", "amber"),
         "stale": ("状态未知", "grey"),
         "completed": ("已完成", "blue"),
         "failed": ("操作失败", "red"),
@@ -920,8 +921,10 @@ def _protocol_display() -> DisplayState | None:
     if executions:
         last = executions[-1]
         effect = (last.get("evidence") or {}).get("effect_status")
-        if effect in ("not_confirmed", "violated") and \
-                status not in ("completed", "failed"):
+        if (effect in ("not_confirmed", "violated", "unknown")
+                or (last.get("reconciliation") or {}).get("state")
+                == "needed") and status not in ("completed",
+                                                "failed"):
             phrase, dot = "结果未确认", "amber"
         elif last.get("outcome") == "failed" and \
                 status not in ("completed",):

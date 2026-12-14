@@ -104,6 +104,7 @@ class PanelApi:
             "takeover_pause": settings.takeover_pause,
             "resume_request": settings.resume_request,
             "auto_update_check": settings.auto_update_check,
+            "admission_mode": settings.admission_mode,
             "token_masked": control.mask_token(settings.token),
             "allowed_ips": sorted(settings.allowed_ips),
         }
@@ -283,6 +284,25 @@ class PanelApi:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "path": str(out)}
 
+    def set_admission(self, strict: bool) -> dict:
+        mode = "strict" if strict else "audit"
+        settings.admission_mode = mode
+        control.save_config(settings, {"admission_mode": mode})
+        return {"ok": True, "admission_mode": mode}
+
+    def reconcile_execution(self, task_id: str, execution_id: str,
+                            action: str) -> dict:
+        from .protocol import ProtocolStore
+        store = ProtocolStore(data_dir=settings.data_dir)
+        try:
+            task = store.reconcile(task_id, execution_id, action,
+                                   note="panel")
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        if task is None:
+            return {"ok": False, "error": "task not found"}
+        return {"ok": True, **self.get_timeline(100)}
+
     def set_auto_update(self, enabled: bool) -> dict:
         settings.auto_update_check = bool(enabled)
         control.save_config(settings,
@@ -426,6 +446,7 @@ class DesktopApp:
             settings.takeover_pause = fresh.takeover_pause
             settings.resume_request = fresh.resume_request
             settings.auto_update_check = fresh.auto_update_check
+            settings.admission_mode = fresh.admission_mode
             if fresh.config_path:
                 settings.config_path = fresh.config_path
         except Exception:
@@ -974,6 +995,10 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
      onchange="setOverlay()"><i></i></label></div>
   </div>
   <div class="sect"><h2>安全</h2>
+   <div class="row"><div class="row-main"><div class="label">严格任务准入</div>
+    <div class="sub">开启后 Agent 没登记任务就不能写操作（执行前拒绝）；关闭为审计模式，只记录不拒绝，将来版本会移除</div></div>
+    <label class="switch"><input type="checkbox" id="admission-strict"
+     onchange="setAdmission(this)"><i></i></label></div>
    <div class="row token-row"><div class="row-main">
     <div class="label">__ICON_key__Token</div>
     <div class="sub">重新生成后旧 Token 失效</div></div>
@@ -1110,23 +1135,27 @@ function renderListeners(r){
 }
 async function loadListeners(){
  try{renderListeners(await api().get_listeners());}catch(e){}}
-const TL_STATUS={registered:'已登记',active:'进行中',waiting_user:'等待你',stale:'状态未知',completed:'已完成',cancelled:'已取消',failed:'失败'};
+const TL_STATUS={registered:'已登记',active:'进行中',waiting_user:'等待你',stale:'状态未知',needs_reconciliation:'结果未确认',completed:'已完成',cancelled:'已取消',failed:'失败'};
 const TL_EFFECT={confirmed:'效果已确认',not_confirmed:'结果未确认',violated:'效果不符',unknown:'效果未知',not_requested:'未验证'};
 async function loadTimeline(){
- try{
-  const r=await api().get_timeline(100);
+ try{renderTimeline(await api().get_timeline(100));}catch(e){}}
+function renderTimeline(r){
   const el=document.getElementById('timeline-list');
   if(!r.executions.length){el.innerHTML='<div class="ev-empty">暂无执行记录。Agent 操作电脑后会出现在这里。</div>';return;}
   el.innerHTML=r.executions.map(e=>{
    const t=e.started_at?new Date(e.started_at*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'';
    const eff=(e.evidence&&e.evidence.effect_status)||'not_requested';
+   const recon=e.reconciliation&&e.reconciliation.state==='needed';
+   const btns=recon?' <button class="btn ghost small" onclick="reconcileExec(\''+e.task_id+'\',\''+e.id+'\',\'confirm\')">确认生效</button>'
+    +' <button class="btn ghost small" onclick="reconcileExec(\''+e.task_id+'\',\''+e.id+'\',\'void\')">作废</button>':'';
    return '<div class="ev"><time>'+esc(t)+'</time><span class="etype">'+
     esc(e.task_title||'')+' · '+esc(TL_STATUS[e.task_status]||e.task_status||'')+'</span>'+
     '<span class="ecwd">'+esc(e.summary||'')+' · '+esc(e.outcome||'')+
     ' · '+(e.duration_ms!=null?e.duration_ms+'ms':'')+
-    (e.retries?' · 重试'+e.retries:'')+' · '+esc(TL_EFFECT[eff]||eff)+'</span></div>';
+    (e.retries?' · 重试'+e.retries:'')+' · '+esc(TL_EFFECT[eff]||eff)+
+    (e.would_reject?' · 未登记（审计）':'')+(recon?' · 待核对':'')+btns+'</span></div>';
   }).join('');
- }catch(e){}}
+}
 async function loadHomeEvents(){
  try{
   const r=await api().get_recent_events(5);
@@ -1178,6 +1207,7 @@ function apply(s){
  setChecked('autostart',s.autostart);
  autoUpdate=!!s.auto_update_check;
  setChecked('auto-update',s.auto_update_check);
+ setChecked('admission-strict',s.admission_mode==='strict');
  setChecked('ov-glow',s.overlay_glow);
  const host=document.getElementById('host');
  if(document.activeElement!==host&&host.value!==s.host)
@@ -1224,6 +1254,13 @@ async function setOverlay(){await api().set_overlay(
  document.getElementById('ov-resume-req').checked);toast('已保存');}
 async function setAutostart(el){const r=await api().set_autostart(el.checked);
  if(!r.ok){el.checked=!el.checked;toast(r.error||'设置失败');}}
+async function setAdmission(el){const r=await api().set_admission(el.checked);
+ if(r.ok)toast(el.checked?'严格准入已开启':'已切到审计模式（只记录不拒绝）');
+ else{el.checked=!el.checked;toast('设置失败',true);}}
+async function reconcileExec(taskId,execId,action){
+ const r=await api().reconcile_execution(taskId,execId,action);
+ if(r.ok){renderTimeline(r);toast(action==='confirm'?'已确认生效':'已作废');}
+ else toast('操作失败'+(r.error?'：'+r.error:''),true);}
 async function setAutoUpdate(el){const r=await api().set_auto_update(el.checked);
  if(r.ok){autoUpdate=el.checked;
   toast(el.checked?'已开启自动检查更新':'已关闭自动检查更新');}

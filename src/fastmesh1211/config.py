@@ -90,6 +90,11 @@ class Settings:
     # Panel checks GitHub Releases for a newer version on open
     # (throttled, silent on failure); never auto-downloads.
     auto_update_check: bool = True
+    # Write admission (0.10.30): "strict" rejects writes without a
+    # registered protocol task before execution; "audit" allows
+    # them and records would_reject (deprecation path for existing
+    # installs; removed in a future major version).
+    admission_mode: str = "strict"
 
     def __post_init__(self) -> None:
         if not str(self.data_dir).strip() or str(self.data_dir) == '.':
@@ -112,6 +117,16 @@ def _resolve_path(value: str | None, base: Path) -> Path | None:
         return None
     path = Path(value).expanduser()
     return path if path.is_absolute() else base / path
+
+
+def _admission_mode(env, raw: dict, path) -> str:
+    """strict for new installs; existing config without the key
+    defaults to audit so upgrades do not break old agents."""
+    value = _env(env, "ADMISSION_MODE") or raw.get("admission_mode")
+    if value:
+        value = str(value).strip().lower()
+        return value if value in ("strict", "audit") else "strict"
+    return "audit" if path is not None and path.is_file() else "strict"
 
 
 def load_settings(
@@ -150,6 +165,7 @@ def load_settings(
         takeover_pause=bool(raw.get('takeover_pause', True)),
         resume_request=bool(raw.get('resume_request', True)),
         auto_update_check=bool(raw.get('auto_update_check', True)),
+        admission_mode=_admission_mode(env, raw, path),
     )
     if not settings.token and settings.token_file and settings.token_file.is_file():
         settings.token = settings.token_file.read_text(encoding="utf-8").strip()

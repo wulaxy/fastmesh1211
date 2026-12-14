@@ -56,8 +56,11 @@ def test_stale_and_restart_honesty(tmp_path):
                         outcome="running")
     s3 = ProtocolStore(data_dir=tmp_path, stale_seconds=9999)
     got = s3.get_task(t2["id"])
-    assert got["status"] == "stale"
+    # Running-at-restart is unknown and needs reconciliation,
+    # which outranks stale.
+    assert got["status"] == "needs_reconciliation"
     assert got["executions"][-1]["outcome"] == "unknown"
+    assert got["pending_reconciliation"] == 1
 
 
 def test_bubble_phrases():

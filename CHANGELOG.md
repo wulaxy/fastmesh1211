@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.10.30 - 2026-12-15
+
+- 服务端强制准入：strict 模式下没登记有效任务的写操作在执行前
+  被拒绝（428 TASK_NOT_REGISTERED，附登记方法）；audit 模式只记
+  would_reject 并建临时任务（存量安装默认，面板可切换，将来大
+  版本移除）。新装默认 strict。只读、截图、等待、协议任务管理、
+  钩子事件摄入豁免。无紧急旁路：Token 持有者也要登记任务。
+- 四维结果：transport/execution/verification/task 分开记，
+  HTTP 200 不再推导成功——exec 非零退出记 execution failed，
+  门禁拒绝记 rejected。
+- 幂等扩展到 click/type/text-write（request_id，24 小时窗口，
+  同 id 不同载荷 409）。
+- 待核对生命周期：结果未确认/效果不符/未知/中断进入
+  needs_reconciliation，气泡优先显示「结果未确认」，核对
+  confirm/void 前任务不能完成；面板时间线可直接核对。
+
 ## 0.10.29 - 2026-12-14
 
 - 操作协议地基：Task/Execution/Evidence 三对象与协作时间线

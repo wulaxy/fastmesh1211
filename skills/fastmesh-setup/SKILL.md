@@ -9,6 +9,9 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
   (full machine control; header only, never log/echo/URL).
 - Same overlay network required. First call `health`, then
   `protocol_task(action="start", title=...)` per owner request.
+  Strict admission (new-install default) rejects unregistered
+  writes; existing installs default to audit until switched in
+  panel settings （严格任务准入）.
 - AgentKit: read `START-HERE.md`, run `install.py` (merges MCP
   config, never overwrites, token not in package).
 - Unreachable: check tunnel first, don't tight-loop retry.

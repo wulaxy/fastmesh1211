@@ -44,12 +44,17 @@ Responses carry `X-FastMesh-Processing-Ms` (server time) and
 Register one task per owner request first:
 `POST /protocol/tasks {title}` (MCP: `protocol_task` start), pass
 `X-FastMesh-Task: <id>` on writes (client/MCP do it automatically
-after start), complete/cancel at the end. The bubble and panel
-timeline show this task; unregistered writes still land on the
-timeline as one-shot tasks. Act with postconditions
-(`verify={kind:...}`) and read `evidence.effect_status`:
-confirmed / not_confirmed / violated / unknown / not_requested.
-Unconfirmed is not done. Screenshot is the fallback observation,
+after start), complete/cancel at the end. Strict admission
+(default on new installs) rejects writes without a valid task
+before execution (428 TASK_NOT_REGISTERED); audit mode only
+records would_reject. Read the four-dimension
+`result{transport,execution,verification,task}` — HTTP 200 is
+not success (nonzero exec exit = execution failed). Act with
+postconditions (`verify={kind:...}`); not_confirmed/violated/
+unknown enters needs_reconciliation: check reality, confirm or
+void via reconcile, never blindly retry; completion is blocked
+until resolved. click/type/text-write accept `request_id`
+(24h dedupe). Screenshot is the fallback observation,
 not the default. Skills: `skills/fastmesh-{setup,desktop,host-io}`,
 routing in `AGENTS.md`.
 

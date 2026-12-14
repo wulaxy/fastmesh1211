@@ -359,16 +359,16 @@ class FastMesh1211Client:
         return self.request("POST", "/gui/sequence", body,
                             timeout=max(self.timeout, 180))
     def focus(self, **kwargs): return self.request("POST", "/gui/focus", kwargs)
-    def click(self, x: int, y: int, button: str = "left", clicks: int = 1, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0):
-        return self.request("POST", "/gui/click", {"x": x, "y": y, "button": button, "clicks": clicks, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout})
+    def click(self, x: int, y: int, button: str = "left", clicks: int = 1, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0, request_id: str | None = None):
+        return self.request("POST", "/gui/click", {"x": x, "y": y, "button": button, "clicks": clicks, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout, "request_id": request_id})
     def move(self, x: int, y: int, expected_epoch: int | None = None):
         return self.request("POST", "/gui/move", {"x": x, "y": y, "expected_epoch": expected_epoch})
     def scroll(self, x: int, y: int, amount: int, horizontal: bool = False, expected_epoch: int | None = None):
         return self.request("POST", "/gui/scroll", {"x": x, "y": y, "amount": amount, "horizontal": horizontal, "expected_epoch": expected_epoch})
     def drag(self, x1: int, y1: int, x2: int, y2: int, duration: float = 0.5, button: str = "left", expected_epoch: int | None = None):
         return self.request("POST", "/gui/drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration": duration, "button": button, "expected_epoch": expected_epoch})
-    def type_text(self, text: str, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0):
-        return self.request("POST", "/gui/type", {"text": text, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout})
+    def type_text(self, text: str, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0, request_id: str | None = None):
+        return self.request("POST", "/gui/type", {"text": text, "expected_epoch": expected_epoch, "verify": verify, "verify_timeout": verify_timeout, "request_id": request_id})
     def key(self, *keys: str, expected_epoch: int | None = None):
         return self.request("POST", "/gui/key", {"keys": list(keys), "expected_epoch": expected_epoch})
     def launch(self, program: str, args: list[str] | None = None, wait_title_contains: str | None = None, timeout: float = 15, request_id: str | None = None, expected_epoch: int | None = None, verify: dict | None = None, verify_timeout: float = 5.0):
@@ -592,6 +592,9 @@ class FastMesh1211Client:
             if tid == self.protocol_task_id:
                 self.protocol_task_id = None
             return out
+        if action == "reconcile":
+            return self.reconcile(status or "", activity_note or "",
+                                  task_id=tid)
         if action == "update":
             return self.request(
                 "POST", f"/protocol/tasks/{tid}/update",
@@ -608,10 +611,23 @@ class FastMesh1211Client:
         return self.request("GET", f"/files/text-read?{query}")
 
     def text_write(self, path: str, text: str,
-                   expected_hash: str | None = None):
+                   expected_hash: str | None = None,
+                   request_id: str | None = None):
         return self.request("POST", "/files/text-write",
                             {"path": path, "text": text,
-                             "expected_hash": expected_hash})
+                             "expected_hash": expected_hash,
+                             "request_id": request_id})
+
+    def reconcile(self, execution_id: str, action: str,
+                  task_id: str | None = None, note: str = ""):
+        tid = task_id or self.protocol_task_id
+        return self.request(
+            "POST", f"/protocol/tasks/{tid}/reconcile",
+            {"execution_id": execution_id, "action": action,
+             "note": note})
+
+    def admission(self):
+        return self.request("GET", "/protocol/admission")
 
     def window_action(self, hwnd: int, action: str, **kwargs):
         return self.request("POST", "/gui/window-action",

@@ -1,4 +1,4 @@
-{"name": "FastMesh-AgentKit", "version": "0.10.29",
- "min_service_version": "0.10.29",
+{"name": "FastMesh-AgentKit", "version": "0.10.30",
+ "min_service_version": "0.10.30",
  "skills": ["fastmesh-setup", "fastmesh-desktop", "fastmesh-host-io"],
  "mcp_core_budget_bytes": 6500}

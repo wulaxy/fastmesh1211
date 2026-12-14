@@ -1,4 +1,4 @@
-"""Operation protocol: Task / Execution / Evidence timeline (0.10.29).
+"""Operation protocol: Task / Execution / Evidence timeline (0.10.30).
 
 Foundation layer below MCP/skills. HTTP stays stateless — no
 Session, no heartbeat, no fake "connected". What the PC can prove
@@ -9,12 +9,22 @@ timestamped hint only; the authoritative display never claims
 
 Routes live under /protocol/* because /tasks/{id} already belongs
 to exec jobs. Write operations accept ``X-FastMesh-Task: <id>``
-header (preferred) or ``task_id`` in JSON body/query. A write
-without one auto-creates a one-shot "未登记操作" task so the
-timeline has a floor of transparency; temp tasks are never merged
-across calls, and request_id deduplication happens before any
-temp task would be created for a repeated call (the recording
-middleware skips deduplicated responses).
+header (preferred) or ``task_id`` in JSON body/query. Admission
+(0.10.30): strict mode rejects a write without a valid registered
+task BEFORE execution; audit mode allows it, records would_reject
+and auto-creates a one-shot "未登记操作" temp task (deprecation
+path for existing installs). Read-only calls, protocol task
+management and hook event ingestion (own ingest token) are exempt.
+There is no emergency bypass: a token holder registers a task
+like any agent — the token alone is not an owner bypass.
+
+Results are four separate dimensions, never one ambiguous done:
+transport (HTTP reached the handler), execution (the operation
+itself succeeded — a nonzero exec exit is failed even on HTTP
+200), verification (evidence effect_status), task (protocol task
+state after the call). Unconfirmed/violated/unknown outcomes enter
+needs_reconciliation; the task cannot complete until each pending
+execution is confirmed or voided.
 
 Persistence: one JSON file in the data dir (same pattern as
 gui-ops.json). Metadata is durable; summaries are sanitized and
@@ -27,6 +37,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import threading
 import time
 import uuid
@@ -39,6 +50,7 @@ from .core import logger, settings
 from .security import require_token
 
 TASK_STATUSES = ("registered", "active", "waiting_user", "stale",
+                 "needs_reconciliation",
                  "completed", "cancelled", "failed")
 TERMINAL = ("completed", "cancelled", "failed")
 EFFECT_STATUSES = ("confirmed", "not_confirmed", "violated",
@@ -62,6 +74,25 @@ def sanitize_text(text: object, cap: int = 200) -> str:
     out = " ".join(str(text or "").split())
     out = "".join(ch for ch in out if ch.isprintable())
     return out[:cap]
+
+
+def _needs_recon(ex: dict) -> bool:
+    effect = (ex.get("evidence") or {}).get("effect_status")
+    return effect in ("not_confirmed", "violated", "unknown") or \
+        ex.get("outcome") in ("unknown", "interrupted")
+
+
+def _recon_reason(ex: dict) -> str:
+    effect = (ex.get("evidence") or {}).get("effect_status")
+    if effect in ("not_confirmed", "violated", "unknown"):
+        return f"verification {effect}"
+    return f"execution {ex.get('outcome')}"
+
+
+def _pending_recon(task: dict) -> list[dict]:
+    return [ex for ex in task.get("executions", [])
+            if (ex.get("reconciliation") or {}).get("state")
+            == "needed"]
 
 
 class ProtocolStore:
@@ -107,10 +138,18 @@ class ProtocolStore:
                     ex["outcome"] = "unknown"
                     ex["finished_at"] = ex.get("finished_at") or _now()
                     changed = True
+                if _needs_recon(ex) and not ex.get("reconciliation"):
+                    ex["reconciliation"] = {
+                        "state": "needed",
+                        "reason": _recon_reason(ex)}
+                    changed = True
             if task.get("status") not in TERMINAL:
-                # Service restarted: we cannot prove the agent is
-                # still on it. Stale, not offline, not failed.
-                task["status"] = "stale"
+                if _pending_recon(task):
+                    task["status"] = "needs_reconciliation"
+                else:
+                    # Service restarted: we cannot prove the agent
+                    # is still on it. Stale, not offline/failed.
+                    task["status"] = "stale"
                 changed = True
             self._tasks[tid] = task
         if changed:
@@ -185,6 +224,47 @@ class ProtocolStore:
                 out.append(self._public(task))
             return out
 
+    def valid_task(self, task_id: str | None) -> bool:
+        """Admission: a real registered, non-terminal task."""
+        if not task_id:
+            return False
+        with self._lock:
+            self._ensure_loaded()
+            task = self._tasks.get(task_id)
+            return bool(task and not task.get("temporary")
+                        and task.get("status") not in TERMINAL)
+
+    def reconcile(self, task_id: str, execution_id: str,
+                  action: str, note: str = "") -> dict | None:
+        """Confirm (effect happened) or void (did not / superseded)
+        a pending execution. Only then may the task complete."""
+        if action not in ("confirm", "void"):
+            raise HTTPException(400, "action must be confirm or void")
+        with self._lock:
+            self._ensure_loaded()
+            task = self._tasks.get(task_id)
+            if task is None:
+                return None
+            target = next((ex for ex in task.get("executions", [])
+                           if ex.get("id") == execution_id), None)
+            if target is None:
+                raise HTTPException(404, "execution not found")
+            target["reconciliation"] = {
+                "state": "confirmed" if action == "confirm"
+                         else "voided",
+                "reason": (target.get("reconciliation") or {})
+                          .get("reason", ""),
+                "note": sanitize_text(note),
+                "resolved_at": _now(),
+            }
+            if not _pending_recon(task) and \
+                    task.get("status") == "needs_reconciliation":
+                task["status"] = "active"
+            task["updated_at"] = _now()
+            task["last_activity_at"] = _now()
+            self._save_locked()
+            return self._public(task, full=True)
+
     def update_task(self, task_id: str, *, status: str | None = None,
                     activity_note: str | None = None,
                     title: str | None = None) -> dict | None:
@@ -198,6 +278,18 @@ class ProtocolStore:
                 if status not in TASK_STATUSES:
                     raise HTTPException(
                         400, f"status must be one of {TASK_STATUSES}")
+                if status == "completed" and _pending_recon(task):
+                    raise HTTPException(409, detail={
+                        "ok": False,
+                        "code": "RECONCILIATION_REQUIRED",
+                        "message": "task has executions needing "
+                                   "reconciliation",
+                        "pending_execution_ids": [
+                            ex["id"] for ex in _pending_recon(task)],
+                        "instruction": "先核对每条待确认执行：POST "
+                            "/protocol/tasks/{id}/reconcile "
+                            "{execution_id, action: confirm|void}，"
+                            "再完成任务。不要盲目重试原操作。"})
                 task["status"] = status
             if activity_note is not None:
                 task["activity_note"] = sanitize_text(activity_note)
@@ -212,7 +304,7 @@ class ProtocolStore:
     def _refresh_stale_locked(self, task: dict) -> None:
         if task.get("status") in TERMINAL or task.get("temporary"):
             return
-        if task.get("status") == "stale":
+        if task.get("status") in ("stale", "needs_reconciliation"):
             return
         if _now() - (task.get("last_activity_at") or 0) \
                 > self.stale_seconds:
@@ -226,8 +318,14 @@ class ProtocolStore:
                          finished_at: float | None = None,
                          request_id: str | None = None,
                          retries: int = 0,
-                         evidence: dict | None = None) -> dict:
-        """Attach an execution; auto-create temp task if unregistered."""
+                         evidence: dict | None = None,
+                         transport: str = "ok",
+                         would_reject: bool = False) -> dict:
+        """Attach an execution; auto-create temp task if unregistered
+        (audit mode only — strict rejects before execution).
+
+        ``outcome`` is the execution dimension. The stored result
+        keeps transport/execution/verification/task separate."""
         with self._lock:
             self._ensure_loaded()
             task = self._tasks.get(task_id) if task_id else None
@@ -237,6 +335,7 @@ class ProtocolStore:
             now = _now()
             started = started_at or now
             finished = finished_at or now
+            evidence = evidence or {"effect_status": "not_requested"}
             ex = {
                 "id": uuid.uuid4().hex[:16],
                 "task_id": task["id"],
@@ -247,18 +346,34 @@ class ProtocolStore:
                 "duration_ms": int(max(0.0, finished - started) * 1000),
                 "request_id": request_id,
                 "retries": int(retries),
-                "evidence": evidence or {
-                    "effect_status": "not_requested"},
+                "evidence": evidence,
+                "would_reject": bool(would_reject),
             }
+            if _needs_recon(ex):
+                ex["reconciliation"] = {"state": "needed",
+                                        "reason": _recon_reason(ex)}
             task["executions"].append(ex)
             del task["executions"][:-MAX_EXECUTIONS_PER_TASK]
             task["updated_at"] = now
             task["last_activity_at"] = now
-            if task["status"] in ("registered", "stale"):
+            if _pending_recon(task) and \
+                    task["status"] not in ("cancelled", "failed"):
+                # Even a completed task reopens: an unconfirmed
+                # effect must not hide behind a clean completion.
+                task["status"] = "needs_reconciliation"
+            elif task["status"] in ("registered", "stale"):
                 task["status"] = "active"
-            if task.get("temporary") and outcome != "running":
+            if task.get("temporary") and outcome != "running" and \
+                    not _pending_recon(task):
                 task["status"] = "completed" if outcome == "done" \
                     else "failed"
+            ex["result"] = {
+                "transport": transport,
+                "execution": outcome,
+                "verification": evidence.get("effect_status",
+                                             "not_requested"),
+                "task": task["status"],
+            }
             self._prune_locked()
             self._save_locked()
             return {**ex, "task_title": task["title"]}
@@ -311,6 +426,7 @@ class ProtocolStore:
                 max(0.0, _now() - (task.get("last_activity_at")
                                    or _now())), 1),
             "execution_count": len(task.get("executions", [])),
+            "pending_reconciliation": len(_pending_recon(task)),
         }
         if full:
             out["executions"] = task.get("executions", [])
@@ -377,6 +493,33 @@ def cancel_task(task_id: str):
     return update_task(task_id, TaskUpdate(status="cancelled"))
 
 
+class ReconcileRequest(BaseModel):
+    execution_id: str
+    action: str  # confirm | void
+    note: str = ""
+
+
+@router.post("/protocol/tasks/{task_id}/reconcile",
+             dependencies=AUTH)
+def reconcile_task(task_id: str, req: ReconcileRequest):
+    """Resolve one needs_reconciliation execution after checking
+    reality: confirm = effect happened, void = it did not (or was
+    superseded). Task completion is blocked until none pending."""
+    task = store.reconcile(task_id, req.execution_id, req.action,
+                           req.note)
+    if task is None:
+        raise HTTPException(404, "task not found")
+    return {"ok": True, "task": task}
+
+
+@router.get("/protocol/admission", dependencies=AUTH)
+def admission_info():
+    """Current write-admission mode (strict/audit)."""
+    return {"ok": True, "admission_mode": settings.admission_mode,
+            "register": "POST /protocol/tasks {title}, then pass "
+                        "X-FastMesh-Task: <id> on writes"}
+
+
 @router.get("/timeline", dependencies=AUTH)
 def timeline(limit: int = 100):
     """Recent executions across tasks, newest first."""
@@ -387,15 +530,32 @@ def timeline(limit: int = 100):
 # Write endpoints recorded on the timeline. Read-only exempt.
 _WRITE_RULES = [
     (re.compile(r"^/gui/(click|type|key|move|scroll|drag|focus|launch|"
-                r"sequence|window-action|window-close)$"), "gui"),
+                r"sequence|window-action|window-close|"
+                r"request-resume)$"), "gui"),
     (re.compile(r"^/gui/element/(click|focus)$"), "gui"),
     (re.compile(r"^/gui/clipboard$"), "gui"),
     (re.compile(r"^/exec(/stream)?$"), "exec"),
     (re.compile(r"^/files/(upload-raw|upload-archive|text-write)$"),
      "file"),
-    (re.compile(r"^/files/upload-session/[^/]+/complete$"), "file"),
+    (re.compile(r"^/files/upload-session/(init|[^/]+/complete|"
+                r"[^/]+/chunks/\d+)$"), "file"),
+    (re.compile(r"^/files/upload-session/[^/]+$"), "file"),
     (re.compile(r"^/system/process-kill$"), "process"),
+    (re.compile(r"^/events/adapters/[^/]+/(enable|disable)$"),
+     "config"),
 ]
+# Exempt by classification (not writes against the desktop/host):
+# read-only GETs, /screenshot + /wait (observation), /protocol/*
+# (task management itself), /events/ingest (hook scripts with their
+# own ingest token — not agent writes; breaking it would kill the
+# listener feature, and it cannot act on the machine).
+
+def _query_task(scope) -> str | None:
+    qs = scope.get("query_string", b"").decode("utf-8", "replace")
+    for pair in qs.split("&"):
+        if pair.startswith("task_id="):
+            return pair[8:] or None
+    return None
 
 
 def _write_kind(method: str, path: str) -> str | None:
@@ -407,6 +567,29 @@ def _write_kind(method: str, path: str) -> str | None:
         if pattern.match(path):
             return kind
     return None
+
+
+_REJECTED_STATUSES = (400, 403, 404, 409, 413, 422, 423, 429)
+
+
+def _execution_outcome(status: int, payload) -> str:
+    """Execution dimension from the handler's own result — HTTP
+    200 alone never proves success (exec nonzero exit = failed)."""
+    if isinstance(payload, dict):
+        rc = payload.get("returncode")
+        if rc is not None and rc != 0:
+            return "failed"
+        st = payload.get("status")
+        if st in ("done", "failed", "interrupted", "unknown",
+                  "running", "detached"):
+            return st
+        if payload.get("ok") is False:
+            return "failed"
+    if status in _REJECTED_STATUSES:
+        return "rejected"
+    if status >= 400:
+        return "failed"
+    return "done"
 
 
 class ProtocolMiddleware:
@@ -426,31 +609,100 @@ class ProtocolMiddleware:
         if kind is None:
             await self.app(scope, receive, send)
             return
+        headers0 = {k.decode("latin-1").lower():
+                    v.decode("latin-1")
+                    for k, v in scope.get("headers", [])}
+        task_id0 = headers0.get("x-fastmesh-task") or _query_task(scope)
+        admitted = store.valid_task(task_id0)
+        # Only enforce for authenticated, allowlisted callers;
+        # others fall through to the normal 401/403.
+        supplied = headers0.get("x-fastmesh-token") or \
+            headers0.get("x-muse-token") or ""
+        authed = bool(settings.token and supplied and
+                      secrets.compare_digest(supplied,
+                                             settings.token))
+        client = scope["client"][0] if scope.get("client") else ""
+        allowlisted = not settings.allowed_ips or \
+            client in settings.allowed_ips
+        if authed and allowlisted and not admitted:
+            if settings.admission_mode == "strict":
+                try:
+                    store.record_execution(
+                        None, kind=kind,
+                        summary=f"{method} {path} -> rejected "
+                                f"(no registered task)",
+                        outcome="rejected", transport="rejected")
+                except Exception:
+                    logger.exception("protocol: record failed")
+                body = json.dumps({
+                    "ok": False, "code": "TASK_NOT_REGISTERED",
+                    "message": "write rejected: no valid registered "
+                               "protocol task",
+                    "instruction": "先登记任务：POST /protocol/tasks "
+                        "{title} 拿到 id，写操作带请求头 "
+                        "X-FastMesh-Task: <id>；任务完成/取消后"
+                        "不能再用，重新登记。只读操作不需要任务。",
+                    "result": {"transport": "rejected",
+                               "execution": "rejected",
+                               "verification": "not_requested",
+                               "task": "unregistered"},
+                }, ensure_ascii=False).encode()
+                await send({"type": "http.response.start",
+                            "status": 428,
+                            "headers": [(b"content-type",
+                                         b"application/json"),
+                                        (b"content-length",
+                                         str(len(body)).encode())]})
+                await send({"type": "http.response.body",
+                            "body": body})
+                return
+            scope = {**scope,
+                     "fastmesh_would_reject": True}
         if path == "/exec/stream":
             # NDJSON stream: never buffer; record on completion.
             started_s = _now()
-            holder: dict = {}
+            holder: dict = {"tail": b""}
             async def stream_send(message):
                 if message["type"] == "http.response.start":
                     holder["status"] = message["status"]
+                    holder["dedup"] = dict(
+                        (k.lower(), v) for k, v in
+                        message.get("headers", [])).get(
+                            b"x-fastmesh-deduplicated") == b"1"
+                if message["type"] == "http.response.body":
+                    holder["tail"] = (holder["tail"] +
+                                      message.get("body", b""))[-8192:]
                 await send(message)
             await self.app(scope, receive, stream_send)
             hdrs = {k.decode("latin-1").lower(): v.decode("latin-1")
                     for k, v in scope.get("headers", [])}
             st = holder.get("status", 500)
-            if st not in (401, 403):
+            if st not in (401, 403) and not holder.get("dedup"):
+                m = re.search(rb'"type":\s*"exit"[^}]*"status":'
+                              rb'\s*"(\w+)"', holder["tail"])
+                if st >= 400:
+                    outcome = _execution_outcome(st, None)
+                elif m:
+                    outcome = m.group(1).decode()
+                else:
+                    # Stream ended before exit (disconnect/resume):
+                    # command may still run — say running, not done.
+                    outcome = "running"
                 try:
                     store.record_execution(
-                        hdrs.get("x-fastmesh-task") or None,
-                        kind="exec", summary=f"POST /exec/stream -> {st}",
-                        outcome="done" if st < 400 else "failed",
-                        started_at=started_s)
+                        hdrs.get("x-fastmesh-task")
+                        or _query_task(scope),
+                        kind="exec",
+                        summary=f"POST /exec/stream -> {st} {outcome}",
+                        outcome=outcome, started_at=started_s,
+                        would_reject=bool(
+                            scope.get("fastmesh_would_reject")))
                 except Exception:
                     logger.exception("protocol: record failed")
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                    for k, v in scope.get("headers", [])}
-        task_id = headers.get("x-fastmesh-task") or None
+        task_id = headers.get("x-fastmesh-task") or _query_task(scope)
         started = _now()
         status_holder: dict = {}
         body_parts: list[bytes] = []
@@ -499,10 +751,7 @@ class ProtocolMiddleware:
         # Idempotency dedup first: a repeated request_id is not a
         # new execution and must not spawn a temp task.
         if not deduplicated and status not in (401, 403):
-            outcome = "done" if status < 400 else "failed"
-            if isinstance(payload, dict) and \
-                    payload.get("status") in ("interrupted", "unknown"):
-                outcome = payload["status"]
+            outcome = _execution_outcome(status, payload)
             evidence = None
             if isinstance(payload, dict) and \
                     isinstance(payload.get("evidence"), dict):
@@ -513,13 +762,16 @@ class ProtocolMiddleware:
                 ex = store.record_execution(
                     task_id, kind=kind,
                     summary=f"{scope.get('method')} {scope.get('path')}"
-                            f" -> {status}",
+                            f" -> {status} {outcome}",
                     outcome=outcome, started_at=started,
-                    request_id=request_id, evidence=evidence)
+                    request_id=request_id, evidence=evidence,
+                    would_reject=bool(
+                        scope.get("fastmesh_would_reject")))
                 if isinstance(payload, dict):
                     payload = {**payload,
                                "protocol_task_id": ex["task_id"],
-                               "execution_id": ex["id"]}
+                               "execution_id": ex["id"],
+                               "result": ex["result"]}
                     body = json.dumps(payload,
                                       ensure_ascii=False).encode()
             except Exception:

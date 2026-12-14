@@ -22,7 +22,7 @@ from .activity import (
 )
 from .activity import manager as activity
 from .core import logger
-from .lifecycle import deduped_response, gui_serial
+from .lifecycle import deduped_response, gui_serial, run_idempotent
 from .lifecycle import registry as gui_ops
 from .screenshot import _monitors
 from .security import redact_args, require_token
@@ -132,6 +132,7 @@ class GuiClick(BaseModel):
     button: str = "left"
     clicks: int = 1
     expected_epoch: int | None = None
+    request_id: str | None = None
     verify: dict | None = None
     verify_timeout: float = 5.0
 
@@ -139,6 +140,7 @@ class GuiClick(BaseModel):
 class GuiType(BaseModel):
     text: str
     expected_epoch: int | None = None
+    request_id: str | None = None
     verify: dict | None = None
     verify_timeout: float = 5.0
 
@@ -216,6 +218,14 @@ def gui_move(req: GuiMove):
 
 @router.post("/gui/click", dependencies=GATED)
 def gui_click(req: GuiClick):
+    return run_idempotent(
+        "click", req.request_id,
+        {"x": req.x, "y": req.y, "button": req.button,
+         "clicks": req.clicks, "verify": req.verify},
+        lambda: _gui_click(req))
+
+
+def _gui_click(req: GuiClick):
     activity.check_epoch(req.expected_epoch)
     button = _check_button(req.button)
     if req.clicks not in (1, 2):
@@ -235,6 +245,16 @@ def gui_click(req: GuiClick):
 
 @router.post("/gui/type", dependencies=GATED)
 def gui_type(req: GuiType):
+    import hashlib
+    return run_idempotent(
+        "type", req.request_id,
+        {"text_sha256": hashlib.sha256(
+            req.text.encode("utf-8")).hexdigest(),
+         "verify": req.verify},
+        lambda: _gui_type(req))
+
+
+def _gui_type(req: GuiType):
     activity.check_epoch(req.expected_epoch)
     if not req.text:
         raise HTTPException(status_code=400, detail="text must not be empty")
