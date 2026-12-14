@@ -293,6 +293,8 @@ class ElementAction(BaseModel):
     max_depth: int = 8
     max_elements: int = 1000
     expected_epoch: int | None = None
+    verify: dict | None = None
+    verify_timeout: float = 5.0
 
 
 def _find_element(req: ElementAction):
@@ -382,8 +384,30 @@ def gui_element_click(req: ElementAction):
                 window["hwnd"], info["name"][:60],
                 info["control_type"], method)
     from .gui import fresh_state
+    from .verify import verify as run_verify
+    if req.verify:
+        evidence = run_verify(req.verify, req.verify_timeout,
+                              before=info.get("value"))
+    elif info.get("control_type") in ("CheckBox", "RadioButton"):
+        # Default template: toggle property must change.
+        try:
+            after = element_info(control, info["depth"],
+                                 include_value=True)
+            changed = after.get("value") != info.get("value")
+            evidence = {
+                "effect_status": "confirmed" if changed
+                else "not_confirmed",
+                "condition": {"kind": "element_toggle_changed"},
+                "before": info.get("value"),
+                "after": after.get("value"), "source": "uia",
+                "freshness": "just_observed"}
+        except Exception as exc:
+            evidence = {"effect_status": "unknown",
+                        "observed": str(exc)[:200], "source": "uia"}
+    else:
+        evidence = {"effect_status": "not_requested"}
     return {"window": window, "element": info, "method": method,
-            "state": fresh_state()}
+            "evidence": evidence, "state": fresh_state()}
 
 
 @router.post("/gui/element/focus",
@@ -406,7 +430,8 @@ def gui_element_focus(req: ElementAction):
 
 
 def foreground_elements(max_depth: int = 6,
-                        max_elements: int = 300) -> dict:
+                        max_elements: int = 300,
+                        include_value: bool = False) -> dict:
     """Lean UIA tree of the foreground window for /snapshot
     include=elements and the element_exists wait condition.
     Never raises: snapshot must stay one reliable round trip, so
@@ -422,7 +447,8 @@ def foreground_elements(max_depth: int = 6,
         root = _root_control(auto, window)
         pairs, truncated = walk_elements(
             root, max(0, min(MAX_DEPTH_LIMIT, int(max_depth))),
-            max(1, min(MAX_ELEMENTS_LIMIT, int(max_elements))))
+            max(1, min(MAX_ELEMENTS_LIMIT, int(max_elements))),
+            include_value=include_value)
         elements = [{
             "name": info["name"],
             "control_type": info["control_type"],
@@ -430,6 +456,7 @@ def foreground_elements(max_depth: int = 6,
             "rect": info["rect"],
             "enabled": info["enabled"],
             "depth": info["depth"],
+            **({"value": info.get("value")} if include_value else {}),
         } for info, _ in pairs]
         return {"available": True, "window": window,
                 "elements": elements, "count": len(elements),

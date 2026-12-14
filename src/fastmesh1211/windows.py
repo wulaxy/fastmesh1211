@@ -140,3 +140,20 @@ def input_desktop_name() -> tuple[str | None, int]:
         return buf.value, 0
     finally:
         user32.CloseDesktop(ctypes.c_void_p(handle))
+
+
+def window_command(hwnd: int, action: str) -> bool:
+    """focus/minimize/maximize/restore/close via Win32."""
+    user32 = ctypes.windll.user32
+    hwnd = int(hwnd)
+    if action == "focus":
+        return activate_window(hwnd)
+    if action == "minimize":
+        return bool(user32.ShowWindow(hwnd, 6))  # SW_MINIMIZE
+    if action == "maximize":
+        return bool(user32.ShowWindow(hwnd, 3))  # SW_MAXIMIZE
+    if action == "restore":
+        return bool(user32.ShowWindow(hwnd, 9))  # SW_RESTORE
+    if action == "close":
+        return bool(user32.PostMessageW(hwnd, 0x0010, 0, 0))  # WM_CLOSE
+    return False

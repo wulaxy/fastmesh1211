@@ -135,6 +135,8 @@ def classify(method: str, path: str,
         return _spec(VIEW)
     if path in ("/exec", "/exec/stream") or path.startswith("/tasks/"):
         return _spec(EXEC)
+    if path == "/system/processes":
+        return _spec(SYSTEM)
     if path.startswith("/files/"):
         return _classify_file(method, path, query)
     if path in ("/gui/screen", "/gui/windows", "/gui/elements",
@@ -142,6 +144,7 @@ def classify(method: str, path: str,
         return _spec(VIEW)
     if path in ("/gui/move", "/gui/click", "/gui/drag", "/gui/scroll",
                 "/gui/type", "/gui/key", "/gui/element/click",
+                "/gui/window-action", "/gui/window-close",
                 "/gui/sequence"):
         return _spec(AGENT_TAKEOVER, gate=True, gui_input=True)
     if path in ("/gui/focus", "/gui/launch", "/gui/element/focus"):

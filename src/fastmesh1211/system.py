@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 
 from .core import psutil
 from .security import require_token
@@ -150,3 +151,67 @@ def system_info():
         "process_count": len(psutil.pids()),
         "top_processes": top,
     }
+
+
+class ProcessKill(BaseModel):
+    pid: int
+    create_time: float
+
+
+@router.get("/system/processes", dependencies=[Depends(require_token)])
+def list_processes(limit: int = 100, name_contains: str = ""):
+    """Processes with pid/name/create_time (kill needs both)."""
+    if psutil is None:
+        raise HTTPException(500, "psutil is not available")
+    rows = []
+    needle = name_contains.lower()
+    for proc in psutil.process_iter(
+            ["pid", "name", "create_time", "memory_info"]):
+        try:
+            info = proc.info
+            if needle and needle not in (info.get("name") or "").lower():
+                continue
+            rows.append({
+                "pid": info["pid"], "name": info.get("name") or "",
+                "create_time": info.get("create_time"),
+                "memory_rss": info["memory_info"].rss
+                if info.get("memory_info") else 0})
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    rows.sort(key=lambda r: r["memory_rss"], reverse=True)
+    return {"processes": rows[:max(1, min(500, limit))],
+            "count": len(rows)}
+
+
+@router.post("/system/process-kill",
+             dependencies=[Depends(require_token)])
+def kill_process(req: ProcessKill):
+    """Kill by pid+create_time only (never by name; PID reuse is a
+    409, not a wrong kill). Advanced/destructive."""
+    if psutil is None:
+        raise HTTPException(500, "psutil is not available")
+    try:
+        proc = psutil.Process(req.pid)
+        actual = proc.create_time()
+    except psutil.NoSuchProcess:
+        raise HTTPException(404, "process not found") from None
+    if abs(actual - req.create_time) > 1.0:
+        raise HTTPException(409, detail={
+            "ok": False, "code": "PID_REUSED",
+            "message": "pid now belongs to a different process"})
+    name = proc.name()
+    proc.kill()
+    try:
+        proc.wait(timeout=5)
+        gone = True
+    except Exception:
+        gone = not psutil.pid_exists(req.pid)
+    return {"pid": req.pid, "name": name, "killed": gone,
+            "evidence": {"effect_status": "confirmed" if gone
+                         else "not_confirmed",
+                         "condition": {"kind": "process_exists",
+                                       "pid": req.pid},
+                         "observed": {"pid": req.pid,
+                                      "exists": not gone},
+                         "source": "process",
+                         "freshness": "just_observed"}}

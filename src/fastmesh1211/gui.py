@@ -132,11 +132,15 @@ class GuiClick(BaseModel):
     button: str = "left"
     clicks: int = 1
     expected_epoch: int | None = None
+    verify: dict | None = None
+    verify_timeout: float = 5.0
 
 
 class GuiType(BaseModel):
     text: str
     expected_epoch: int | None = None
+    verify: dict | None = None
+    verify_timeout: float = 5.0
 
 
 class GuiKey(BaseModel):
@@ -189,6 +193,8 @@ class GuiLaunch(BaseModel):
     # Idempotency: same id+payload returns the original launch
     # record instead of starting a second copy.
     request_id: str | None = None
+    verify: dict | None = None
+    verify_timeout: float = 5.0
 
 
 @router.get("/gui/screen", dependencies=AUTH)
@@ -219,8 +225,12 @@ def gui_click(req: GuiClick):
     pos = win_input.cursor_pos()
     logger.info("gui click x=%d y=%d button=%s clicks=%d",
                 req.x, req.y, button, req.clicks)
+    from .verify import verify as run_verify
+    evidence = run_verify(req.verify, req.verify_timeout) \
+        if req.verify else {"effect_status": "not_requested"}
     return _with_state({"x": pos[0], "y": pos[1], "button": button,
-                        "clicks": req.clicks, "width": w, "height": h})
+                        "clicks": req.clicks, "width": w, "height": h,
+                        "evidence": evidence})
 
 
 @router.post("/gui/type", dependencies=GATED)
@@ -250,7 +260,16 @@ def gui_type(req: GuiType):
             status_code=500,
             detail=f"typing stopped after {typed}/{len(req.text)} chars")
     logger.info("gui type chars=%d method=%s", len(req.text), method)
-    return _with_state({"chars": len(req.text), "method": method})
+    from .verify import verify as run_verify
+    if req.verify:
+        evidence = run_verify(req.verify, req.verify_timeout)
+    else:
+        # Default template: typed text present in a control value.
+        evidence = run_verify(
+            {"kind": "element_value_contains", "text": req.text},
+            timeout=0.8)
+    return _with_state({"chars": len(req.text), "method": method,
+                        "evidence": evidence})
 
 
 @router.post("/gui/key", dependencies=GATED)
@@ -462,8 +481,77 @@ def _gui_launch(req: GuiLaunch):
     logger.info("gui launch program=%s args=%s pid=%d found=%s waited_ms=%d",
                 Path(req.program).name, redact_args(req.args), proc.pid,
                 found is not None, waited_ms)
+    from .verify import verify as run_verify
+    if req.verify:
+        evidence = run_verify(req.verify, req.verify_timeout)
+    else:
+        # Default template: launch waits for its window already.
+        evidence = {
+            "effect_status": "confirmed" if found else "not_confirmed",
+            "condition": {"kind": "window_exists",
+                          "title_contains": req.wait_title_contains,
+                          "process": proc_name},
+            "observed": found, "source": "window",
+            "freshness": "just_observed"}
     return _with_state({"pid": proc.pid, "found": found is not None,
-                        "window": found, "waited_ms": waited_ms})
+                        "window": found, "waited_ms": waited_ms,
+                        "evidence": evidence})
+
+
+class GuiWindowAction(BaseModel):
+    hwnd: int
+    action: str  # focus|minimize|maximize|restore|close
+    expected_pid: int | None = None
+    expected_process: str | None = None
+    expected_epoch: int | None = None
+    verify: dict | None = None
+    verify_timeout: float = 5.0
+
+
+def _window_action(req: GuiWindowAction, close: bool = False):
+    activity.check_epoch(req.expected_epoch)
+    action = "close" if close else req.action.lower()
+    if action not in ("focus", "minimize", "maximize", "restore",
+                      "close"):
+        raise HTTPException(400, f"unknown window action: {action}")
+    info = window_info(req.hwnd)
+    if (req.expected_pid is not None
+            and info["pid"] != req.expected_pid) or \
+            (req.expected_process
+             and info["process"].lower()
+             != req.expected_process.lower()):
+        raise HTTPException(409, detail={
+            "ok": False, "code": "HWND_REUSED",
+            "message": "hwnd now belongs to a different process",
+            "window": info})
+    from .windows import window_command
+    ok = window_command(req.hwnd, action)
+    from .verify import verify as run_verify
+    if req.verify:
+        evidence = run_verify(req.verify, req.verify_timeout,
+                              before=info)
+    elif action == "close":
+        evidence = run_verify(
+            {"kind": "window_gone", "hwnd": req.hwnd}, timeout=3.0,
+            before=info)
+    else:
+        evidence = {"effect_status": "not_requested"}
+    return _with_state({"ok": ok, "action": action,
+                        "window": window_info(req.hwnd)
+                        if action != "close" else info,
+                        "evidence": evidence})
+
+
+@router.post("/gui/window-action", dependencies=GATED)
+def gui_window_action(req: GuiWindowAction):
+    """Focus/minimize/maximize/restore a window (not close)."""
+    return _window_action(req)
+
+
+@router.post("/gui/window-close", dependencies=GATED)
+def gui_window_close(req: GuiWindowAction):
+    """Ask a window to close (WM_CLOSE; not a process kill)."""
+    return _window_action(req, close=True)
 
 
 def desktop_state() -> dict:

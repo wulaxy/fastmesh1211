@@ -477,3 +477,61 @@ def file_stat(path: str = Query(...), sha256: int = Query(default=0)):
                 digest.update(block)
         out["sha256"] = digest.hexdigest()
     return out
+
+
+TEXT_MAX_BYTES = 1024 * 1024
+
+
+class TextWrite(BaseModel):
+    path: str
+    text: str
+    expected_hash: str | None = None
+    create_dirs: bool = True
+
+
+@router.get("/files/text-read", dependencies=[Depends(require_token)])
+def text_read(path: str = Query(...),
+              max_bytes: int = Query(default=TEXT_MAX_BYTES)):
+    """Read a UTF-8 text file (capped); returns text + sha256."""
+    p = Path(path)
+    if not p.is_file():
+        raise HTTPException(404, "file not found")
+    cap = max(1, min(TEXT_MAX_BYTES, int(max_bytes)))
+    data = p.read_bytes()
+    truncated = len(data) > cap
+    return {"path": str(p), "text": data[:cap].decode("utf-8", "replace"),
+            "size": len(data), "truncated": truncated,
+            "sha256": hashlib.sha256(data).hexdigest()}
+
+
+@router.post("/files/text-write", dependencies=[Depends(require_token)])
+def text_write(req: TextWrite):
+    """Atomic UTF-8 write; expected_hash guards against overwrite
+    races (409 when the file changed since it was read)."""
+    data = req.text.encode("utf-8")
+    if len(data) > TEXT_MAX_BYTES:
+        raise HTTPException(413, "text exceeds 1MB cap")
+    p = Path(req.path)
+    if req.expected_hash is not None:
+        current = hashlib.sha256(p.read_bytes()).hexdigest() \
+            if p.is_file() else None
+        if current != req.expected_hash.lower():
+            raise HTTPException(409, detail={
+                "ok": False, "code": "HASH_MISMATCH",
+                "message": "file changed since read; re-read first",
+                "current_sha256": current})
+    if req.create_dirs:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".fastmesh-tmp")
+    tmp.write_bytes(data)
+    tmp.replace(p)
+    digest = hashlib.sha256(data).hexdigest()
+    return {"path": str(p), "size": len(data), "sha256": digest,
+            "evidence": {"effect_status": "confirmed",
+                         "condition": {"kind": "file_hash",
+                                       "path": str(p),
+                                       "sha256": digest},
+                         "observed": {"path": str(p),
+                                      "sha256": digest},
+                         "source": "file",
+                         "freshness": "just_observed"}}

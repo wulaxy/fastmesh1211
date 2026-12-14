@@ -23,6 +23,9 @@ handshake round trip (measured ~0.5s) on top of the request itself.
 
 - `GET /health` → `{"status":"ok"}` (unauthenticated, no version disclosure)
 - `GET /system` → CPU, memory, disks, top processes
+- `GET /system/processes?limit=&name_contains=` → pid/name/create_time
+- `POST /system/process-kill` `{pid, create_time}` → kill only when
+  both match (PID reuse → `409`); never kill by name
 - `GET /snapshot?events=5&include=elements,screenshot&max_width=1280`
   → one-request desktop snapshot: lean system summary, visible
   windows, control state (with `epoch`), `desktop_state`
@@ -109,6 +112,10 @@ under `/protocol/` to avoid the clash.)
 - `GET /files/download-archive?path=...` (directory as zip)
 - `GET /files/list?path=...`
 - `GET /files/stat?path=...&sha256=0|1` → size/mtime (+SHA256)
+- `GET /files/text-read?path=...&max_bytes=` → UTF-8 text (1MB cap) + sha256
+- `POST /files/text-write` `{path, text, expected_hash?, create_dirs?}`
+  → atomic write; `expected_hash` mismatch → `409 HASH_MISMATCH`;
+  returns hash evidence (`effect_status: confirmed`)
 - Resumable chunked upload:
   - `POST /files/upload-session/init` `{path,size,sha256,chunk_size}`
     → session + already-received chunks. Same path+size+sha256
@@ -162,6 +169,9 @@ under `/protocol/` to avoid the clash.)
   control_type}` → act on the single matching element (Invoke pattern
   first, coordinate-centre fallback). 404 if absent, 409 with
   candidates if ambiguous, 403 if the window is elevated (UIPI).
+- `POST /gui/window-action` `{hwnd, action: focus|minimize|maximize|restore, expected_pid?, expected_process?, expected_epoch?, verify?, verify_timeout?}`
+- `POST /gui/window-close` `{hwnd, ...}` → WM_CLOSE (not a kill),
+  evidence waits for the window to disappear
 - `POST /gui/sequence` `{ops: [...], expected_epoch?, request_id?}`
   → execute an
   ordered batch of input ops in ONE request. Op shapes mirror the
@@ -356,3 +366,19 @@ fastmesh1211-client download 'D:\\tmp\\big.zip' big.zip  # resumable
 Token resolution for the client: `--token` > `FASTMESH1211_TOKEN` >
 `FASTMESH1211_TOKEN_FILE` > `~/.config/fastmesh1211/token.txt` > `./token.txt`
 (legacy `MUSE_AGENT_*` variables and token path honoured as fallbacks).
+
+
+## Effect verification
+
+GUI/launch/type/element-click accept `verify: {kind, ...}` +
+`verify_timeout` (seconds). The condition is polled locally on the
+PC; the response carries `evidence: {effect_status:
+confirmed|not_confirmed|violated|unknown|not_requested, condition,
+observed, source, waited_ms}` and the same evidence lands on the
+timeline. Kinds: `window_exists`, `window_gone`, `window_title`,
+`element_exists`, `element_value_contains`/`text_present` (`text`),
+`file_exists`, `file_hash` (`path`, `sha256`), `process_exists`
+(`pid` or `name`). Without `verify`, plain clicks claim nothing
+(`not_requested`); server default templates verify launch (window
+appears), type (control value contains text), toggle element click
+(property changes) and text-write (hash).
