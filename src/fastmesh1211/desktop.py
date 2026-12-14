@@ -203,6 +203,12 @@ class PanelApi:
             return {"ok": False, "error": str(exc)}
         return {**result, **self.get_listeners()}
 
+    def get_timeline(self, limit: int = 100) -> dict:
+        from .protocol import ProtocolStore
+        store = ProtocolStore(data_dir=settings.data_dir)
+        return {"tasks": store.list_tasks(30),
+                "executions": store.timeline(limit)}
+
     def get_log(self) -> str:
         return control.tail_log(settings, lines=500)
 
@@ -859,6 +865,7 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
  <nav>
   <button data-page="home" class="active">__ICON_dashboard__概览</button>
   <button data-page="listeners">__ICON_bell__监听</button>
+  <button data-page="timeline">__ICON_logs__时间线</button>
   <button data-page="settings">__ICON_settings__设置</button>
   <button data-page="logs">__ICON_logs__日志</button>
   <button data-page="agent">__ICON_key__接入</button>
@@ -914,6 +921,15 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
    <div id="event-list"><div class="ev-empty">暂无事件</div></div>
   </div>
   <p class="hint">开启后，软件完成任务或等待确认时主动通知 Agent，不用盯着屏幕。各软件的注意事项写在它名字下面。</p>
+ </section>
+ <section class="page" id="page-timeline">
+  <h1>时间线</h1>
+  <div class="sect">
+   <div class="sect-head"><h2>任务与执行</h2>
+    <button class="btn ghost small" onclick="loadTimeline()">刷新</button></div>
+   <div id="timeline-list"><div class="ev-empty">加载中…</div></div>
+  </div>
+  <p class="hint">只记录电脑能证明的：任务、执行、效果证据。状态未知表示一段时间没收到 Agent 的下一步，不代表它离线。</p>
  </section>
  <section class="page" id="page-settings">
   <h1>设置</h1>
@@ -1039,6 +1055,7 @@ function goPage(name){
   p.classList.toggle('active',p.id==='page-'+name));
  if(name==='logs')loadLog();
  if(name==='listeners')loadListeners();
+ if(name==='timeline')loadTimeline();
  if(name==='home')loadHomeEvents();
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>goPage(b.dataset.page));
@@ -1081,6 +1098,23 @@ function renderListeners(r){
 }
 async function loadListeners(){
  try{renderListeners(await api().get_listeners());}catch(e){}}
+const TL_STATUS={registered:'已登记',active:'进行中',waiting_user:'等待你',stale:'状态未知',completed:'已完成',cancelled:'已取消',failed:'失败'};
+const TL_EFFECT={confirmed:'效果已确认',not_confirmed:'结果未确认',violated:'效果不符',unknown:'效果未知',not_requested:'未验证'};
+async function loadTimeline(){
+ try{
+  const r=await api().get_timeline(100);
+  const el=document.getElementById('timeline-list');
+  if(!r.executions.length){el.innerHTML='<div class="ev-empty">暂无执行记录。Agent 操作电脑后会出现在这里。</div>';return;}
+  el.innerHTML=r.executions.map(e=>{
+   const t=e.started_at?new Date(e.started_at*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'';
+   const eff=(e.evidence&&e.evidence.effect_status)||'not_requested';
+   return '<div class="ev"><time>'+esc(t)+'</time><span class="etype">'+
+    esc(e.task_title||'')+' · '+esc(TL_STATUS[e.task_status]||e.task_status||'')+'</span>'+
+    '<span class="ecwd">'+esc(e.summary||'')+' · '+esc(e.outcome||'')+
+    ' · '+(e.duration_ms!=null?e.duration_ms+'ms':'')+
+    (e.retries?' · 重试'+e.retries:'')+' · '+esc(TL_EFFECT[eff]||eff)+'</span></div>';
+  }).join('');
+ }catch(e){}}
 async function loadHomeEvents(){
  try{
   const r=await api().get_recent_events(5);

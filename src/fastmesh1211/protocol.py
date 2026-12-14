@@ -70,6 +70,7 @@ class ProtocolStore:
         self._lock = threading.RLock()
         self._tasks: dict[str, dict] = {}
         self._loaded = False
+        self._mtime = None
         self.stale_seconds = stale_seconds if stale_seconds is not None \
             else float(os.environ.get("FASTMESH1211_TASK_STALE_SECONDS",
                                       "120"))
@@ -81,9 +82,15 @@ class ProtocolStore:
 
     # ---------------------------------------------------------- persist
     def _ensure_loaded(self) -> None:
-        if self._loaded:
+        try:
+            mtime = self._path.stat().st_mtime
+        except Exception:
+            mtime = None
+        if self._loaded and mtime == self._mtime:
             return
         self._loaded = True
+        self._mtime = mtime
+        self._tasks = {}
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except Exception:
@@ -117,6 +124,10 @@ class ProtocolStore:
                                       ensure_ascii=False),
                            encoding="utf-8")
             tmp.replace(self._path)
+            try:
+                self._mtime = self._path.stat().st_mtime
+            except Exception:
+                pass
         except Exception:
             logger.exception("protocol: failed to persist")
 

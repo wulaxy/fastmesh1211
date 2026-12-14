@@ -25,10 +25,18 @@ def clean_manager():
     manager.reset()
     manager.resume_grace = 1.0
     manager.set_takeover_enabled(True)
+    from fastmesh1211.protocol import store as _pstore
+    with _pstore._lock:
+        _pstore._ensure_loaded(); _pstore._tasks.clear()
+        _pstore._save_locked()
     yield
     manager.reset()
     manager.resume_grace = 1.0
     manager.set_takeover_enabled(True)
+    from fastmesh1211.protocol import store as _pstore
+    with _pstore._lock:
+        _pstore._ensure_loaded(); _pstore._tasks.clear()
+        _pstore._save_locked()
 
 
 class FakeClock:

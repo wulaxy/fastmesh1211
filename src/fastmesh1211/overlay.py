@@ -816,6 +816,8 @@ class Overlay:
                         dot = RED
                     elif display.dot == "amber":
                         dot = AMBER
+                    elif display.dot == "grey":
+                        dot = (148, 163, 184)
                     else:
                         dot = DOT_BLUE
                     outline = (AMBER if display.kind in

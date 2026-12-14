@@ -58,3 +58,16 @@ def test_stale_and_restart_honesty(tmp_path):
     got = s3.get_task(t2["id"])
     assert got["status"] == "stale"
     assert got["executions"][-1]["outcome"] == "unknown"
+
+
+def test_bubble_phrases():
+    from fastmesh1211.activity import ActivityManager
+    with store._lock:
+        store._ensure_loaded(); store._tasks.clear(); store._save_locked()
+    t = store.create_task("气泡任务")
+    mgr = ActivityManager()
+    assert "等待 Agent" in mgr.display().text
+    store.update_task(t["id"], status="waiting_user")
+    assert "等待你" in mgr.display().text
+    store.update_task(t["id"], status="completed")
+    assert "已完成" in mgr.display().text

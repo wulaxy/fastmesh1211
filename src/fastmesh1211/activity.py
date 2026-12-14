@@ -383,6 +383,9 @@ class ActivityManager:
                 return self._display_for(op)
             if self._recent is not None and now < self._recent[1]:
                 return self._recent[0]
+            task_display = _protocol_display()
+            if task_display is not None:
+                return task_display
             return IDLE_DISPLAY
 
     def next_display_deadline(self,
@@ -887,3 +890,39 @@ class ActivityMiddleware:
             # Disconnects can end the cycle without a final body
             # message reaching us.
             finish(status)
+
+
+def _protocol_display() -> DisplayState | None:
+    """Bubble from the operation-protocol task, if any. Phrases are
+    fixed and provable only: no 思考中/卡住 claims. Format:
+    任务标题 · 状态短语 · 最后更新时长."""
+    try:
+        from .protocol import store
+        task = store.active_task()
+    except Exception:
+        return None
+    if not task:
+        return None
+    age = task.get("last_activity_age_seconds") or 0
+    age_text = f"{int(age)}秒前" if age < 60 else f"{int(age // 60)}分钟前"
+    status = task.get("status")
+    phrase, dot = {
+        "waiting_user": ("等待你", "amber"),
+        "stale": ("状态未知", "grey"),
+        "completed": ("已完成", "blue"),
+        "failed": ("操作失败", "red"),
+        "cancelled": ("已完成", "grey"),
+    }.get(status, ("等待 Agent", "blue"))
+    executions = task.get("executions") or []
+    if executions:
+        last = executions[-1]
+        effect = (last.get("evidence") or {}).get("effect_status")
+        if effect in ("not_confirmed", "violated") and \
+                status not in ("completed", "failed"):
+            phrase, dot = "结果未确认", "amber"
+        elif last.get("outcome") == "failed" and \
+                status not in ("completed",):
+            phrase, dot = "操作失败", "red"
+    title = (task.get("title") or "任务")[:24]
+    return DisplayState("protocol", f"{title} · {phrase} · {age_text}",
+                        dot=dot, idle=(status == "stale"))
