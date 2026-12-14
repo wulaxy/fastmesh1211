@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.10.27 - 2026-12-14
+
+- 减少往返次数（隧道单请求实测 0.33–0.66 秒，新建连接再多约
+  0.5 秒握手）：新增 `GET /snapshot`，系统摘要、窗口列表、接管
+  状态（含 epoch）、前台窗口、最近软件事件一次返回，可选内嵌
+  小截图；桌面操作响应附带轻量 `state`（控制状态/epoch/前台
+  窗口/光标），不用再查一遍。响应带 `Server-Timing` /
+  `X-FastMesh-Processing-Ms` 头，方便拆网络与处理耗时。
+- 命令幂等与流续传：`/exec`、`/exec/stream` 可带 `request_id`，
+  同 id 同请求返回原任务不重复执行，同 id 不同请求 409；
+  `wait_seconds` 让快命令一次往返拿到结果，`GET /tasks/{id}?wait=`
+  长轮询代替反复查。流式输出带序号 `seq` 并落盘，带
+  `request_id` 时断线不杀命令，用 `after_seq` 重连或
+  `GET /tasks/{id}/events` 续传，不丢行不重复；不带
+  `request_id` 仍是断开即杀。
+- 批量输入：`POST /gui/sequence` 一次提交有序
+  move/click/drag/scroll/key/type/wait，全部先校验（有错一个
+  都不执行），本地顺序执行并逐项汇报；用户接管立即中止剩余
+  操作并报告停在哪一步。气泡只显示一次接管。
+- 接管 epoch：用户接管和恢复各让 epoch +1，`control-state`、
+  `wait-resume`、423 响应和 `X-FastMesh-Control-Epoch` 头都带
+  当前 epoch。GUI 操作可带 `expected_epoch`（请求体或
+  `X-FastMesh-Expected-Epoch` 头），过期返回 409
+  `STALE_EPOCH` 并提示重新确认界面，不带 epoch 的旧请求照常。
+
 ## 0.10.26 - 2026-12-13
 
 - 面板界面收拾：拆掉卡片套卡片，改细分割线列表，层级靠字号、

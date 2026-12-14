@@ -9,6 +9,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class FakeClient:
     def health(self): return {"status": "ok"}
+    def snapshot(self, events=5, screenshot=False, max_width=1280):
+        return {"ok": True, "control": {"epoch": 0}}
+    def sequence(self, ops, expected_epoch=None):
+        return {"ok": True, "completed": len(ops)}
     def state(self): return {"state": "normal"}
     def system(self): return {}
     def windows(self): return {"windows": []}
@@ -24,9 +28,12 @@ class FakeClient:
     def clipboard_set(self, text): return {"length": len(text)}
     def launch(self, program, args=None, wait_title_contains=None, timeout=15):
         return {"program": program}
-    def exec(self, program, args=None, cwd=None, timeout=300, detached=False):
+    def exec(self, program, args=None, cwd=None, timeout=300, detached=False,
+             request_id=None, wait_seconds=0.0):
         return {"task_id": "t1"}
-    def task(self, task_id): return {"task_id": task_id}
+    def task(self, task_id, wait=0.0): return {"task_id": task_id}
+    def task_events(self, task_id, after_seq=0, wait=0.0, limit=1000):
+        return {"task_id": task_id, "events": []}
     def files_list(self, path): return {"path": path, "entries": []}
     def file_download(self, path, gzip=False): return b"hello"
     def file_upload_raw(self, path, data, gzip=False):
@@ -36,7 +43,7 @@ class FakeClient:
     def element_click(self, **kwargs): return {"method": "invoke"}
     def element_focus(self, **kwargs): return {"focused": True}
     def exec_stream(self, program, args=None, cwd=None, timeout=300,
-                    heartbeat_seconds=5.0):
+                    heartbeat_seconds=5.0, request_id=None, after_seq=0):
         yield {"type": "start", "task_id": "t2"}
         yield {"type": "stdout", "line": "hi"}
         yield {"type": "exit", "task_id": "t2", "returncode": 0,

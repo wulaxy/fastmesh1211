@@ -26,7 +26,7 @@ import urllib.parse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 USER_TAKEOVER_INSTRUCTION = (
     "用户正在接管桌面。停止鼠标和键盘操作，不要重试，"
@@ -45,6 +45,11 @@ DENIED_INSTRUCTION = (
 )
 WAIT_ENDPOINT = "/gui/wait-resume"
 REQUEST_RESUME_ENDPOINT = "/gui/request-resume"
+STALE_EPOCH_INSTRUCTION = (
+    "桌面控制权已经易手过（用户接管/恢复），你手里的坐标和焦点假设"
+    "可能已经失效。先重新截图或 GET /snapshot 确认界面与目标，"
+    "再用新的 epoch 操作，不要沿用旧坐标。"
+)
 # Resume-request anti-nag timings (seconds).
 RESUME_REQUEST_TIMEOUT = 120.0   # dialog auto-close -> dismissed
 RESUME_REQUEST_DENY_COOLDOWN = 300.0
@@ -124,6 +129,8 @@ def classify(method: str, path: str,
         return None
     if path == "/system":
         return _spec(SYSTEM)
+    if path == "/snapshot":
+        return _spec(VIEW)
     if path == "/screenshot":
         return _spec(VIEW)
     if path in ("/exec", "/exec/stream") or path.startswith("/tasks/"):
@@ -134,7 +141,8 @@ def classify(method: str, path: str,
                 "/gui/elements"):
         return _spec(VIEW)
     if path in ("/gui/move", "/gui/click", "/gui/drag", "/gui/scroll",
-                "/gui/type", "/gui/key", "/gui/element/click"):
+                "/gui/type", "/gui/key", "/gui/element/click",
+                "/gui/sequence"):
         return _spec(AGENT_TAKEOVER, gate=True, gui_input=True)
     if path in ("/gui/focus", "/gui/launch", "/gui/element/focus"):
         return _spec(DESKTOP, gate=True)
@@ -243,6 +251,11 @@ class ActivityManager:
         self._alert: tuple[DisplayState, float] | None = None
 
         self._state = "normal"  # normal | user_takeover | resuming
+        # Control epoch: increments on every user takeover and every
+        # resume, so an Agent holding coordinates from before the
+        # handover can be told its assumptions are stale (409
+        # STALE_EPOCH) instead of clicking blindly.
+        self._epoch = 0
         self._lock_since_wall: float | None = None
         self._resume_deadline: float | None = None
         self._resume_generation = 0
@@ -408,6 +421,32 @@ class ActivityManager:
         with self._lock:
             return self._lock_since_wall
 
+    @property
+    def epoch(self) -> int:
+        with self._lock:
+            return self._epoch
+
+    def check_epoch(self, expected: int | None) -> None:
+        """Reject a GUI-mutating request carrying a stale epoch.
+
+        Requests without an epoch keep working (backward compatible);
+        a mismatched one gets 409 STALE_EPOCH with the current epoch
+        and the re-confirm instruction.  The takeover lock (423) is
+        checked before this by the gate dependency."""
+        if expected is None:
+            return
+        with self._lock:
+            current = self._epoch
+        if int(expected) != current:
+            raise HTTPException(status_code=409, detail={
+                "ok": False,
+                "code": "STALE_EPOCH",
+                "message": STALE_EPOCH_INSTRUCTION,
+                "instruction": STALE_EPOCH_INSTRUCTION,
+                "epoch": current,
+                "expected_epoch": int(expected),
+            })
+
     def is_locked(self) -> bool:
         """True while GUI-mutating requests must be rejected
         (including the 1s resume grace)."""
@@ -421,6 +460,7 @@ class ActivityManager:
                 # Turning the feature off must never leave the Agent
                 # locked out with no bubble to click.
                 self._state = "normal"
+                self._epoch += 1
                 self._lock_since_wall = None
                 self._resume_deadline = None
                 self._resume_generation += 1
@@ -480,6 +520,7 @@ class ActivityManager:
                 self._state = "user_takeover"
                 triggered = True
             if triggered:
+                self._epoch += 1
                 self._lock_since_wall = time.time()
                 self._reset_move_anchor()
                 # Fresh lock: previous request/cooldown do not carry.
@@ -654,6 +695,7 @@ class ActivityManager:
                     or generation != self._resume_generation):
                 return
             self._state = "normal"
+            self._epoch += 1
             self._lock_since_wall = None
             self._resume_deadline = None
             # The GUI session is over: the user moving their own mouse
@@ -672,6 +714,7 @@ class ActivityManager:
                 "ok": True,
                 "state": state,
                 "locked": state != "normal",
+                "epoch": self._epoch,
                 "takeover_pause_enabled": self._takeover_enabled,
                 "locked_since": self._lock_since_wall,
                 "wait_endpoint": WAIT_ENDPOINT,
@@ -706,6 +749,7 @@ class ActivityManager:
                                     self._rr_cooldown_until - now)
                 self._cond.wait(timeout=remaining)
             state = self._state
+            epoch = self._epoch
             snap = self.resume_request_snapshot()
         resumed = state == "normal"
         if resumed:
@@ -716,6 +760,7 @@ class ActivityManager:
             "ok": True,
             "state": state,
             "resumed": resumed,
+            "epoch": epoch,
             "outcome": outcome,
             "resume_request": snap,
             "instruction": (
@@ -731,6 +776,7 @@ class ActivityManager:
         """Test helper: back to a pristine normal state."""
         with self._cond:
             self._ops.clear()
+            self._epoch = 0
             self._recent = None
             self._alert = None
             self._state = "normal"
@@ -752,6 +798,7 @@ def user_takeover_error() -> HTTPException:
     return HTTPException(status_code=423, detail={
         "ok": False,
         "code": "USER_TAKEOVER",
+        "epoch": manager.epoch,
         "message": USER_TAKEOVER_INSTRUCTION,
         "instruction": USER_TAKEOVER_INSTRUCTION,
         "wait_endpoint": WAIT_ENDPOINT,
@@ -759,12 +806,26 @@ def user_takeover_error() -> HTTPException:
     })
 
 
-async def require_agent_control() -> None:
+async def require_agent_control(request: Request) -> None:
     """FastAPI dependency for GUI-mutating routes.  Listed after
     require_token so unauthenticated callers still get 401, never
-    lock-state details."""
+    lock-state details.  Lock (423) wins over a stale epoch (409);
+    the epoch may arrive as the X-FastMesh-Expected-Epoch header
+    (any gated route) or an expected_epoch body field (checked in
+    the handler)."""
     if manager.is_locked():
         raise user_takeover_error()
+    if request is not None:
+        raw = request.headers.get("x-fastmesh-expected-epoch")
+        if raw is not None:
+            try:
+                expected = int(raw)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail="X-FastMesh-Expected-Epoch must be an integer"
+                ) from None
+            manager.check_epoch(expected)
 
 
 class ActivityMiddleware:
@@ -804,9 +865,13 @@ class ActivityMiddleware:
             if message["type"] == "http.response.start":
                 status = message["status"]
                 headers = [(k, v) for k, v in message.get("headers", [])
-                           if k.lower() != b"x-fastmesh-control-state"]
+                           if k.lower() not in
+                           (b"x-fastmesh-control-state",
+                            b"x-fastmesh-control-epoch")]
                 headers.append((b"x-fastmesh-control-state",
                                 self.manager.state_name.encode()))
+                headers.append((b"x-fastmesh-control-epoch",
+                                str(self.manager.epoch).encode()))
                 message = {**message, "headers": headers}
             await send(message)
             if (message["type"] == "http.response.body"

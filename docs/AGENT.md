@@ -45,17 +45,29 @@
 | 用途 | 接口 |
 |---|---|
 | 探活 / 系统信息 | `GET /health` · `GET /system` |
+| 一次拿全状态 | `GET /snapshot`（系统摘要+窗口+接管状态/epoch+前台+最近事件，可选内嵌截图） |
 | 执行命令 / 查任务 | `POST /exec` · `POST /exec/stream`（NDJSON 实时输出） · `GET /tasks/{task_id}` |
 | 文件 | `POST /files/upload-raw` · `GET /files/download`（支持 Range 续传） · `GET /files/list` · `GET /files/stat` · 分片续传 `/files/upload-session/*` · zip 批量 `upload-archive` / `download-archive` |
 | 截图 | `POST /screenshot?format=jpeg&max_width=1280`（可裁剪、选显示器） |
 | 桌面状态 / 窗口 | `GET /gui/state` · `GET /gui/windows` · `POST /gui/focus` |
 | 元素定位 | `GET /gui/elements` · `POST /gui/element/click` · `POST /gui/element/focus`（UI Automation，优先于坐标） |
-| 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` |
+| 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` · `POST /gui/sequence`（有序批量，一次往返） |
 | 剪贴板 / 启动 | `GET|POST /gui/clipboard` · `POST /gui/launch` |
 | 接管状态 | `GET /gui/control-state` · `GET /gui/wait-resume?timeout=60`（长轮询等主人恢复） |
 | 软件事件 | `GET /events/wait?source=trae-cn&type=trae.task_stop&timeout=300`（等 Trae 任务完成） · `GET /events?since=` · `GET /events/adapters` |
 
 除 `/health` 外都要 Token 头；来源 IP 不在白名单返回 403。
+
+隧道往返很贵（单请求约 0.3–0.7 秒，新建连接再多约 0.5 秒握手），
+所以：复用同一条 keep-alive 连接；开工先 `GET /snapshot` 一次拿全，
+不要连环查 system/windows/control-state/events；一串确定的输入
+（点、打字、按键、等待）用 `POST /gui/sequence` 一次提交，全部
+先校验、本地顺序执行，主人抢控制会中止剩余并报告停在哪一步；
+桌面操作响应自带 `state`（epoch/前台窗口/光标），不用再查。
+把 snapshot/截图时的 epoch 带在后续 GUI 操作的 `expected_epoch`
+里：主人接管/恢复后 epoch 会变，过期操作返回 409 `STALE_EPOCH`，
+这时重新截图确认，不要沿用旧坐标。响应头
+`X-FastMesh-Processing-Ms` 是服务端处理耗时，总耗时减它就是网络。
 
 派活给本机软件后不要定时截图抽查完成状态：先
 `GET /events?limit=1` 记下 `latest_id`，再长轮询等完成事件
@@ -115,9 +127,15 @@ Agent 收到后必须：**立即停止桌面输入，不要重试**；用
 ## 命令执行安全
 
 - `/exec` 无 shell，参数用 `args` 数组传，避免拼命令字符串。
-- 长任务给足 `timeout`，用 `GET /tasks/{task_id}` 轮询结果；
-  任务落盘，服务重启后仍可查。需要实时进度用 `POST /exec/stream`
-  （NDJSON：start/stdout/stderr/heartbeat/exit），断开连接会杀掉命令。
+- 长任务给足 `timeout`，用 `GET /tasks/{task_id}?wait=60` 长轮询
+  等结果，不要反复查；快命令直接 `wait_seconds` 一次往返拿结果。
+  任务落盘，服务重启后仍可查。重试怕重复执行就带 `request_id`：
+  同 id 同请求返回原任务不重跑，同 id 不同请求 409。
+- 需要实时进度用 `POST /exec/stream`（NDJSON：
+  start/stdout/stderr/heartbeat/exit，每条带序号 `seq`）。带
+  `request_id` 时断线不杀命令，重连带 `after_seq=<最后看到的
+  seq>` 或查 `GET /tasks/{task_id}/events` 续传，不丢不重；
+  不带 `request_id` 断开仍会杀掉命令。
 - 开 GUI 程序用 `POST /gui/launch`（可等窗口出现）或
   `detached: true`，普通 exec 开 GUI 会因管道继承卡住。
 - 删除、覆盖、安装、改系统设置等不可逆操作，先问主人；

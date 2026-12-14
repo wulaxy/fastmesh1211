@@ -28,7 +28,13 @@ Configuration comes from the environment — never hard-code or echo it:
   can be slow (seconds per request is normal).
 
 First call, always: `GET /health` → `{"status":"ok"}`. Then
-`GET /gui/state` before any GUI work.
+`GET /snapshot` before any GUI work: system summary, windows,
+control state with `epoch`, foreground window, cursor and recent
+software events in ONE round trip (each tunnel request costs
+~0.3-0.7s; a fresh connection adds ~0.5s handshake, so reuse one
+keep-alive connection). `?screenshot=1` embeds a small JPEG.
+Responses carry `X-FastMesh-Processing-Ms` (server time) and
+`X-FastMesh-Control-Epoch` headers.
 
 ## GUI workflow (mandatory order)
 
@@ -49,7 +55,17 @@ First call, always: `GET /health` → `{"status":"ok"}`. Then
    possible) — visually confirm focus before typing. Never type blind.
    Screenshot coordinates are the fallback when UIA has no element.
 6. `POST /gui/click` / `type` / `key` / `scroll` / `drag` — one step,
-   then verify (elements or screenshot) before the next.
+   then verify (elements or screenshot) before the next. A known
+   deterministic run of inputs can go in ONE `POST /gui/sequence`
+   `{ops:[{op:"click",x,y},{op:"type",text},{op:"key",keys:[...]},
+   {op:"wait",seconds},...]}`: all ops validated upfront (invalid =
+   nothing runs), executed locally in order with per-op results;
+   user takeover aborts the rest and reports `stopped_at`. Desktop-op
+   responses include `state` (control epoch/foreground/cursor), so
+   no follow-up query is needed. Pass `expected_epoch` (from
+   snapshot/screenshot time) on GUI ops: after a takeover/resume the
+   epoch moves and stale ops get `409 STALE_EPOCH` instead of acting
+   on outdated coordinates — re-screenshot and re-confirm then.
 7. Restore what you changed: refocus the user's previous window, close
    test windows you opened, restore clipboard content you overwrote.
 
@@ -88,10 +104,19 @@ the pause (e.g. launching GUI programs via exec).
   shell; poll `GET /tasks/{task_id}` for output. Use `detached: true`
   (or `POST /gui/launch`) for GUI/long-lived programs — a normal exec
   that opens a GUI app will hang the task.
+- Retries: pass `request_id` to `/exec` or `/exec/stream` — same id
+  + same payload returns the existing task, never re-executes (409
+  if the payload differs). `wait_seconds` on `/exec` (or
+  `GET /tasks/{id}?wait=`) waits inline, one round trip for fast
+  commands instead of POST + polling.
 - For long commands where live progress matters, `POST /exec/stream`
-  returns NDJSON events (start/stdout/stderr/heartbeat/exit) as lines
-  are printed. Disconnecting kills the command; do not abandon a
-  stream you still need.
+  returns NDJSON events (start/stdout/stderr/heartbeat/exit, each
+  with `seq`) as lines are printed. With a `request_id`, disconnect
+  does NOT kill the command: reconnect with the same
+  request_id+payload and `after_seq=<last seq seen>`, or poll
+  `GET /tasks/{id}/events?after_seq=&wait=`, to resume without
+  missing/duplicating lines. Without a request_id, disconnecting
+  kills the command; do not abandon a stream you still need.
 - Ask the user before destructive or irreversible actions (deleting,
   overwriting, installing, changing system settings). Prefer reversible
   steps and report what you changed.

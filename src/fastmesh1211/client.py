@@ -43,6 +43,7 @@ class FastMesh1211Error(RuntimeError):
         self.message = None
         self.instruction = None
         self.wait_endpoint = None
+        self.epoch = None
         try:
             parsed = json.loads(body)
             if isinstance(parsed, dict):
@@ -51,6 +52,7 @@ class FastMesh1211Error(RuntimeError):
                 # USER_TAKEOVER (423): what the Agent must do next.
                 self.instruction = parsed.get("instruction")
                 self.wait_endpoint = parsed.get("wait_endpoint")
+                self.epoch = parsed.get("epoch")
         except Exception:
             pass
 
@@ -133,6 +135,10 @@ class FastMesh1211Client:
                 else "http://" + self._proxy)
             sock = socket.create_connection(
                 (proxy.hostname, proxy.port or 8080), timeout=timeout)
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             target = f"{self._host}:{self._port}"
             lines = [f"CONNECT {target} HTTP/1.1",
                      f"Host: {target}",
@@ -316,16 +322,33 @@ class FastMesh1211Client:
     def windows(self): return self.request("GET", "/gui/windows", timeout=min(self.timeout, 30))
     def screen(self): return self.request("GET", "/gui/screen", timeout=min(self.timeout, 30))
     def system(self): return self.request("GET", "/system", timeout=min(self.timeout, 30))
+    def snapshot(self, events: int = 5, screenshot: bool = False, max_width: int = 1280):
+        """System+windows+control(epoch)+recent events in ONE request."""
+        query = urllib.parse.urlencode(
+            {"events": events, "screenshot": int(screenshot),
+             "max_width": max_width})
+        return self.request("GET", f"/snapshot?{query}",
+                            timeout=min(self.timeout, 60))
+    def sequence(self, ops: list, expected_epoch: int | None = None):
+        """Ordered input ops in one request; see POST /gui/sequence."""
+        body = {"ops": ops}
+        if expected_epoch is not None:
+            body["expected_epoch"] = expected_epoch
+        return self.request("POST", "/gui/sequence", body,
+                            timeout=max(self.timeout, 180))
     def focus(self, **kwargs): return self.request("POST", "/gui/focus", kwargs)
-    def click(self, x: int, y: int, button: str = "left", clicks: int = 1):
-        return self.request("POST", "/gui/click", {"x": x, "y": y, "button": button, "clicks": clicks})
-    def move(self, x: int, y: int): return self.request("POST", "/gui/move", {"x": x, "y": y})
-    def scroll(self, x: int, y: int, amount: int, horizontal: bool = False):
-        return self.request("POST", "/gui/scroll", {"x": x, "y": y, "amount": amount, "horizontal": horizontal})
-    def drag(self, x1: int, y1: int, x2: int, y2: int, duration: float = 0.5, button: str = "left"):
-        return self.request("POST", "/gui/drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration": duration, "button": button})
-    def type_text(self, text: str): return self.request("POST", "/gui/type", {"text": text})
-    def key(self, *keys: str): return self.request("POST", "/gui/key", {"keys": list(keys)})
+    def click(self, x: int, y: int, button: str = "left", clicks: int = 1, expected_epoch: int | None = None):
+        return self.request("POST", "/gui/click", {"x": x, "y": y, "button": button, "clicks": clicks, "expected_epoch": expected_epoch})
+    def move(self, x: int, y: int, expected_epoch: int | None = None):
+        return self.request("POST", "/gui/move", {"x": x, "y": y, "expected_epoch": expected_epoch})
+    def scroll(self, x: int, y: int, amount: int, horizontal: bool = False, expected_epoch: int | None = None):
+        return self.request("POST", "/gui/scroll", {"x": x, "y": y, "amount": amount, "horizontal": horizontal, "expected_epoch": expected_epoch})
+    def drag(self, x1: int, y1: int, x2: int, y2: int, duration: float = 0.5, button: str = "left", expected_epoch: int | None = None):
+        return self.request("POST", "/gui/drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration": duration, "button": button, "expected_epoch": expected_epoch})
+    def type_text(self, text: str, expected_epoch: int | None = None):
+        return self.request("POST", "/gui/type", {"text": text, "expected_epoch": expected_epoch})
+    def key(self, *keys: str, expected_epoch: int | None = None):
+        return self.request("POST", "/gui/key", {"keys": list(keys), "expected_epoch": expected_epoch})
     def launch(self, program: str, args: list[str] | None = None, wait_title_contains: str | None = None, timeout: float = 15):
         return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout}, timeout=max(self.timeout, timeout + 30))
     def control_state(self): return self.request("GET", "/gui/control-state", timeout=min(self.timeout, 30))
@@ -363,10 +386,17 @@ class FastMesh1211Client:
             "POST", f"/events/adapters/{adapter_id}/{action}", {})
 
     def clipboard_get(self): return self.request("GET", "/gui/clipboard", timeout=min(self.timeout, 30))
-    def clipboard_set(self, text: str): return self.request("POST", "/gui/clipboard", {"text": text})
-    def exec(self, program: str, args: list[str] | None = None, cwd: str | None = None, timeout: int = 300, detached: bool = False):
-        return self.request("POST", "/exec", {"program": program, "args": args or [], "cwd": cwd, "timeout": timeout, "detached": detached})
-    def task(self, task_id: str): return self.request("GET", f"/tasks/{task_id}", timeout=min(self.timeout, 30))
+    def clipboard_set(self, text: str, expected_epoch: int | None = None):
+        return self.request("POST", "/gui/clipboard", {"text": text, "expected_epoch": expected_epoch})
+    def exec(self, program: str, args: list[str] | None = None, cwd: str | None = None, timeout: int = 300, detached: bool = False, request_id: str | None = None, wait_seconds: float = 0.0):
+        """request_id: safe-retry idempotency key.  wait_seconds:
+        wait inline for completion (one round trip for fast cmds)."""
+        return self.request("POST", "/exec", {"program": program, "args": args or [], "cwd": cwd, "timeout": timeout, "detached": detached, "request_id": request_id, "wait_seconds": wait_seconds}, timeout=max(self.timeout, wait_seconds + 30))
+    def task(self, task_id: str, wait: float = 0.0):
+        return self.request("GET", f"/tasks/{task_id}?wait={wait}", timeout=max(min(self.timeout, 30), wait + 30))
+    def task_events(self, task_id: str, after_seq: int = 0, wait: float = 0.0, limit: int = 1000):
+        query = urllib.parse.urlencode({"after_seq": after_seq, "wait": wait, "limit": limit})
+        return self.request("GET", f"/tasks/{task_id}/events?{query}", timeout=max(min(self.timeout, 30), wait + 30))
     def files_list(self, path: str):
         return self.request("GET", "/files/list?" + urllib.parse.urlencode({"path": path}))
     def file_download(self, path: str, gzip: bool = False) -> bytes:
@@ -404,10 +434,15 @@ class FastMesh1211Client:
     # ---------------------------------------------------- streaming exec
     def exec_stream(self, program: str, args: list[str] | None = None,
                     cwd: str | None = None, timeout: int = 300,
-                    heartbeat_seconds: float = 5.0):
-        """Yield NDJSON events (start/stdout/stderr/heartbeat/exit) live."""
+                    heartbeat_seconds: float = 5.0,
+                    request_id: str | None = None, after_seq: int = 0):
+        """Yield NDJSON events (start/stdout/stderr/heartbeat/exit) live.
+        With request_id, disconnect does not kill the command;
+        reconnect with the same request_id+payload and
+        after_seq=<last seq> to resume without gaps/duplicates."""
         body = {"program": program, "args": args or [], "cwd": cwd,
-                "timeout": timeout, "heartbeat_seconds": heartbeat_seconds}
+                "timeout": timeout, "heartbeat_seconds": heartbeat_seconds,
+                "request_id": request_id, "after_seq": after_seq}
         headers = {"X-FastMesh-Token": self.token,
                    "Content-Type": "application/json"}
         conn, resp = self._open_stream(

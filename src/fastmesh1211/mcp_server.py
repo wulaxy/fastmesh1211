@@ -38,9 +38,17 @@ def _guard(fn: Callable[..., Any]) -> Callable[..., Any]:
                 return {
                     "ok": False,
                     "code": "USER_TAKEOVER",
+                    "epoch": exc.epoch,
                     "instruction": exc.instruction or exc.message,
                     "wait_endpoint": exc.wait_endpoint
                     or "/gui/wait-resume",
+                }
+            if exc.code == "STALE_EPOCH":
+                return {
+                    "ok": False,
+                    "code": "STALE_EPOCH",
+                    "epoch": exc.epoch,
+                    "instruction": exc.instruction or exc.message,
                 }
             raise
     return wrapped
@@ -69,12 +77,15 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         return client.file_upload_raw(path, base64.b64decode(base64_content))
 
     def exec_stream(program: str, args: list | None = None,
-                    cwd: str | None = None, timeout: int = 300) -> dict:
+                    cwd: str | None = None, timeout: int = 300,
+                    request_id: str | None = None,
+                    after_seq: int = 0) -> dict:
         # MCP tool calls return once, so the stream is collected into a
         # transcript; use the HTTP /exec/stream or the CLI --stream for
         # truly incremental output.
-        events = list(client.exec_stream(program, args or [], cwd=cwd,
-                                         timeout=timeout))
+        events = list(client.exec_stream(
+            program, args or [], cwd=cwd, timeout=timeout,
+            request_id=request_id, after_seq=after_seq))
         exit_event = next((e for e in reversed(events)
                            if e["type"] == "exit"), {})
         return {
@@ -91,6 +102,8 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
 
     tools = {
         "health": client.health,
+        "snapshot": client.snapshot,
+        "sequence": client.sequence,
         "state": client.state,
         "system": client.system,
         "windows": client.windows,
@@ -108,6 +121,7 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "launch": client.launch,
         "exec": client.exec,
         "task": client.task,
+        "task_events": client.task_events,
         "files_list": client.files_list,
         "file_download": file_download,
         "file_upload": file_upload,
@@ -128,6 +142,8 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
 
 TOOL_DESCRIPTIONS = {
     "health": "Probe the FastMesh1211 service. Call first.",
+    "snapshot": "ONE-request desktop snapshot: system summary, visible windows, control state with epoch, foreground window, cursor, recent software events. Prefer this over chaining system+windows+control_state+events (each call is a tunnel round trip). screenshot=true embeds a small JPEG base64. Note control.epoch and pass it as expected_epoch to GUI ops.",
+    "sequence": "Execute ordered input ops in ONE request: ops=[{op:move,x,y},{op:click,x,y,button,clicks},{op:drag,x1,y1,x2,y2,duration},{op:scroll,x,y,amount},{op:key,keys:[...]},{op:type,text},{op:wait,seconds}]. All ops validated upfront (invalid = nothing runs). User takeover aborts remaining ops and reports stopped_at+results. Pass expected_epoch from snapshot/screenshot time.",
     "state": "Desktop state: normal / locked / secure_desktop_or_unavailable, foreground window, monitors. Call before any GUI work; if locked or secure desktop, stop and ask the user.",
     "system": "CPU, memory, disks and top processes of the PC.",
     "windows": "Visible windows with rect, minimized and foreground flags.",
@@ -143,15 +159,16 @@ TOOL_DESCRIPTIONS = {
     "clipboard_get": "Read clipboard text. Treat as private; never log it.",
     "clipboard_set": "Set clipboard text. Restore the original afterwards if you overwrote it.",
     "launch": "Launch a program detached and optionally wait for a window title.",
-    "exec": "Run a program without a shell; returns task_id. detached=true for GUI/long-lived programs.",
-    "task": "Status and output of an exec task by task_id.",
+    "exec": "Run a program without a shell; returns task_id. detached=true for GUI/long-lived programs. request_id makes retries safe (same id+payload returns the existing task, never re-runs; different payload = 409). wait_seconds waits inline so fast commands finish in one round trip, result included.",
+    "task": "Status and output of an exec task by task_id. wait>0 long-polls until finished instead of polling.",
+    "task_events": "Sequenced stream events of a task past after_seq (resume after a dropped stream; wait>0 blocks for the next event/finish).",
     "files_list": "List a directory on the PC.",
     "file_download": "Download a small file as base64. Large files: do not push through the tunnel.",
     "file_upload": "Upload a small file from base64 content. Large files: resumable chunked upload via the Python client/CLI, or another channel.",
     "elements": "Enumerate UI Automation elements of a window (hwnd/title_contains/process): name, control_type, automation_id, rect, enabled. Prefer this over screenshot coordinates. Elevated windows return 403.",
     "element_click": "Click a UI element by name/automation_id/control_type within a window (Invoke pattern first, coordinate fallback). 404 if absent, 409 with candidates if ambiguous.",
     "element_focus": "Give keyboard focus to a UI element by name/automation_id/control_type within a window.",
-    "exec_stream": "Run a program and collect its streamed output into a transcript (MCP returns once; HTTP /exec/stream or CLI --stream is incremental).",
+    "exec_stream": "Run a program and collect its streamed output into a transcript (MCP returns once; HTTP /exec/stream or CLI --stream is incremental). Events carry seq; with request_id a dropped stream can resume via after_seq=<last seq> without re-running.",
     "file_stat": "Stat a file/dir on the PC (size, mtime, optional sha256).",
     "control_state": "Who owns the desktop: normal / user_takeover / resuming. If user_takeover, the human grabbed the mouse/keyboard: stop GUI input and call wait_resume.",
     "wait_resume": "Long-poll until the user lets you continue (bubble/tray click or allowing your resume request). Wakes early with outcome=denied/dismissed if they refuse. After resumed=true, screenshot to re-confirm the UI before acting; never reuse old coordinates.",
@@ -166,10 +183,13 @@ _TAKEOVER_NOTE = (
     "keyboard: stop, do not retry, call wait_resume (after waiting a "
     "while you may request_resume once), then screenshot "
     "to re-confirm state before continuing (never reuse old "
-    "coordinates).")
+    "coordinates). Pass expected_epoch (from snapshot/control_state/"
+    "any desktop-op response state.control.epoch) when you have one: "
+    "a stale epoch returns STALE_EPOCH instead of acting on outdated "
+    "coordinates.")
 for _gated in ("focus", "click", "move", "scroll", "drag", "type_text",
                "key", "clipboard_set", "launch", "element_click",
-               "element_focus"):
+               "element_focus", "sequence"):
     TOOL_DESCRIPTIONS[_gated] += _TAKEOVER_NOTE
 
 

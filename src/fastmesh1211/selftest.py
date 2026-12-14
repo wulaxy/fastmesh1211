@@ -128,6 +128,26 @@ def _check_update() -> str:
     return "update check module + panel banner ok"
 
 
+def _check_roundtrip() -> str:
+    # 0.10.27: snapshot/sequence routes, epoch, exec dedupe keys.
+    from . import snapshot, tasks
+    from .activity import ActivityManager, classify
+
+    if classify("POST", "/gui/sequence") is None:
+        raise RuntimeError("sequence classification missing")
+    if not hasattr(snapshot, "snapshot"):
+        raise RuntimeError("snapshot route missing")
+    mgr = ActivityManager()
+    mgr.begin_request("POST", "/gui/click")
+    if not mgr.note_physical_input("click") or mgr.epoch != 1:
+        raise RuntimeError("takeover epoch broken")
+    req = tasks.ExecRequest(program="x", request_id="selftest-1")
+    if tasks._payload_hash(req) != tasks._payload_hash(
+            tasks.ExecRequest(program="x", request_id="other")):
+        raise RuntimeError("exec payload hash not stable")
+    return "snapshot + sequence + epoch + dedupe hash ok"
+
+
 def _check_icon() -> str:
     from .control import icon_path
 
@@ -146,6 +166,7 @@ CHECKS = (
     ("service", _check_service_imports),
     ("events", _check_events),
     ("update", _check_update),
+    ("roundtrip", _check_roundtrip),
     ("icon", _check_icon),
 )
 

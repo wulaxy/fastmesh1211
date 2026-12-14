@@ -15,8 +15,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from . import clipboard, win_input
+from .activity import (
+    USER_TAKEOVER_INSTRUCTION,
+    require_agent_control,
+    user_takeover_error,
+)
 from .activity import manager as activity
-from .activity import require_agent_control, user_takeover_error
 from .core import logger
 from .screenshot import _monitors
 from .security import redact_args, require_token
@@ -77,31 +81,69 @@ def _input(action) -> None:
                             detail=f"input failed: {exc}") from exc
 
 
+def fresh_state() -> dict:
+    """Lightweight post-operation state attached to desktop-op
+    responses, so the Agent does not need a follow-up round trip
+    just to learn the control epoch / foreground window / cursor."""
+    foreground = None
+    try:
+        hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        if hwnd:
+            info = window_info(hwnd)
+            foreground = {"hwnd": info["hwnd"], "title": info["title"],
+                          "process": info["process"]}
+    except Exception:
+        foreground = None
+    cursor = None
+    try:
+        x, y = win_input.cursor_pos()
+        cursor = {"x": x, "y": y}
+    except Exception:
+        cursor = None
+    return {
+        "control": {"state": activity.state_name,
+                    "locked": activity.is_locked(),
+                    "epoch": activity.epoch},
+        "foreground_window": foreground,
+        "cursor": cursor,
+    }
+
+
+def _with_state(payload: dict) -> dict:
+    return {**payload, "state": fresh_state()}
+
+
 class GuiMove(BaseModel):
     x: int
     y: int
+    expected_epoch: int | None = None
 
 
 class GuiClick(BaseModel):
     x: int
     y: int
     button: str = "left"
+    expected_epoch: int | None = None
     clicks: int = 1
+    expected_epoch: int | None = None
 
 
 class GuiType(BaseModel):
     text: str
+    expected_epoch: int | None = None
 
 
 class GuiKey(BaseModel):
     keys: list[str] | None = None
     key: str | None = None
+    expected_epoch: int | None = None
 
 
 class GuiFocus(BaseModel):
     hwnd: int | None = None
     title_contains: str | None = None
     process: str | None = None
+    expected_epoch: int | None = None
 
 
 class GuiScroll(BaseModel):
@@ -109,6 +151,7 @@ class GuiScroll(BaseModel):
     y: int
     amount: int
     horizontal: bool = False
+    expected_epoch: int | None = None
 
 
 class GuiDrag(BaseModel):
@@ -122,6 +165,7 @@ class GuiDrag(BaseModel):
 
 class GuiClipboard(BaseModel):
     text: str
+    expected_epoch: int | None = None
 
 
 class GuiLaunch(BaseModel):
@@ -129,6 +173,7 @@ class GuiLaunch(BaseModel):
     args: list[str] = Field(default_factory=list)
     wait_title_contains: str | None = None
     timeout: float = 15
+    expected_epoch: int | None = None
 
 
 @router.get("/gui/screen", dependencies=AUTH)
@@ -140,15 +185,17 @@ def gui_screen():
 
 @router.post("/gui/move", dependencies=GATED)
 def gui_move(req: GuiMove):
+    activity.check_epoch(req.expected_epoch)
     w, h = _check_xy(req.x, req.y)
     _input(lambda: win_input.move_to(req.x, req.y))
     pos = win_input.cursor_pos()
     logger.info("gui move x=%d y=%d -> %s", req.x, req.y, pos)
-    return {"x": pos[0], "y": pos[1], "width": w, "height": h}
+    return _with_state({"x": pos[0], "y": pos[1], "width": w, "height": h})
 
 
 @router.post("/gui/click", dependencies=GATED)
 def gui_click(req: GuiClick):
+    activity.check_epoch(req.expected_epoch)
     button = _check_button(req.button)
     if req.clicks not in (1, 2):
         raise HTTPException(status_code=400, detail="clicks must be 1 or 2")
@@ -157,12 +204,13 @@ def gui_click(req: GuiClick):
     pos = win_input.cursor_pos()
     logger.info("gui click x=%d y=%d button=%s clicks=%d",
                 req.x, req.y, button, req.clicks)
-    return {"x": pos[0], "y": pos[1], "button": button,
-            "clicks": req.clicks, "width": w, "height": h}
+    return _with_state({"x": pos[0], "y": pos[1], "button": button,
+                        "clicks": req.clicks, "width": w, "height": h})
 
 
 @router.post("/gui/type", dependencies=GATED)
 def gui_type(req: GuiType):
+    activity.check_epoch(req.expected_epoch)
     if not req.text:
         raise HTTPException(status_code=400, detail="text must not be empty")
     method = "sendinput"
@@ -186,11 +234,12 @@ def gui_type(req: GuiType):
             status_code=500,
             detail=f"typing stopped after {typed}/{len(req.text)} chars")
     logger.info("gui type chars=%d method=%s", len(req.text), method)
-    return {"chars": len(req.text), "method": method}
+    return _with_state({"chars": len(req.text), "method": method})
 
 
 @router.post("/gui/key", dependencies=GATED)
 def gui_key(req: GuiKey):
+    activity.check_epoch(req.expected_epoch)
     if req.keys:
         keys = [win_input.normalize_key(k) for k in req.keys]
     elif req.key:
@@ -202,7 +251,7 @@ def gui_key(req: GuiKey):
             raise HTTPException(status_code=400, detail=f"unknown key: {k}")
     _input(lambda: win_input.press_keys(keys))
     logger.info("gui key keys=%s", keys)
-    return {"keys": keys}
+    return _with_state({"keys": keys})
 
 
 @router.get("/gui/windows", dependencies=AUTH)
@@ -214,6 +263,7 @@ def gui_windows():
 
 @router.post("/gui/focus", dependencies=GATED)
 def gui_focus(req: GuiFocus):
+    activity.check_epoch(req.expected_epoch)
     if req.hwnd is None and not req.title_contains and not req.process:
         raise HTTPException(
             status_code=400,
@@ -241,11 +291,12 @@ def gui_focus(req: GuiFocus):
     info = window_info(match["hwnd"])
     logger.info("gui focus hwnd=%d title=%r process=%s foreground=%s",
                 info["hwnd"], info["title"][:80], info["process"], achieved)
-    return {"window": info, "foreground": achieved}
+    return _with_state({"window": info, "foreground": achieved})
 
 
 @router.post("/gui/scroll", dependencies=GATED)
 def gui_scroll(req: GuiScroll):
+    activity.check_epoch(req.expected_epoch)
     if req.amount == 0 or abs(req.amount) > 10000:
         raise HTTPException(
             status_code=400,
@@ -259,12 +310,14 @@ def gui_scroll(req: GuiScroll):
     _input(do_scroll)
     logger.info("gui scroll x=%d y=%d amount=%d horizontal=%s",
                 req.x, req.y, req.amount, req.horizontal)
-    return {"x": req.x, "y": req.y, "amount": req.amount,
-            "horizontal": req.horizontal, "width": w, "height": h}
+    return _with_state({"x": req.x, "y": req.y, "amount": req.amount,
+                        "horizontal": req.horizontal,
+                        "width": w, "height": h})
 
 
 @router.post("/gui/drag", dependencies=GATED)
 def gui_drag(req: GuiDrag):
+    activity.check_epoch(req.expected_epoch)
     button = _check_button(req.button)
     if not (0 <= req.duration <= 10):
         raise HTTPException(status_code=400,
@@ -286,9 +339,10 @@ def gui_drag(req: GuiDrag):
     pos = win_input.cursor_pos()
     logger.info("gui drag (%d,%d)->(%d,%d) button=%s duration=%.2f",
                 req.x1, req.y1, req.x2, req.y2, button, req.duration)
-    return {"x1": req.x1, "y1": req.y1, "x2": req.x2, "y2": req.y2,
-            "button": button, "duration": req.duration,
-            "x": pos[0], "y": pos[1], "width": w, "height": h}
+    return _with_state({"x1": req.x1, "y1": req.y1, "x2": req.x2,
+                        "y2": req.y2, "button": button,
+                        "duration": req.duration, "x": pos[0],
+                        "y": pos[1], "width": w, "height": h})
 
 
 @router.get("/gui/clipboard", dependencies=AUTH)
@@ -303,6 +357,7 @@ def gui_clipboard_get():
 
 @router.post("/gui/clipboard", dependencies=GATED)
 def gui_clipboard_set(req: GuiClipboard):
+    activity.check_epoch(req.expected_epoch)
     clipboard.set_text(req.text)
     time.sleep(0.1)
     back = clipboard.get_text()
@@ -312,11 +367,12 @@ def gui_clipboard_set(req: GuiClipboard):
         raise HTTPException(
             status_code=500,
             detail="clipboard set could not be verified")
-    return {"chars": len(req.text), "ok": True}
+    return _with_state({"chars": len(req.text), "ok": True})
 
 
 @router.post("/gui/launch", dependencies=GATED)
 def gui_launch(req: GuiLaunch):
+    activity.check_epoch(req.expected_epoch)
     if not req.program.strip():
         raise HTTPException(status_code=400,
                             detail="program must not be empty")
@@ -359,8 +415,8 @@ def gui_launch(req: GuiLaunch):
     logger.info("gui launch program=%s args=%s pid=%d found=%s waited_ms=%d",
                 Path(req.program).name, redact_args(req.args), proc.pid,
                 found is not None, waited_ms)
-    return {"pid": proc.pid, "found": found is not None,
-            "window": found, "waited_ms": waited_ms}
+    return _with_state({"pid": proc.pid, "found": found is not None,
+                        "window": found, "waited_ms": waited_ms})
 
 
 @router.get("/gui/state", dependencies=AUTH)
@@ -437,3 +493,219 @@ def gui_wait_resume(timeout: float = Query(default=30.0)):
     logger.info("gui wait-resume state=%s resumed=%s",
                 result["state"], result["resumed"])
     return result
+
+
+# ------------------------------------------------------------ sequence
+
+class GuiSequence(BaseModel):
+    ops: list[dict]
+    expected_epoch: int | None = None
+
+
+_SEQUENCE_OPS = ("move", "click", "drag", "scroll", "key", "type", "wait")
+_SEQUENCE_MAX_OPS = 100
+_SEQUENCE_MAX_WAIT = 60.0
+
+
+def _seq_bad(index: int, msg: str):
+    raise HTTPException(status_code=400,
+                        detail=f"invalid op at index {index}: {msg}")
+
+
+def _seq_xy(index: int, raw: dict, op: dict, w: int, h: int,
+            xkey: str = "x", ykey: str = "y") -> None:
+    x, y = raw.get(xkey), raw.get(ykey)
+    if not isinstance(x, int) or not isinstance(y, int) \
+            or isinstance(x, bool) or isinstance(y, bool):
+        _seq_bad(index, f"{xkey}/{ykey} must be integers")
+    if not (0 <= x < w and 0 <= y < h):
+        _seq_bad(index, f"coordinates ({x},{y}) outside screen {w}x{h}")
+    op[xkey], op[ykey] = x, y
+
+
+def _seq_button(index: int, raw: dict, op: dict) -> None:
+    button = str(raw.get("button", "left")).lower()
+    if button not in ("left", "right", "middle"):
+        _seq_bad(index, f"unknown button: {button}")
+    op["button"] = button
+
+
+def _validate_sequence(ops: list[dict]) -> list[dict]:
+    """Validate every op upfront: an invalid op anywhere means
+    nothing executes (no half-done sequences from a typo)."""
+    if not ops:
+        raise HTTPException(status_code=400,
+                            detail="ops must not be empty")
+    if len(ops) > _SEQUENCE_MAX_OPS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"ops limited to {_SEQUENCE_MAX_OPS} per sequence")
+    w, h = _screen_size()
+    total_wait = 0.0
+    total_chars = 0
+    validated = []
+    for i, raw in enumerate(ops):
+        if not isinstance(raw, dict):
+            _seq_bad(i, "op must be an object")
+        kind = raw.get("op")
+        if kind not in _SEQUENCE_OPS:
+            _seq_bad(i, f"unknown op: {kind!r} (want one of {_SEQUENCE_OPS})")
+        op = {"op": kind}
+        if kind == "move":
+            _seq_xy(i, raw, op, w, h)
+        elif kind == "click":
+            _seq_xy(i, raw, op, w, h)
+            _seq_button(i, raw, op)
+            clicks = raw.get("clicks", 1)
+            if clicks not in (1, 2):
+                _seq_bad(i, "clicks must be 1 or 2")
+            op["clicks"] = clicks
+        elif kind == "drag":
+            _seq_xy(i, raw, op, w, h, "x1", "y1")
+            _seq_xy(i, raw, op, w, h, "x2", "y2")
+            _seq_button(i, raw, op)
+            duration = raw.get("duration", 0.5)
+            if not isinstance(duration, (int, float)) \
+                    or not (0 <= duration <= 10):
+                _seq_bad(i, "duration must be 0..10 seconds")
+            op["duration"] = float(duration)
+        elif kind == "scroll":
+            _seq_xy(i, raw, op, w, h)
+            amount = raw.get("amount")
+            if not isinstance(amount, int) or amount == 0 \
+                    or abs(amount) > 10000:
+                _seq_bad(i, "amount must be a non-zero int, |amount| <= 10000")
+            op["amount"] = amount
+            op["horizontal"] = bool(raw.get("horizontal", False))
+        elif kind == "key":
+            keys = raw.get("keys")
+            if not keys and raw.get("key"):
+                keys = [raw["key"]]
+            if not keys or not all(isinstance(k, str) for k in keys):
+                _seq_bad(i, "provide keys (list) or key (string)")
+            normalized = [win_input.normalize_key(k) for k in keys]
+            for k in normalized:
+                if win_input.key_vk(k) is None:
+                    _seq_bad(i, f"unknown key: {k}")
+            op["keys"] = normalized
+        elif kind == "type":
+            text = raw.get("text")
+            if not isinstance(text, str) or not text:
+                _seq_bad(i, "text must be a non-empty string")
+            total_chars += len(text)
+            if total_chars > 10000:
+                _seq_bad(i, "total type text limited to 10000 chars")
+            op["text"] = text
+        elif kind == "wait":
+            seconds = raw.get("seconds")
+            if not isinstance(seconds, (int, float)) \
+                    or not (0 <= seconds <= 30):
+                _seq_bad(i, "seconds must be 0..30")
+            total_wait += float(seconds)
+            if total_wait > _SEQUENCE_MAX_WAIT:
+                _seq_bad(i, f"total wait limited to {_SEQUENCE_MAX_WAIT:.0f}s")
+            op["seconds"] = float(seconds)
+        validated.append(op)
+    return validated
+
+
+def _run_sequence_op(op: dict) -> dict:
+    kind = op["op"]
+    if kind == "move":
+        _input(lambda: win_input.move_to(op["x"], op["y"]))
+        return {"x": op["x"], "y": op["y"]}
+    if kind == "click":
+        _input(lambda: win_input.click(op["x"], op["y"], op["button"],
+                                       op["clicks"]))
+        return {"x": op["x"], "y": op["y"], "button": op["button"],
+                "clicks": op["clicks"]}
+    if kind == "drag":
+        win_input.drag_to(op["x1"], op["y1"], op["x2"], op["y2"],
+                          op["duration"], op["button"],
+                          should_abort=activity.is_locked)
+        return {"x": op["x2"], "y": op["y2"]}
+    if kind == "scroll":
+        def do_scroll():
+            win_input.move_to(op["x"], op["y"])
+            win_input.scroll(op["amount"], op["horizontal"])
+        _input(do_scroll)
+        return {"x": op["x"], "y": op["y"], "amount": op["amount"]}
+    if kind == "key":
+        _input(lambda: win_input.press_keys(op["keys"]))
+        return {"keys": op["keys"]}
+    if kind == "type":
+        typed = win_input.type_unicode_abortable(
+            op["text"], should_abort=activity.is_locked)
+        if typed < 0:
+            if activity.is_locked():
+                raise InterruptedError("user takeover")
+            _input(lambda: clipboard.type_via_clipboard(op["text"]))
+            return {"chars": len(op["text"]), "method": "clipboard"}
+        if typed < len(op["text"]):
+            raise HTTPException(
+                status_code=500,
+                detail=f"typing stopped after {typed}/{len(op['text'])} chars")
+        return {"chars": len(op["text"]), "method": "sendinput"}
+    if kind == "wait":
+        deadline = time.monotonic() + op["seconds"]
+        while True:
+            if activity.is_locked():
+                raise InterruptedError("user takeover")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.05, remaining))
+        return {"seconds": op["seconds"]}
+    raise AssertionError(kind)  # validated upstream
+
+
+@router.post("/gui/sequence", dependencies=GATED)
+def gui_sequence(req: GuiSequence):
+    """Execute an ordered batch of input ops in ONE request.
+
+    All ops are validated before anything runs.  Ops then execute
+    locally in order with per-op results; a user takeover aborts the
+    remaining ops immediately and the response reports where it
+    stopped (ok=false, code=USER_TAKEOVER, stopped_at, results so
+    far) instead of silently continuing.  One bubble indication
+    covers the whole sequence."""
+    activity.check_epoch(req.expected_epoch)
+    ops = _validate_sequence(req.ops)
+    results = []
+    for i, op in enumerate(ops):
+        if activity.is_locked():
+            logger.info("gui sequence aborted by takeover at op %d/%d",
+                        i, len(ops))
+            return {
+                "ok": False, "code": "USER_TAKEOVER",
+                "instruction": USER_TAKEOVER_INSTRUCTION,
+                "completed": len(results), "stopped_at": i,
+                "results": results, "state": fresh_state(),
+            }
+        try:
+            detail = _run_sequence_op(op)
+        except InterruptedError:
+            logger.info("gui sequence interrupted by takeover at op %d/%d",
+                        i, len(ops))
+            return {
+                "ok": False, "code": "USER_TAKEOVER",
+                "instruction": USER_TAKEOVER_INSTRUCTION,
+                "completed": len(results), "stopped_at": i,
+                "results": results, "state": fresh_state(),
+            }
+        except HTTPException as exc:
+            results.append({"index": i, "op": op["op"], "ok": False,
+                            "error": str(exc.detail)})
+            return {"ok": False, "code": "OP_FAILED",
+                    "completed": len(results) - 1, "stopped_at": i,
+                    "results": results, "state": fresh_state()}
+        except Exception as exc:
+            results.append({"index": i, "op": op["op"], "ok": False,
+                            "error": f"input failed: {exc}"})
+            return {"ok": False, "code": "OP_FAILED",
+                    "completed": len(results) - 1, "stopped_at": i,
+                    "results": results, "state": fresh_state()}
+        results.append({"index": i, "op": op["op"], "ok": True, **detail})
+    logger.info("gui sequence done ops=%d", len(ops))
+    return {"ok": True, "completed": len(results), "stopped_at": None,
+            "results": results, "state": fresh_state()}

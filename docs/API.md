@@ -11,24 +11,56 @@ keeps its historical shape; `code` is a stable machine-readable name).
 Repeated failed authentication from one IP is rate-limited
 (10 failures/minute, then `429`). JSON responses over 1KB are gzipped
 when the client sends `Accept-Encoding: gzip` (streaming, screenshot
-and file-download responses are exempt).
+and file-download responses are exempt). Every response carries
+`Server-Timing: app;dur=<ms>` / `X-FastMesh-Processing-Ms` (server
+processing time to response start) and `X-FastMesh-Control-State` /
+`X-FastMesh-Control-Epoch`, so tunnel latency can be decomposed and
+the takeover epoch tracked without extra calls. Reuse one keep-alive
+connection: over a relay tunnel a fresh connection costs an extra
+handshake round trip (measured ~0.5s) on top of the request itself.
 
 ## Health and system
 
 - `GET /health` → `{"status":"ok"}` (unauthenticated, no version disclosure)
 - `GET /system` → CPU, memory, disks, top processes
+- `GET /snapshot?events=5&screenshot=0&max_width=1280` → one-request
+  desktop snapshot: lean system summary, visible windows, control
+  state (with `epoch`), foreground window, cursor, monitors, recent
+  software-event summary. `screenshot=1` embeds a small JPEG as
+  base64 so state+image arrive atomically. Prefer this over chaining
+  `/system` + `/gui/windows` + `/gui/control-state` + `/events`.
 
 ## Command execution
 
-- `POST /exec` `{program, args[], cwd, timeout, detached}` → `{task_id, status}`
-  Runs without a shell. Detached mode is for long-lived/GUI programs.
-- `GET /tasks/{task_id}` → status, return code, stdout/stderr (truncated
-  in the response), pid, timestamps. Tasks persist across restarts.
-- `POST /exec/stream` `{program, args[], cwd, timeout, heartbeat_seconds}`
-  → NDJSON stream, one JSON object per line: `start` {task_id,pid},
-  `stdout`/`stderr` {line} as printed, `heartbeat` while silent, final
-  `exit` {returncode,status,error}. The task is persisted like `/exec`;
-  timeout or client disconnect kills the process tree. No detached mode.
+- `POST /exec` `{program, args[], cwd, timeout, detached, request_id?,
+  wait_seconds?}` → `{task_id, status, deduplicated, request_id}`
+  (plus returncode/stdout/stderr/error once finished). Runs without
+  a shell; detached mode is for long-lived/GUI programs.
+  `request_id` (1–128 chars `[A-Za-z0-9_.-]`) makes retries safe:
+  same id + same payload returns the existing task and never
+  re-executes; same id + different payload → `409`
+  `REQUEST_ID_CONFLICT`. Retention matches the task store (newest
+  500 tasks, survives restarts). `wait_seconds` (≤120) waits inline
+  so a fast command completes in one round trip.
+- `GET /tasks/{task_id}?wait=0` → status, return code, stdout/stderr
+  (truncated in the response), pid, timestamps, `request_id`,
+  `latest_seq`. `wait>0` (≤120) long-polls until finished. Tasks
+  persist across restarts.
+- `GET /tasks/{task_id}/events?after_seq=0&wait=0&limit=1000` →
+  `{status, finished, events, latest_seq}`: sequenced stream events
+  past `after_seq`; `wait>0` (≤60) blocks for the next event/finish.
+- `POST /exec/stream` `{program, args[], cwd, timeout,
+  heartbeat_seconds, request_id?, after_seq?}` → NDJSON stream, one
+  JSON object per line, each with a monotonically increasing `seq`:
+  `start` {task_id,pid}, `stdout`/`stderr` {line} as printed,
+  `heartbeat` while silent, final `exit` {returncode,status,error}.
+  Events are recorded per task (persisted), so with a `request_id`
+  a disconnect does **not** kill the command: reconnect with the
+  same request_id+payload and `after_seq=<last seq seen>` (or poll
+  `GET /tasks/{task_id}/events`) to resume without missing or
+  duplicating lines. Without a `request_id`, disconnect kills the
+  process tree (historical behaviour). Timeout always kills. No
+  detached mode.
 
 ## Files
 
@@ -85,6 +117,28 @@ and file-download responses are exempt).
   control_type}` → act on the single matching element (Invoke pattern
   first, coordinate-centre fallback). 404 if absent, 409 with
   candidates if ambiguous, 403 if the window is elevated (UIPI).
+- `POST /gui/sequence` `{ops: [...], expected_epoch?}` → execute an
+  ordered batch of input ops in ONE request. Op shapes mirror the
+  single-op routes: `{op:"move",x,y}`, `{op:"click",x,y,button,
+  clicks}`, `{op:"drag",x1,y1,x2,y2,duration,button}`,
+  `{op:"scroll",x,y,amount,horizontal}`, `{op:"key",keys:[...]}`,
+  `{op:"type",text}`, `{op:"wait",seconds}` (≤100 ops, total wait
+  ≤60s). **All ops are validated before anything runs** — an invalid
+  op anywhere is a 400 naming its index and nothing executes. Ops
+  then run locally in order; the response carries per-op `results`.
+  A user takeover aborts the remaining ops immediately and returns
+  `{ok:false, code:"USER_TAKEOVER", stopped_at, completed, results,
+  instruction, state}`. One bubble indication covers the sequence.
+
+Every desktop-op response (move/click/type/key/scroll/drag/focus/
+launch/clipboard-write/element/sequence) includes a lightweight
+`state`: `{control:{state,locked,epoch}, foreground_window, cursor}`,
+so no follow-up query is needed. GUI-mutating requests may carry
+`expected_epoch` (body field, or `X-FastMesh-Expected-Epoch` header
+on any gated route): if the control epoch has moved on since the
+coordinates were confirmed, the request is rejected with `409`
+`STALE_EPOCH` (+ current `epoch` and re-confirm instruction) instead
+of acting blind. Omitting it keeps the old behaviour.
 
 Coordinates are physical pixels. An elevated foreground window blocks
 input and focus switching from this normal-integrity service (UIPI);
@@ -101,21 +155,25 @@ drag/scroll/type/key, focus, launch, element click/focus and
 clipboard-write return HTTP 423:
 
 ```json
-{"ok": false, "code": "USER_TAKEOVER",
+{"ok": false, "code": "USER_TAKEOVER", "epoch": 3,
  "instruction": "用户正在接管桌面。停止鼠标和键盘操作，不要重试，用 /gui/wait-resume 等待用户恢复。等了一阵还没恢复时，可以调用一次 POST /gui/request-resume 申请恢复…恢复后先截图确认界面状态，不要沿用旧坐标。",
  "wait_endpoint": "/gui/wait-resume",
  "request_endpoint": "/gui/request-resume"}
 ```
 
+- The control `epoch` increments on every user takeover and every
+  resume. It is exposed in `control-state`, `wait-resume`, the 423
+  body and the `X-FastMesh-Control-Epoch` response header; pass it
+  back as `expected_epoch` on GUI ops (see GUI section).
 - `GET /gui/control-state` → `{state: normal|user_takeover|resuming,
-  locked, takeover_pause_enabled, locked_since, wait_endpoint,
+  locked, epoch, takeover_pause_enabled, locked_since, wait_endpoint,
   request_endpoint, resume_request: {state:
   none|pending|denied|dismissed, enabled, reason,
   cooldown_remaining_seconds, expires_in_seconds}}`
 - `GET /gui/wait-resume?timeout=30` → long-poll (timeout capped at
   60s) until the user lets the Agent continue; wakes early with
   `outcome: denied|dismissed` if a resume request is refused.
-  Returns `{resumed, outcome, state, resume_request, instruction}`.
+  Returns `{resumed, outcome, state, epoch, resume_request, instruction}`.
   On resume, screenshot and re-confirm the UI before acting; never
   reuse old coordinates.
 - `POST /gui/request-resume` `{reason?: string}` → ask to continue
@@ -129,7 +187,8 @@ clipboard-write return HTTP 423:
   (`resume_request: false`) → `status: disabled`. Reason is
   plain-text, single-line, capped at 80 chars. Ask at most once,
   then `wait-resume`; never spam.
-- Every response carries `X-FastMesh-Control-State`. File, exec and
+- Every response carries `X-FastMesh-Control-State` and
+  `X-FastMesh-Control-Epoch`. File, exec and
   read-only routes keep working while locked; do not use them to
   circumvent the pause. The feature can be disabled in panel
   settings (`takeover_pause: false`); the bubble and its halo have

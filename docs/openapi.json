@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.26"
+    "version": "0.10.27"
   },
   "paths": {
     "/health": {
@@ -25,6 +25,7 @@
     "/exec": {
       "post": {
         "summary": "Exec Cmd",
+        "description": "Start a command.  Optional request_id makes retries safe\n(same id+payload returns the existing task, never re-runs);\noptional wait_seconds (<=120) waits inline so a fast command\ncompletes in ONE round trip instead of POST + poll.",
         "operationId": "exec_cmd_exec_post",
         "parameters": [
           {
@@ -95,6 +96,7 @@
     "/tasks/{task_id}": {
       "get": {
         "summary": "Get Task",
+        "description": "Task status/output.  wait>0 long-polls until the task\nfinishes or the wait elapses (one request instead of polling).",
         "operationId": "get_task_tasks__task_id__get",
         "parameters": [
           {
@@ -104,6 +106,123 @@
             "schema": {
               "type": "string",
               "title": "Task Id"
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "maximum": 120,
+              "minimum": 0,
+              "default": 0.0,
+              "title": "Wait"
+            }
+          },
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tasks/{task_id}/events": {
+      "get": {
+        "summary": "Get Task Events",
+        "description": "Sequenced stream events past after_seq (resume substrate).\nwait>0 blocks until a new event, task finish, or timeout.",
+        "operationId": "get_task_events_tasks__task_id__events_get",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "after_seq",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "After Seq"
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "maximum": 60,
+              "minimum": 0,
+              "default": 0.0,
+              "title": "Wait"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10000,
+              "minimum": 1,
+              "default": 1000,
+              "title": "Limit"
             }
           },
           {
@@ -164,7 +283,7 @@
     "/exec/stream": {
       "post": {
         "summary": "Exec Stream",
-        "description": "Stream a command's output as NDJSON (one JSON object per line).\n\nLong-lived response: stdout/stderr lines arrive as they are printed,\na heartbeat event is emitted every ``heartbeat_seconds`` while the\ncommand is silent, and a final exit event carries the return code.\nDetached mode does not apply here; use POST /exec for GUI programs.",
+        "description": "Stream a command's output as NDJSON (one JSON object per line).\n\nEvents carry monotonically increasing ``seq``.  With a\n``request_id``, disconnecting does NOT kill the command:\nreconnect with the same request_id+payload and\n``after_seq=<last seq seen>`` to resume exactly where you left\noff.  Without a request_id, disconnect kills the process tree\n(historical behaviour).  Detached mode does not apply here.",
         "operationId": "exec_stream_exec_stream_post",
         "parameters": [
           {
@@ -1352,6 +1471,101 @@
         }
       }
     },
+    "/snapshot": {
+      "get": {
+        "summary": "Snapshot",
+        "description": "System summary + visible windows + control state (with\nepoch) + foreground/cursor + recent software events, in one\nround trip.  Start GUI work from this instead of chaining\n/system + /gui/windows + /gui/control-state + /events.",
+        "operationId": "snapshot_snapshot_get",
+        "parameters": [
+          {
+            "name": "events",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 0,
+              "default": 5,
+              "title": "Events"
+            }
+          },
+          {
+            "name": "screenshot",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Screenshot"
+            }
+          },
+          {
+            "name": "max_width",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 3840,
+              "minimum": 160,
+              "default": 1280,
+              "title": "Max Width"
+            }
+          },
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/gui/screen": {
       "get": {
         "summary": "Gui Screen",
@@ -2430,6 +2644,77 @@
         }
       }
     },
+    "/gui/sequence": {
+      "post": {
+        "summary": "Gui Sequence",
+        "description": "Execute an ordered batch of input ops in ONE request.\n\nAll ops are validated before anything runs.  Ops then execute\nlocally in order with per-op results; a user takeover aborts the\nremaining ops immediately and the response reports where it\nstopped (ok=false, code=USER_TAKEOVER, stopped_at, results so\nfar) instead of silently continuing.  One bubble indication\ncovers the whole sequence.",
+        "operationId": "gui_sequence_gui_sequence_post",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuiSequence"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/gui/elements": {
       "get": {
         "summary": "Gui Elements",
@@ -3329,6 +3614,17 @@
             "type": "integer",
             "title": "Max Elements",
             "default": 1000
+          },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
           }
         },
         "type": "object",
@@ -3374,6 +3670,22 @@
             "type": "boolean",
             "title": "Detached",
             "default": false
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "wait_seconds": {
+            "type": "number",
+            "title": "Wait Seconds",
+            "default": 0.0
           }
         },
         "type": "object",
@@ -3423,10 +3735,31 @@
             "title": "Detached",
             "default": false
           },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "wait_seconds": {
+            "type": "number",
+            "title": "Wait Seconds",
+            "default": 0.0
+          },
           "heartbeat_seconds": {
             "type": "number",
             "title": "Heartbeat Seconds",
             "default": 5.0
+          },
+          "after_seq": {
+            "type": "integer",
+            "title": "After Seq",
+            "default": 0
           }
         },
         "type": "object",
@@ -3450,6 +3783,17 @@
             "title": "Button",
             "default": "left"
           },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
+          },
           "clicks": {
             "type": "integer",
             "title": "Clicks",
@@ -3468,6 +3812,17 @@
           "text": {
             "type": "string",
             "title": "Text"
+          },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
           }
         },
         "type": "object",
@@ -3548,6 +3903,17 @@
               }
             ],
             "title": "Process"
+          },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
           }
         },
         "type": "object",
@@ -3579,6 +3945,17 @@
               }
             ],
             "title": "Key"
+          },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
           }
         },
         "type": "object",
@@ -3612,6 +3989,17 @@
             "type": "number",
             "title": "Timeout",
             "default": 15
+          },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
           }
         },
         "type": "object",
@@ -3629,6 +4017,17 @@
           "y": {
             "type": "integer",
             "title": "Y"
+          },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
           }
         },
         "type": "object",
@@ -3656,6 +4055,17 @@
             "type": "boolean",
             "title": "Horizontal",
             "default": false
+          },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
           }
         },
         "type": "object",
@@ -3666,11 +4076,50 @@
         ],
         "title": "GuiScroll"
       },
+      "GuiSequence": {
+        "properties": {
+          "ops": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Ops"
+          },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ops"
+        ],
+        "title": "GuiSequence"
+      },
       "GuiType": {
         "properties": {
           "text": {
             "type": "string",
             "title": "Text"
+          },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
           }
         },
         "type": "object",

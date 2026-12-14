@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from . import win_input
+from .activity import manager as activity
 from .activity import require_agent_control
 from .core import logger
 from .security import require_token
@@ -287,6 +288,7 @@ class ElementAction(BaseModel):
     control_type: str | None = None
     max_depth: int = 8
     max_elements: int = 1000
+    expected_epoch: int | None = None
 
 
 def _find_element(req: ElementAction):
@@ -343,6 +345,7 @@ def _try_patterns(control, names: tuple[str, ...]) -> str | None:
              dependencies=[Depends(require_token),
                            Depends(require_agent_control)])
 def gui_element_click(req: ElementAction):
+    activity.check_epoch(req.expected_epoch)
     window, info, control = _find_element(req)
     method = _try_patterns(control, (
         "GetInvokePattern", "GetSelectionItemPattern",
@@ -362,13 +365,16 @@ def gui_element_click(req: ElementAction):
     logger.info("gui element click hwnd=%d name=%r type=%s method=%s",
                 window["hwnd"], info["name"][:60],
                 info["control_type"], method)
-    return {"window": window, "element": info, "method": method}
+    from .gui import fresh_state
+    return {"window": window, "element": info, "method": method,
+            "state": fresh_state()}
 
 
 @router.post("/gui/element/focus",
              dependencies=[Depends(require_token),
                            Depends(require_agent_control)])
 def gui_element_focus(req: ElementAction):
+    activity.check_epoch(req.expected_epoch)
     window, info, control = _find_element(req)
     try:
         control.SetFocus()
@@ -378,4 +384,6 @@ def gui_element_focus(req: ElementAction):
             detail=f"element refused keyboard focus: {exc}") from exc
     logger.info("gui element focus hwnd=%d name=%r type=%s",
                 window["hwnd"], info["name"][:60], info["control_type"])
-    return {"window": window, "element": info, "focused": True}
+    from .gui import fresh_state
+    return {"window": window, "element": info, "focused": True,
+            "state": fresh_state()}

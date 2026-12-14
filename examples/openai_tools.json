@@ -318,7 +318,7 @@
       "type": "function",
       "function": {
         "name": "fastmesh1211_exec",
-        "description": "Run a program without a shell; returns task_id. detached=true for GUI/long-lived programs.",
+        "description": "Run a program without a shell; returns task_id. detached=true for GUI/long-lived programs. request_id makes retries safe (same id+payload returns existing task, never re-runs). wait_seconds waits inline, result included.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -339,6 +339,12 @@
             },
             "detached": {
               "type": "boolean"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "wait_seconds": {
+              "type": "number"
             }
           },
           "required": [
@@ -535,7 +541,7 @@
       "type": "function",
       "function": {
         "name": "fastmesh1211_exec_stream",
-        "description": "Run a program collecting streamed output into a transcript.",
+        "description": "Run a program and collect streamed output. Events carry seq; with request_id a dropped stream resumes via after_seq=<last seq> without re-running.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -552,6 +558,12 @@
               "type": "string"
             },
             "timeout": {
+              "type": "integer"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "after_seq": {
               "type": "integer"
             }
           },
@@ -681,6 +693,79 @@
             }
           },
           "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_snapshot",
+        "description": "ONE-request desktop snapshot: system summary, visible windows, control state with epoch, foreground window, cursor, recent software events. Prefer over chaining system+windows+control_state+events. screenshot=true embeds a small JPEG base64.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "events": {
+              "type": "integer"
+            },
+            "screenshot": {
+              "type": "boolean"
+            },
+            "max_width": {
+              "type": "integer"
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_sequence",
+        "description": "Execute ordered input ops in ONE request: ops=[{op:move,x,y},{op:click,x,y},{op:drag,x1,y1,x2,y2},{op:scroll,x,y,amount},{op:key,keys},{op:type,text},{op:wait,seconds}]. All validated upfront; user takeover aborts remaining ops and reports stopped_at. Pass expected_epoch from snapshot time.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "ops": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "expected_epoch": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "ops"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_task_events",
+        "description": "Sequenced stream events of a task past after_seq (resume after a dropped stream; wait>0 blocks for the next event/finish).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string"
+            },
+            "after_seq": {
+              "type": "integer"
+            },
+            "wait": {
+              "type": "number"
+            },
+            "limit": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "task_id"
+          ]
         }
       }
     }

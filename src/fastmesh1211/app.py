@@ -19,6 +19,7 @@ from .files import router as files_router
 from .gui import router as gui_router
 from .screenshot import router as screenshot_router
 from .security import redact_query
+from .snapshot import router as snapshot_router
 from .system import router as system_router
 from .tasks import router as tasks_router
 from .uia import router as uia_router
@@ -77,18 +78,29 @@ class AuditAllowlistMiddleware:
                                     content=error_body(403, "forbidden"))
             await response(scope, receive, send)
             return
-        if path == "/health":
-            await self.app(scope, receive, send)
-            return
         t0 = time.time()
         query = scope.get("query_string", b"").decode("utf-8", "replace")
 
         async def send_wrapper(message):
             if message["type"] == "http.response.start":
-                logger.info(
-                    "audit ip=%s method=%s path=%s%s status=%d ms=%d",
-                    client, method, path, redact_query(query),
-                    message["status"], int((time.time() - t0) * 1000))
+                # Server-side processing time, so tunnel latency can
+                # be decomposed client-side (total - processing =
+                # network).  Cheap: one header, no body buffering.
+                ms = (time.time() - t0) * 1000
+                headers = [(k, v) for k, v in message.get("headers", [])
+                           if k.lower() not in
+                           (b"server-timing",
+                            b"x-fastmesh-processing-ms")]
+                headers.append((b"server-timing",
+                                f"app;dur={ms:.1f}".encode()))
+                headers.append((b"x-fastmesh-processing-ms",
+                                f"{ms:.1f}".encode()))
+                message = {**message, "headers": headers}
+                if path != "/health":
+                    logger.info(
+                        "audit ip=%s method=%s path=%s%s status=%d ms=%d",
+                        client, method, path, redact_query(query),
+                        message["status"], int(ms))
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
@@ -136,6 +148,7 @@ def create_app() -> FastAPI:
     app.include_router(files_router)
     app.include_router(system_router)
     app.include_router(screenshot_router)
+    app.include_router(snapshot_router)
     app.include_router(gui_router)
     app.include_router(uia_router)
     app.include_router(make_events_router())
