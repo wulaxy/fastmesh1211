@@ -55,6 +55,17 @@ def get_text() -> str | None:
         return None
 
 
+def sequence_number() -> int:
+    """GetClipboardSequenceNumber: increments on every clipboard
+    change, whoever made it. copy_reply uses it to prove the
+    clipboard is still exactly what its copy produced."""
+    try:
+        user32, _ = _apis()
+        return int(user32.GetClipboardSequenceNumber())
+    except Exception:
+        return 0
+
+
 def format_count() -> int:
     try:
         user32, _ = _apis()

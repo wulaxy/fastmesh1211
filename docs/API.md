@@ -144,6 +144,48 @@ the above. MCP uses the same client.
 (`/tasks/{id}` remains the exec-job route; protocol tasks live
 under `/protocol/` to avoid the clash.)
 
+## Intent lanes (0.10.32)
+
+Semantic capabilities with server-side risk lanes — state the
+intent, the PC does the deterministic local work (no micro-managing
+tiny steps over the tunnel). Classification is server-side from
+the capability registry + resolved context; the agent cannot
+downgrade itself, unknown intents are denied by default.
+
+- **L1** small reversible intents, **no task ceremony**:
+  `open_app_and_wait` (installed app by name — shortcut/App Paths,
+  no args, no arbitrary paths), `focus_window`, `wait_for`,
+  `observe_readonly`. Explicit task management, implicit operation
+  registration: each call auto-records an Operation execution on
+  the timeline with auto-verify evidence + structured diff
+  (foreground/windows before-after). Generic click/type are
+  **never** L1 — a click's meaning depends on context.
+- **L2** registered task required: `fill_form` (fields by
+  accessible name/automation_id, values read back verified,
+  ambiguity stops before any write, **never submits**),
+  `copy_reply` (clicks the copy button, returns full text;
+  clipboard sequence guard — previous clipboard restored only if
+  unchanged since the copy, otherwise refuse to overwrite),
+  `activate_element` (semantic invoke of a named element).
+- **L3** high-risk semantics (submit/pay/delete/send keywords in
+  params or in resolved element/field names) escalate: owner
+  confirmation bound to the exact params hash, expiring,
+  single-use. `POST /intent/confirmations {intent, params}` →
+  owner approves/denies **only in the local panel timeline**
+  (no HTTP approve route — the token holder cannot self-approve);
+  then `POST /intent` with `confirmation_id` + identical params.
+  Changed params → 409 `CONFIRMATION_PARAMS_CHANGED`; pending/
+  denied/expired/consumed → 409 with machine-readable code.
+
+- `GET /intent/capabilities` → registry (id/version/lane/
+  side_effects/timeout/verify_contract; ships with the version)
+- `POST /intent` `{intent, params, confirmation_id?}` →
+  `{lane, operation, result, evidence, result_dimensions}`
+- `POST /intent/confirmations` / `GET /intent/confirmations/{id}`
+
+Prefer intent lanes for small ops; fall back to generic ops
+(registered task) when no capability fits.
+
 ## Command execution
 
 - `POST /exec` `{program, args[], cwd, timeout, detached, request_id?,

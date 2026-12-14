@@ -369,7 +369,9 @@ class ProtocolStore:
                          evidence: dict | None = None,
                          transport: str = "ok",
                          would_reject: bool = False,
-                         rejected_unregistered: bool = False) -> dict:
+                         rejected_unregistered: bool = False,
+                         operation: dict | None = None,
+                         recon: bool = True) -> dict:
         """Attach an execution; auto-create temp task if unregistered
         (audit mode only — strict rejects before execution).
 
@@ -399,7 +401,11 @@ class ProtocolStore:
                 "would_reject": bool(would_reject),
                 "rejected_unregistered": bool(rejected_unregistered),
             }
-            if _needs_recon(ex):
+            if operation is not None:
+                # Intent-lane Operation record (0.10.32): explicit
+                # task management, implicit operation registration.
+                ex["operation"] = operation
+            if recon and _needs_recon(ex):
                 ex["reconciliation"] = {"state": "needed",
                                         "reason": _recon_reason(ex)}
             task["executions"].append(ex)
@@ -456,7 +462,9 @@ class ProtocolStore:
             totals = {"executions": 0, "rejected_unregistered": 0,
                       "would_reject": 0, "failed": 0,
                       "unconfirmed": 0, "pending_reconciliation": 0,
-                      "screenshots": 0, "tasks": len(self._tasks),
+                      "screenshots": 0, "intent_operations": 0,
+                      "intent_l1": 0, "intent_l3": 0,
+                      "tasks": len(self._tasks),
                       "open_tasks": 0}
             for task in self._tasks.values():
                 self._refresh_stale_locked(task)
@@ -485,6 +493,13 @@ class ProtocolStore:
                                "unknown"):
                         totals["unconfirmed"] += 1
                         row["unconfirmed"] += 1
+                    op = ex.get("operation") or {}
+                    if op:
+                        totals["intent_operations"] += 1
+                        if op.get("lane") == "L1":
+                            totals["intent_l1"] += 1
+                        if op.get("lane") == "L3":
+                            totals["intent_l3"] += 1
                     if ex.get("kind") == "screenshot":
                         totals["screenshots"] += 1
                         row["screenshots"] += 1

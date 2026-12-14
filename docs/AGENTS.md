@@ -52,6 +52,7 @@
 | 执行命令 / 查任务 | `POST /exec` · `POST /exec/stream`（NDJSON 实时输出） · `GET /tasks/{task_id}` |
 | 文件 | `POST /files/upload-raw` · `GET /files/download`（支持 Range 续传） · `GET /files/list` · `GET /files/stat` · 分片续传 `/files/upload-session/*` · zip 批量 `upload-archive` / `download-archive` |
 | 截图 | `POST /screenshot?format=jpeg&max_width=1280`（可裁剪、选显示器） |
+| 意图车道（小操作优先） | `POST /intent`（L1 open_app_and_wait/focus_window/wait_for/observe_readonly 免登记仪式，自动记 Operation+验证+diff；L2 fill_form 不提交/copy_reply 剪贴板守卫/activate_element 需任务；提交/支付/删除/发送语义升级 L3 面板确认绑定精确参数）· `GET /intent/capabilities` |
 | 窗口 | `GET /gui/windows` · `POST /gui/focus`（桌面状态在 `/snapshot` 的 `desktop_state` 里） |
 | 元素定位 | `GET /gui/elements` · `POST /gui/element/click` · `POST /gui/element/focus`（UI Automation，优先于坐标） |
 | 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` · `POST /gui/sequence`（有序批量，一次往返） |

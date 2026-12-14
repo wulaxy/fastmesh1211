@@ -149,6 +149,10 @@ def classify(method: str, path: str,
         return _spec(AGENT_TAKEOVER, gate=True, gui_input=True)
     if path in ("/gui/focus", "/gui/launch", "/gui/element/focus"):
         return _spec(DESKTOP, gate=True)
+    if path == "/intent":
+        # Intent lanes self-gate per capability (takeover check +
+        # serial inside the handler); bubble shows desktop work.
+        return _spec(DESKTOP, gate=False)
     if path == "/gui/clipboard":
         # Reading the clipboard does not fight the user; writing it
         # does (it can clobber what they just copied).

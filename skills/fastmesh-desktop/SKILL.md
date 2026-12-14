@@ -5,7 +5,14 @@ description: Observe and operate the owner's Windows desktop via FastMesh. Use f
 
 # FastMesh Desktop
 
-Loop: register task (`protocol_task` start) → observe structured
+Small ops: use `intent` lanes first — L1 open_app_and_wait /
+focus_window / wait_for / observe_readonly need no task ceremony
+(server auto-records Operation + verify + diff); L2 fill_form
+(never submits) / copy_reply (clipboard sequence guard) /
+activate_element need a task; submit/pay/delete/send semantics
+escalate L3 (owner panel confirmation, exact-params bound).
+Generic click/type are never L1.
+Loop for the rest: register task (`protocol_task` start) → observe structured
 first (`snapshot` include=elements; screenshot is fallback, it is
 the slowest step) → act with a postcondition (`verify={kind:...}`)
 → read `evidence.effect_status` → adjust or stop and report.
@@ -24,8 +31,9 @@ re-observe snapshot) — do_not_retry both, never retry-loop.
 - Default verification is on: launch waits for window, type checks
   control value, toggle checks property change. Plain `click`
   claims nothing unless you pass `verify`.
-- Reading a chat app's reply: scroll to the bottom of the reply,
-  click its copy button, read clipboard for the full text. Don't
-  select-all or read content off screenshots. Restore clipboard.
+- Reading a chat app's reply: `intent` copy_reply (scroll to the
+  reply bottom first if needed) — it clicks the copy button,
+  returns full text, restores clipboard only if unchanged.
+  Don't select-all or read content off screenshots.
 - Details: references/observe.md, references/interaction.md,
   references/wait-takeover.md, references/windows.md.

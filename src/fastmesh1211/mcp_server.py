@@ -159,6 +159,7 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "adapters": client.adapters,
         "wait_for": client.wait_for,
         "protocol_task": client.protocol_task,
+        "intent": client.intent,
         "timeline": client.timeline,
         "stats": client.stats,
         "text_read": client.text_read,
@@ -207,7 +208,8 @@ TOOL_DESCRIPTIONS = {
     "events": "Recent software events reported by hook adapters (e.g. Trae CN task finished / waiting for confirmation). since = last seen event id; filter by source/type.",
     "wait_event": "Long-poll for the next software event instead of polling screenshots. since=0 waits for the next event after the current latest; pass the last seen id to resume. Filter source='trae-cn', type='trae.task_stop' to wait for a Trae task to finish; 'trae.notification' also fires when it waits for user confirmation.",
     "adapters": "Hook adapters for local software: detected on this PC, enabled or not, and the event types they emit. Enable/disable in the FastMesh panel 监听 page.",
-    "protocol_task": "REQUIRED first: action=start (title) registers a task, auto-injected into writes; strict rejects unregistered (428). Subtask: start with parent_task_id+claimed_actor_id. update/complete/cancel/list/get; complete blocked (409) by open children or pending reconciliation. Read result{transport,execution,verification,task}; HTTP 200 is not success.",
+    "intent": "Intent lanes, prefer for small ops: open_app_and_wait|focus_window|wait_for|observe_readonly = L1, no task ceremony (server auto-records Operation+verify+diff); fill_form (never submits)|copy_reply (clipboard-guarded)|activate_element = L2, task required. Submit/pay/delete/send semantics escalate L3: owner panel confirmation bound to exact params. Generic click/type never L1.",
+    "protocol_task": "REQUIRED first (except L1 intents): action=start (title) registers a task, auto-injected into writes; strict rejects unregistered (428). Subtask: start with parent_task_id+claimed_actor_id. update/complete/cancel/list/get; complete blocked (409) by open children or pending reconciliation. Read result{transport,execution,verification,task}; HTTP 200 is not success.",
     "timeline": "Recent executions across protocol tasks with evidence + server-derived stats.",
     "stats": "Trusted server-derived counts: rejected unregistered, failed, unconfirmed, screenshots per task. No self-reported metrics, no scoring.",
     "text_read": "Read a UTF-8 text file (1MB cap) with sha256.",
@@ -222,7 +224,7 @@ TOOL_DESCRIPTIONS = {
 # Core = the observe/act loop.  Everything else is advanced and
 # only listed when explicitly opted in.
 CORE_TOOLS = (
-    "protocol_task", "snapshot", "screenshot", "elements",
+    "protocol_task", "intent", "snapshot", "screenshot", "elements",
     "element_click", "click", "type_text", "key", "sequence",
     "wait_for", "exec", "files_list", "text_read", "text_write",
     "window_action", "file_upload", "file_download",

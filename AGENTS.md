@@ -6,7 +6,13 @@
 - 看屏幕、点按钮、打字、窗口、被主人抢鼠标 → `skills/fastmesh-desktop/SKILL.md`
 - 执行命令、读写文件、传文件、进程 → `skills/fastmesh-host-io/SKILL.md`
 
-共同纪律：每个主人请求先 `protocol_task(action="start", title=...)`
+共同纪律：小操作优先意图车道（`intent` 工具）——L1
+open_app_and_wait/focus_window/wait_for/observe_readonly 免登记
+仪式，服务端自动记 Operation+验证+diff；L2 fill_form（不提交）/
+copy_reply（剪贴板守卫）/activate_element 需登记任务；提交/支付/
+删除/发送语义升级 L3，主人在面板确认、绑定精确参数。通用
+click/type 永远不是 L1。其余每个主人请求先
+`protocol_task(action="start", title=...)`
 登记任务（strict 准入下没登记的写操作会被执行前拒绝）；
 读四维 result，HTTP 200 不等于成功；结果未确认先核对再
 confirm/void，不盲重试；完成/取消时收尾。状态只报能证明的，

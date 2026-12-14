@@ -106,6 +106,11 @@ CAPABILITIES = {
     "condition_wait": True,
     "takeover_epoch": True,
     "event_cursor": True,
+    "intent_lanes": ["L1", "L2", "L3"],
+    "intent_capabilities": [
+        "open_app_and_wait", "focus_window", "wait_for",
+        "observe_readonly", "fill_form", "copy_reply",
+        "activate_element"],
 }
 
 

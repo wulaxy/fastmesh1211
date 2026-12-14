@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.10.32 - 2026-12-15
+
+- 意图车道：规范化让电脑用代码替 Agent 干确定性活，不再让
+  小操作走全流程。服务端按能力注册表+上下文分级，Agent
+  不能自降级；未知意图默认拒绝。
+- L1 小操作免登记仪式（open_app_and_wait 按应用名开已装
+  应用并本地等窗口、focus_window、wait_for、
+  observe_readonly）：显式任务管理、隐式操作登记——每次
+  自动记 Operation 执行记录，带自动验证与结构化 diff。
+  通用 click/type 永远不是 L1（点击含义看上下文）。
+  L1 开应用不带参数、不收任意路径，防 exec 绕过准入。
+- L2 受限写入（需登记任务）：fill_form 按可访问名/
+  automation_id 填字段、读回验证、歧义停、永不提交；
+  copy_reply 点复制按钮拿全文，剪贴板序列号守卫——复制后
+  剪贴板被改过就拒绝覆盖恢复；activate_element 语义
+  激活命名元素。
+- L3 高风险闭环：submit/pay/delete/send 等语义（参数或
+  解析出的元素/字段名）升级，确认绑定精确参数哈希、过期、
+  单次使用；Agent 建确认请求，主人只在本地面板时间线
+  批准/拒绝——没有 HTTP 批准接口，Token 持有者不能自批。
+  参数变了必须重新确认。
+- SDK/MCP/skills/AgentKit 同步：小操作优先 intent 工具；
+  能力注册表随服务版本走（GET /intent/capabilities）。
+
 ## 0.10.31 - 2026-12-15
 
 - SDK 自动注入：Python 客户端自动带任务标识、自动生成

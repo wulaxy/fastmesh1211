@@ -41,7 +41,15 @@ Responses carry `X-FastMesh-Processing-Ms` (server time) and
 
 ## Operation protocol (mandatory)
 
-Register one task per owner request first:
+Small ops first: prefer intent lanes (`intent` MCP tool /
+`POST /intent`). L1 (open_app_and_wait, focus_window, wait_for,
+observe_readonly) needs no task ceremony — the server
+auto-registers an Operation record with verify + diff. L2
+(fill_form never submits, copy_reply clipboard-guarded,
+activate_element) needs a task; submit/pay/delete/send semantics
+escalate to L3 owner panel confirmation bound to exact params.
+Generic click/type are never L1. For everything else, register
+one task per owner request first:
 `POST /protocol/tasks {title}` (MCP: `protocol_task` start), pass
 `X-FastMesh-Task: <id>` on writes (client/MCP do it automatically
 after start), complete/cancel at the end. Strict admission

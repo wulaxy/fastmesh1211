@@ -17,6 +17,7 @@ from .errors import error_body
 from .events import make_router as make_events_router
 from .files import router as files_router
 from .gui import router as gui_router
+from .intent import router as intent_router
 from .protocol import ProtocolMiddleware
 from .protocol import router as protocol_router
 from .screenshot import router as screenshot_router
@@ -157,6 +158,7 @@ def create_app() -> FastAPI:
     app.include_router(uia_router)
     app.include_router(wait_router)
     app.include_router(protocol_router)
+    app.include_router(intent_router)
     app.include_router(make_events_router())
     app.include_router(make_adapters_router())
     return app

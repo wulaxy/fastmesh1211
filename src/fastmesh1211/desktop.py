@@ -205,11 +205,34 @@ class PanelApi:
         return {**result, **self.get_listeners()}
 
     def get_timeline(self, limit: int = 100) -> dict:
+        from .intent import ConfirmationStore
         from .protocol import ProtocolStore
         store = ProtocolStore(data_dir=settings.data_dir)
+        confirmations = ConfirmationStore(
+            data_dir=settings.data_dir)
         return {"tasks": store.list_tasks(30),
                 "executions": store.timeline(limit),
-                "stats": store.stats()}
+                "stats": store.stats(),
+                "confirmations": confirmations.list_pending()}
+
+    def decide_confirmation(self, confirmation_id: str,
+                            approve: bool) -> dict:
+        """Owner-only L3 decision. This local panel bridge is the
+        ONLY approval path — there is no HTTP approve route, so
+        the token holder cannot approve its own high-risk action.
+        Confirmation is bound to the exact params hash shown."""
+        from .intent import ConfirmationStore
+        store = ConfirmationStore(data_dir=settings.data_dir)
+        try:
+            item = store.decide(confirmation_id, bool(approve))
+        except Exception as exc:
+            detail = getattr(exc, "detail", None)
+            return {"ok": False,
+                    "error": str(detail or exc)}
+        if item is None:
+            return {"ok": False, "error": "confirmation not found"}
+        return {"ok": True, "confirmation": item,
+                **self.get_timeline(100)}
 
     def get_log(self) -> str:
         return control.tail_log(settings, lines=500)
@@ -962,6 +985,7 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
    <div class="sect-head"><h2>任务与执行</h2>
     <button class="btn ghost small" onclick="loadTimeline()">刷新</button></div>
    <div id="timeline-stats" class="hint"></div>
+   <div id="confirm-list"></div>
    <div id="timeline-list"><div class="ev-empty">加载中…</div></div>
   </div>
   <p class="hint">只记录电脑能证明的：任务、执行、效果证据。状态未知表示一段时间没收到 Agent 的下一步，不代表它离线。</p>
@@ -1144,7 +1168,15 @@ async function loadTimeline(){
 function renderTimeline(r){
   const st=r.stats&&r.stats.totals;
   const se=document.getElementById('timeline-stats');
-  if(se&&st)se.textContent='服务端统计：执行 '+st.executions+' · 未登记被拒 '+st.rejected_unregistered+' · 失败 '+st.failed+' · 未确认 '+st.unconfirmed+' · 待核对 '+st.pending_reconciliation+' · 截图 '+st.screenshots+'（电脑记录，非 Agent 自报）';
+  if(se&&st)se.textContent='服务端统计：执行 '+st.executions+' · 未登记被拒 '+st.rejected_unregistered+' · 失败 '+st.failed+' · 未确认 '+st.unconfirmed+' · 待核对 '+st.pending_reconciliation+' · 截图 '+st.screenshots+' · 意图操作 '+(st.intent_operations||0)+'（L1 '+(st.intent_l1||0)+'）'+'（电脑记录，非 Agent 自报）';
+  const cl=document.getElementById('confirm-list');
+  if(cl){const pending=r.confirmations||[];
+   cl.innerHTML=pending.length?pending.map(c=>
+    '<div class="ev"><span class="etype">待你确认（高风险）</span>'+
+    '<span class="ecwd">'+esc(c.summary)+' · '+Math.ceil(c.expires_in_seconds)+' 秒内有效'+
+    ' <button class="btn small" onclick="decideConfirm(\''+c.id+'\',true)">批准</button>'+
+    ' <button class="btn ghost small" onclick="decideConfirm(\''+c.id+'\',false)">拒绝</button></span></div>').join('')
+    :'';}
   const el=document.getElementById('timeline-list');
   if(!r.executions.length){el.innerHTML='<div class="ev-empty">暂无执行记录。Agent 操作电脑后会出现在这里。</div>';return;}
   el.innerHTML=r.executions.map(e=>{
@@ -1263,6 +1295,10 @@ async function setAutostart(el){const r=await api().set_autostart(el.checked);
 async function setAdmission(el){const r=await api().set_admission(el.checked);
  if(r.ok)toast(el.checked?'严格准入已开启':'已切到审计模式（只记录不拒绝）');
  else{el.checked=!el.checked;toast('设置失败',true);}}
+async function decideConfirm(id,approve){
+ const r=await api().decide_confirmation(id,approve);
+ if(r.ok){renderTimeline(r);toast(approve?'已批准，Agent 可执行这一次':'已拒绝');}
+ else toast('操作失败'+(r.error?'：'+r.error:''),true);}
 async function reconcileExec(taskId,execId,action){
  const r=await api().reconcile_execution(taskId,execId,action);
  if(r.ok){renderTimeline(r);toast(action==='confirm'?'已确认生效':'已作废');}

@@ -708,6 +708,83 @@ class FastMesh1211Client:
         return _TaskScope(self, out["task"]["id"],
                           parent_task_id)
 
+    # ------------------------------------------ intent lanes
+    def capabilities(self):
+        """Intent capability registry (lane/side-effects/verify
+        contract per capability; ships with service version)."""
+        return self.request("GET", "/intent/capabilities")
+
+    def intent(self, capability: str, params: dict | None = None,
+               confirmation_id: str | None = None,
+               request_id: str | None = None):
+        """Run a semantic intent. L1 (open_app_and_wait/
+        focus_window/wait_for/observe_readonly) needs no task
+        ceremony — the server auto-registers an Operation record.
+        L2/L3 need the current protocol task (auto-injected);
+        L3 also needs an owner-approved confirmation_id bound to
+        the exact params. Prefer this over micro-managing generic
+        click/type for small ops; generic click/type are never L1."""
+        body = {"intent": capability, "params": params or {}}
+        if confirmation_id:
+            body["confirmation_id"] = confirmation_id
+        if request_id:
+            body["request_id"] = request_id
+        return self.request("POST", "/intent", body,
+                            timeout=max(self.timeout, 180))
+
+    def open_app_and_wait(self, app: str, timeout: float = 15,
+                          wait_title_contains: str | None = None):
+        return self.intent("open_app_and_wait", {
+            "app": app, "timeout": timeout,
+            "wait_title_contains": wait_title_contains})
+
+    def focus_window_intent(self, **criteria):
+        return self.intent("focus_window", criteria)
+
+    def observe_readonly(self, scope: str = "snapshot", **params):
+        return self.intent("observe_readonly",
+                           {"scope": scope, **params})
+
+    def fill_form(self, fields: list, window: dict | None = None,
+                  confirmation_id: str | None = None):
+        """Fill named fields, verify values, never submit.
+        High-risk field semantics escalate to L3 confirmation."""
+        return self.intent("fill_form",
+                           {"fields": fields, "window": window or {}},
+                           confirmation_id=confirmation_id)
+
+    def copy_reply(self, window: dict | None = None,
+                   button: dict | None = None, restore: bool = True,
+                   scroll_to_bottom: bool = False):
+        """Click the reply copy button, return full text; previous
+        clipboard restored only if unchanged since the copy."""
+        return self.intent("copy_reply", {
+            "window": window or {}, "button": button or {},
+            "restore": restore,
+            "scroll_to_bottom": scroll_to_bottom})
+
+    def activate_element(self, element: dict,
+                         window: dict | None = None,
+                         confirmation_id: str | None = None,
+                         verify: dict | None = None):
+        return self.intent("activate_element", {
+            "element": element, "window": window or {},
+            "verify": verify}, confirmation_id=confirmation_id)
+
+    def create_confirmation(self, capability: str, params: dict,
+                            ttl_seconds: float = 180):
+        """Request owner confirmation for an L3 intent. Approval
+        happens only in the owner's panel; poll
+        confirmation_status, then intent(..., confirmation_id)
+        with the EXACT same params."""
+        return self.request("POST", "/intent/confirmations", {
+            "intent": capability, "params": params,
+            "ttl_seconds": ttl_seconds})
+
+    def confirmation_status(self, confirmation_id: str):
+        return self.request(
+            "GET", f"/intent/confirmations/{confirmation_id}")
+
     def window_action(self, hwnd: int, action: str, **kwargs):
         return self.request("POST", "/gui/window-action",
                             {"hwnd": hwnd, "action": action, **kwargs})

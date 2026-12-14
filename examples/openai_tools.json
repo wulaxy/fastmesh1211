@@ -898,6 +898,18 @@
           "required": []
         }
       }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_intent",
+        "description": "Intent lanes, prefer for small ops: open_app_and_wait|focus_window|wait_for|observe_readonly = L1, no task ceremony (server auto-records Operation+verify+diff); fill_form (never submits)|copy_reply (clipboard-guarded)|activate_element = L2, task required. Submit/pay/delete/send semantics escalate L3: owner panel confirmation bound to exact params. Generic click/type never L1.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
     }
   ]
 }
