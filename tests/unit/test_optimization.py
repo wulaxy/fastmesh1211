@@ -89,7 +89,7 @@ def _api_doc_endpoints() -> set[tuple[str, str]]:
     text = (ROOT / "docs/API.md").read_text(encoding="utf-8")
     found = set()
     for method, path in re.findall(
-            r"`(GET|POST|DELETE|PUT) (/[^`?\s]*)", text):
+            r"`(GET|POST|DELETE|PUT|PATCH) (/[^`?\s]*)", text):
         path = re.sub(r"\{[^}]+\}", "{}", path)
         found.add((method, path))
     # Combined line: POST /gui/element/click / POST /gui/element/focus

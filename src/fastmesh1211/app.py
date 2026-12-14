@@ -17,6 +17,8 @@ from .errors import error_body
 from .events import make_router as make_events_router
 from .files import router as files_router
 from .gui import router as gui_router
+from .protocol import ProtocolMiddleware
+from .protocol import router as protocol_router
 from .screenshot import router as screenshot_router
 from .security import redact_query
 from .snapshot import router as snapshot_router
@@ -138,6 +140,7 @@ def create_app() -> FastAPI:
 
     # Outermost: sees allowlist 403s too, and tracks each request
     # until its response body has fully streamed (bubble state).
+    app.add_middleware(ProtocolMiddleware)
     app.add_middleware(ActivityMiddleware)
 
     @app.get("/health")
@@ -153,6 +156,7 @@ def create_app() -> FastAPI:
     app.include_router(gui_router)
     app.include_router(uia_router)
     app.include_router(wait_router)
+    app.include_router(protocol_router)
     app.include_router(make_events_router())
     app.include_router(make_adapters_router())
     return app

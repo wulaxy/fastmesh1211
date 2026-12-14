@@ -44,6 +44,29 @@ handshake round trip (measured ~0.5s) on top of the request itself.
   Returns `{met, timed_out, waited_ms, window|element|events|control,
   state}`; timeout ≤120s.
 
+## Operation protocol (Task / Execution / Evidence)
+
+No Session, no heartbeat: state shown is only what the host can
+prove. Register a task, pass its id as `X-FastMesh-Task` header on
+write calls; a write without one auto-creates a one-shot
+"未登记操作" task on the timeline (never merged). Agent activity
+notes are timestamped hints, not authoritative state; a task with
+no activity for the stale threshold (default 120s) becomes
+`stale` — not offline, control is not released. Write responses
+gain `protocol_task_id` + `execution_id`.
+
+- `POST /protocol/tasks` `{title, activity_note?}` → task
+- `GET /protocol/tasks?limit=` → recent tasks
+- `GET /protocol/tasks/{task_id}` → task with executions+evidence
+- `PATCH /protocol/tasks/{task_id}` `{status?, activity_note?, title?}`
+- `POST /protocol/tasks/{task_id}/update` same as PATCH
+- `POST /protocol/tasks/{task_id}/complete` → status completed
+- `POST /protocol/tasks/{task_id}/cancel` → status cancelled
+- `GET /timeline?limit=` → recent executions across tasks
+
+(`/tasks/{id}` remains the exec-job route; protocol tasks live
+under `/protocol/` to avoid the clash.)
+
 ## Command execution
 
 - `POST /exec` `{program, args[], cwd, timeout, detached, request_id?,
