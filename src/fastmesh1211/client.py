@@ -318,22 +318,41 @@ class FastMesh1211Client:
         return conn, resp
 
     def health(self): return self.request("GET", "/health", timeout=min(self.timeout, 30))
-    def state(self): return self.request("GET", "/gui/state", timeout=min(self.timeout, 30))
+    def state(self):
+        """Desktop state from /snapshot (GET /gui/state was folded
+        into snapshot.desktop_state in 0.10.28)."""
+        snap = self.snapshot(events=0)
+        out = dict(snap.get("desktop_state") or {})
+        out["control"] = snap.get("control")
+        out["monitors"] = snap.get("monitors")
+        return out
     def windows(self): return self.request("GET", "/gui/windows", timeout=min(self.timeout, 30))
     def screen(self): return self.request("GET", "/gui/screen", timeout=min(self.timeout, 30))
     def system(self): return self.request("GET", "/system", timeout=min(self.timeout, 30))
-    def snapshot(self, events: int = 5, screenshot: bool = False, max_width: int = 1280):
-        """System+windows+control(epoch)+recent events in ONE request."""
-        query = urllib.parse.urlencode(
-            {"events": events, "screenshot": int(screenshot),
-             "max_width": max_width})
+    def snapshot(self, events: int = 5, screenshot: bool = False, max_width: int = 1280, include: str | list | None = None, elements_depth: int = 6, elements_max: int = 300):
+        """System+windows+control(epoch)+desktop_state+recent events
+        in ONE request.  include="elements,screenshot" (or a list)
+        adds the foreground UIA tree / small JPEG atomically."""
+        params = {"events": events, "screenshot": int(screenshot),
+                  "max_width": max_width,
+                  "elements_depth": elements_depth,
+                  "elements_max": elements_max}
+        if include:
+            params["include"] = (",".join(include)
+                                 if isinstance(include, (list, tuple))
+                                 else include)
+        query = urllib.parse.urlencode(params)
         return self.request("GET", f"/snapshot?{query}",
                             timeout=min(self.timeout, 60))
-    def sequence(self, ops: list, expected_epoch: int | None = None):
-        """Ordered input ops in one request; see POST /gui/sequence."""
+    def sequence(self, ops: list, expected_epoch: int | None = None, request_id: str | None = None):
+        """Ordered input ops in one request; see POST /gui/sequence.
+        request_id makes retries safe (original outcome returned,
+        ops never re-run; interrupted/unknown reported honestly)."""
         body = {"ops": ops}
         if expected_epoch is not None:
             body["expected_epoch"] = expected_epoch
+        if request_id is not None:
+            body["request_id"] = request_id
         return self.request("POST", "/gui/sequence", body,
                             timeout=max(self.timeout, 180))
     def focus(self, **kwargs): return self.request("POST", "/gui/focus", kwargs)
@@ -349,8 +368,14 @@ class FastMesh1211Client:
         return self.request("POST", "/gui/type", {"text": text, "expected_epoch": expected_epoch})
     def key(self, *keys: str, expected_epoch: int | None = None):
         return self.request("POST", "/gui/key", {"keys": list(keys), "expected_epoch": expected_epoch})
-    def launch(self, program: str, args: list[str] | None = None, wait_title_contains: str | None = None, timeout: float = 15):
-        return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout}, timeout=max(self.timeout, timeout + 30))
+    def launch(self, program: str, args: list[str] | None = None, wait_title_contains: str | None = None, timeout: float = 15, request_id: str | None = None, expected_epoch: int | None = None):
+        return self.request("POST", "/gui/launch", {"program": program, "args": args or [], "wait_title_contains": wait_title_contains, "timeout": timeout, "request_id": request_id, "expected_epoch": expected_epoch}, timeout=max(self.timeout, timeout + 30))
+    def wait_for(self, condition: dict, timeout: float = 30):
+        """Long-poll a desktop condition (window/element/event/
+        control_state) server-side; see POST /wait."""
+        return self.request("POST", "/wait",
+                            {"condition": condition, "timeout": timeout},
+                            timeout=max(self.timeout, timeout + 30))
     def control_state(self): return self.request("GET", "/gui/control-state", timeout=min(self.timeout, 30))
     def request_resume(self, reason: str = ""):
         return self.request("POST", "/gui/request-resume",

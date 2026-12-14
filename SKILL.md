@@ -32,13 +32,17 @@ First call, always: `GET /health` → `{"status":"ok"}`. Then
 control state with `epoch`, foreground window, cursor and recent
 software events in ONE round trip (each tunnel request costs
 ~0.3-0.7s; a fresh connection adds ~0.5s handshake, so reuse one
-keep-alive connection). `?screenshot=1` embeds a small JPEG.
+keep-alive connection). `?include=elements,screenshot` adds the
+foreground UIA tree + a small JPEG in the same request — the whole
+observe step in one round trip. `desktop_state.state` tells you
+locked/secure-desktop; `capabilities` lists feature flags.
 Responses carry `X-FastMesh-Processing-Ms` (server time) and
 `X-FastMesh-Control-Epoch` headers.
 
 ## GUI workflow (mandatory order)
 
-1. `GET /gui/state` — if `locked` or `secure_desktop_or_unavailable`
+1. `GET /snapshot` — if `desktop_state.state` is `locked` or
+   `secure_desktop_or_unavailable`
    (UAC prompt / lock screen), **stop and ask the user** to unlock or
    confirm. Never try to bypass UAC, the lock screen, or an elevated
    foreground window (Windows UIPI blocks input by design).
@@ -66,6 +70,12 @@ Responses carry `X-FastMesh-Processing-Ms` (server time) and
    snapshot/screenshot time) on GUI ops: after a takeover/resume the
    epoch moves and stale ops get `409 STALE_EPOCH` instead of acting
    on outdated coordinates — re-screenshot and re-confirm then.
+   GUI ops are serialised server-side (concurrent ones queue, then
+   `409 GUI_BUSY`). `sequence`/`launch` accept `request_id`: a retry
+   returns the original outcome (done/interrupted/unknown) and never
+   re-runs; `unknown` = service died mid-op, re-screenshot before
+   deciding. To wait for a window/element/event/control change use
+   ONE `POST /wait` long-poll, never a polling loop.
 7. Restore what you changed: refocus the user's previous window, close
    test windows you opened, restore clipboard content you overwrote.
 

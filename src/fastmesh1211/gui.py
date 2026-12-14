@@ -22,6 +22,8 @@ from .activity import (
 )
 from .activity import manager as activity
 from .core import logger
+from .lifecycle import deduped_response, gui_serial
+from .lifecycle import registry as gui_ops
 from .screenshot import _monitors
 from .security import redact_args, require_token
 from .windows import (
@@ -35,7 +37,12 @@ from .windows import (
 router = APIRouter()
 AUTH = [Depends(require_token)]
 # GUI-mutating routes: auth first, then the user-takeover lock gate.
-GATED = [Depends(require_token), Depends(require_agent_control)]
+# Serial scheduler between auth and the takeover gate: one GUI
+# mutation at a time (others queue, then 409 GUI_BUSY), and the
+# takeover check runs after queueing so a request that waited while
+# the user grabbed the mouse still gets its 423.
+GATED = [Depends(require_token), Depends(gui_serial),
+         Depends(require_agent_control)]
 
 
 def _takeover_http(**extra) -> HTTPException:
@@ -123,7 +130,6 @@ class GuiClick(BaseModel):
     x: int
     y: int
     button: str = "left"
-    expected_epoch: int | None = None
     clicks: int = 1
     expected_epoch: int | None = None
 
@@ -143,6 +149,11 @@ class GuiFocus(BaseModel):
     hwnd: int | None = None
     title_contains: str | None = None
     process: str | None = None
+    # HWND-reuse guard: when acting on a remembered hwnd, pass the
+    # pid/process seen with it; a recycled hwnd now owned by another
+    # process is a 409 instead of focusing the wrong window.
+    expected_pid: int | None = None
+    expected_process: str | None = None
     expected_epoch: int | None = None
 
 
@@ -161,6 +172,7 @@ class GuiDrag(BaseModel):
     y2: int
     duration: float = 0.5
     button: str = "left"
+    expected_epoch: int | None = None
 
 
 class GuiClipboard(BaseModel):
@@ -174,6 +186,9 @@ class GuiLaunch(BaseModel):
     wait_title_contains: str | None = None
     timeout: float = 15
     expected_epoch: int | None = None
+    # Idempotency: same id+payload returns the original launch
+    # record instead of starting a second copy.
+    request_id: str | None = None
 
 
 @router.get("/gui/screen", dependencies=AUTH)
@@ -218,6 +233,7 @@ def gui_type(req: GuiType):
         typed = win_input.type_unicode_abortable(
             req.text, should_abort=activity.is_locked)
     except InterruptedError as exc:
+        win_input.release_modifiers()
         logger.info("gui type aborted by user takeover chars_typed=%d",
                     getattr(exc, "chars_typed", 0))
         raise _takeover_http(
@@ -287,6 +303,18 @@ def gui_focus(req: GuiFocus):
         match = pool[0] if pool else None
     if match is None:
         raise HTTPException(status_code=404, detail="window not found")
+    if req.hwnd is not None and (
+            (req.expected_pid is not None
+             and match["pid"] != req.expected_pid)
+            or (req.expected_process
+                and match["process"].lower()
+                != req.expected_process.lower())):
+        raise HTTPException(status_code=409, detail={
+            "ok": False, "code": "HWND_REUSED",
+            "message": "hwnd now belongs to a different process",
+            "instruction": "窗口句柄已被回收复用，重新 snapshot/windows "
+                           "确认目标窗口后再操作。",
+            "window": match})
     achieved = activate_window(match["hwnd"])
     info = window_info(match["hwnd"])
     logger.info("gui focus hwnd=%d title=%r process=%s foreground=%s",
@@ -373,6 +401,25 @@ def gui_clipboard_set(req: GuiClipboard):
 @router.post("/gui/launch", dependencies=GATED)
 def gui_launch(req: GuiLaunch):
     activity.check_epoch(req.expected_epoch)
+    record, created = gui_ops.begin("launch", req.request_id, {
+        "program": req.program, "args": req.args,
+        "wait_title_contains": req.wait_title_contains})
+    if not created:
+        return deduped_response(record)
+    try:
+        result = _gui_launch(req)
+    except HTTPException as exc:
+        gui_ops.finish(req.request_id, "failed", error=str(exc.detail))
+        raise
+    gui_ops.finish(req.request_id, "done", result={
+        k: result.get(k) for k in ("pid", "found", "window", "waited_ms")})
+    if req.request_id:
+        result = {**result, "request_id": req.request_id,
+                  "deduplicated": False, "status": "done"}
+    return result
+
+
+def _gui_launch(req: GuiLaunch):
     if not req.program.strip():
         raise HTTPException(status_code=400,
                             detail="program must not be empty")
@@ -419,8 +466,16 @@ def gui_launch(req: GuiLaunch):
                         "window": found, "waited_ms": waited_ms})
 
 
-@router.get("/gui/state", dependencies=AUTH)
-def gui_state():
+def desktop_state() -> dict:
+    """Input-desktop state (normal/locked/secure desktop).
+
+    Was GET /gui/state until 0.10.28; folded into /snapshot as
+    ``desktop_state`` — one state view, not three overlapping ones.
+    """
+    if not hasattr(ctypes, "windll"):
+        return {"state": "unknown", "detail": "not Windows",
+                "desktop_name": None, "foreground_window": None,
+                "screen": None}
     user32 = ctypes.windll.user32
     desktop_name, err = input_desktop_name()
     fg_hwnd = int(user32.GetForegroundWindow() or 0)
@@ -451,9 +506,9 @@ def gui_state():
         screen = None
     logger.info("gui state state=%s desktop=%s foreground_process=%s",
                 state, desktop_name, fg_process)
-    return {"state": state, "detail": detail, "desktop_name": desktop_name,
-            "foreground_window": foreground, "screen": screen,
-            "monitors": _monitors()}
+    return {"state": state, "detail": detail,
+            "desktop_name": desktop_name,
+            "foreground_window": foreground, "screen": screen}
 
 
 class RequestResumeBody(BaseModel):
@@ -500,6 +555,9 @@ def gui_wait_resume(timeout: float = Query(default=30.0)):
 class GuiSequence(BaseModel):
     ops: list[dict]
     expected_epoch: int | None = None
+    # Idempotency: same id+payload returns the original outcome
+    # (done/interrupted/unknown) instead of re-running the ops.
+    request_id: str | None = None
 
 
 _SEQUENCE_OPS = ("move", "click", "drag", "scroll", "key", "type", "wait")
@@ -671,41 +729,74 @@ def gui_sequence(req: GuiSequence):
     covers the whole sequence."""
     activity.check_epoch(req.expected_epoch)
     ops = _validate_sequence(req.ops)
+    record, created = gui_ops.begin(
+        "sequence", req.request_id, {"ops": ops})
+    if not created:
+        return deduped_response(record)
+    try:
+        return _run_sequence(req, ops)
+    finally:
+        # A chord interrupted mid-press must not leave modifiers
+        # logically down for the user or the next operation.
+        win_input.release_modifiers()
+
+
+def _run_sequence(req: GuiSequence, ops: list[dict]) -> dict:
     results = []
     for i, op in enumerate(ops):
         if activity.is_locked():
             logger.info("gui sequence aborted by takeover at op %d/%d",
                         i, len(ops))
-            return {
+            out = {
                 "ok": False, "code": "USER_TAKEOVER",
                 "instruction": USER_TAKEOVER_INSTRUCTION,
                 "completed": len(results), "stopped_at": i,
                 "results": results, "state": fresh_state(),
             }
+            gui_ops.finish(req.request_id, "interrupted", result={
+                k: out[k] for k in ("completed", "stopped_at", "results")})
+            return out
         try:
             detail = _run_sequence_op(op)
         except InterruptedError:
             logger.info("gui sequence interrupted by takeover at op %d/%d",
                         i, len(ops))
-            return {
+            out = {
                 "ok": False, "code": "USER_TAKEOVER",
                 "instruction": USER_TAKEOVER_INSTRUCTION,
                 "completed": len(results), "stopped_at": i,
                 "results": results, "state": fresh_state(),
             }
+            gui_ops.finish(req.request_id, "interrupted", result={
+                k: out[k] for k in ("completed", "stopped_at", "results")})
+            return out
         except HTTPException as exc:
             results.append({"index": i, "op": op["op"], "ok": False,
                             "error": str(exc.detail)})
-            return {"ok": False, "code": "OP_FAILED",
-                    "completed": len(results) - 1, "stopped_at": i,
-                    "results": results, "state": fresh_state()}
+            out = {"ok": False, "code": "OP_FAILED",
+                   "completed": len(results) - 1, "stopped_at": i,
+                   "results": results, "state": fresh_state()}
+            gui_ops.finish(req.request_id, "failed", result={
+                k: out[k] for k in ("completed", "stopped_at", "results")},
+                error=str(exc.detail))
+            return out
         except Exception as exc:
             results.append({"index": i, "op": op["op"], "ok": False,
                             "error": f"input failed: {exc}"})
-            return {"ok": False, "code": "OP_FAILED",
-                    "completed": len(results) - 1, "stopped_at": i,
-                    "results": results, "state": fresh_state()}
+            out = {"ok": False, "code": "OP_FAILED",
+                   "completed": len(results) - 1, "stopped_at": i,
+                   "results": results, "state": fresh_state()}
+            gui_ops.finish(req.request_id, "failed", result={
+                k: out[k] for k in ("completed", "stopped_at", "results")},
+                error=f"input failed: {exc}")
+            return out
         results.append({"index": i, "op": op["op"], "ok": True, **detail})
     logger.info("gui sequence done ops=%d", len(ops))
-    return {"ok": True, "completed": len(results), "stopped_at": None,
-            "results": results, "state": fresh_state()}
+    out = {"ok": True, "completed": len(results), "stopped_at": None,
+           "results": results, "state": fresh_state()}
+    gui_ops.finish(req.request_id, "done", result={
+        k: out[k] for k in ("completed", "stopped_at", "results")})
+    if req.request_id:
+        out = {**out, "request_id": req.request_id,
+               "deduplicated": False, "status": "done"}
+    return out

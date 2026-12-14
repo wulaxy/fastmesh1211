@@ -768,6 +768,28 @@
           ]
         }
       }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_wait_for",
+        "description": "Long-poll a desktop condition server-side: window_exists/window_gone/window_title/element_exists/event/control_state. Returns met or timed_out.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "condition": {
+              "type": "object"
+            },
+            "timeout": {
+              "type": "number",
+              "default": 30
+            }
+          },
+          "required": [
+            "condition"
+          ]
+        }
+      }
     }
   ]
 }

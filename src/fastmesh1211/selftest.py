@@ -145,7 +145,20 @@ def _check_roundtrip() -> str:
     if tasks._payload_hash(req) != tasks._payload_hash(
             tasks.ExecRequest(program="x", request_id="other")):
         raise RuntimeError("exec payload hash not stable")
-    return "snapshot + sequence + epoch + dedupe hash ok"
+    # 0.10.28: wait route, lifecycle registry, MCP core grouping.
+    from . import lifecycle, mcp_server, waitcond
+
+    if classify("POST", "/wait") is None:
+        raise RuntimeError("wait classification missing")
+    if not hasattr(waitcond, "wait_for"):
+        raise RuntimeError("condition wait missing")
+    if lifecycle.payload_hash("sequence", {"ops": []}) != \
+            lifecycle.payload_hash("sequence", {"ops": []}):
+        raise RuntimeError("gui payload hash not stable")
+    if "snapshot" not in mcp_server.CORE_TOOLS or \
+            "adapters" in mcp_server.CORE_TOOLS:
+        raise RuntimeError("MCP core grouping broken")
+    return "snapshot + sequence + epoch + dedupe + wait + mcp core ok"
 
 
 def _check_icon() -> str:

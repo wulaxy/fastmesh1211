@@ -21,6 +21,7 @@ from . import win_input
 from .activity import manager as activity
 from .activity import require_agent_control
 from .core import logger
+from .lifecycle import gui_serial
 from .security import require_token
 from .windows import enum_windows, window_info
 
@@ -280,6 +281,9 @@ def gui_elements(
 
 class ElementAction(BaseModel):
     hwnd: int | None = None
+    # HWND-reuse guard, same as /gui/focus.
+    expected_pid: int | None = None
+    expected_process: str | None = None
     title_contains: str | None = None
     process: str | None = None
     name: str | None = None
@@ -298,6 +302,18 @@ def _find_element(req: ElementAction):
             detail="provide name, automation_id or control_type")
     auto = _load_uia()
     window = _resolve_window(req.hwnd, req.title_contains, req.process)
+    if req.hwnd is not None and (
+            (req.expected_pid is not None
+             and window["pid"] != req.expected_pid)
+            or (req.expected_process
+                and window["process"].lower()
+                != req.expected_process.lower())):
+        raise HTTPException(status_code=409, detail={
+            "ok": False, "code": "HWND_REUSED",
+            "message": "hwnd now belongs to a different process",
+            "instruction": "窗口句柄已被回收复用，重新 snapshot/windows "
+                           "确认目标窗口后再操作。",
+            "window": window})
     root = _root_control(auto, window)
     pairs, _ = walk_elements(
         root,
@@ -342,7 +358,7 @@ def _try_patterns(control, names: tuple[str, ...]) -> str | None:
 
 
 @router.post("/gui/element/click",
-             dependencies=[Depends(require_token),
+             dependencies=[Depends(require_token), Depends(gui_serial),
                            Depends(require_agent_control)])
 def gui_element_click(req: ElementAction):
     activity.check_epoch(req.expected_epoch)
@@ -371,7 +387,7 @@ def gui_element_click(req: ElementAction):
 
 
 @router.post("/gui/element/focus",
-             dependencies=[Depends(require_token),
+             dependencies=[Depends(require_token), Depends(gui_serial),
                            Depends(require_agent_control)])
 def gui_element_focus(req: ElementAction):
     activity.check_epoch(req.expected_epoch)
@@ -387,3 +403,40 @@ def gui_element_focus(req: ElementAction):
     from .gui import fresh_state
     return {"window": window, "element": info, "focused": True,
             "state": fresh_state()}
+
+
+def foreground_elements(max_depth: int = 6,
+                        max_elements: int = 300) -> dict:
+    """Lean UIA tree of the foreground window for /snapshot
+    include=elements and the element_exists wait condition.
+    Never raises: snapshot must stay one reliable round trip, so
+    failures come back as {available: False, error: ...}."""
+    try:
+        auto = _load_uia()
+        import ctypes as _ctypes
+        hwnd = int(_ctypes.windll.user32.GetForegroundWindow() or 0)
+        if not hwnd:
+            return {"available": False, "error": "no foreground window",
+                    "elements": [], "count": 0, "truncated": False}
+        window = window_info(hwnd)
+        root = _root_control(auto, window)
+        pairs, truncated = walk_elements(
+            root, max(0, min(MAX_DEPTH_LIMIT, int(max_depth))),
+            max(1, min(MAX_ELEMENTS_LIMIT, int(max_elements))))
+        elements = [{
+            "name": info["name"],
+            "control_type": info["control_type"],
+            "automation_id": info["automation_id"],
+            "rect": info["rect"],
+            "enabled": info["enabled"],
+            "depth": info["depth"],
+        } for info, _ in pairs]
+        return {"available": True, "window": window,
+                "elements": elements, "count": len(elements),
+                "truncated": truncated}
+    except HTTPException as exc:
+        return {"available": False, "error": str(exc.detail),
+                "elements": [], "count": 0, "truncated": False}
+    except Exception as exc:
+        return {"available": False, "error": str(exc),
+                "elements": [], "count": 0, "truncated": False}

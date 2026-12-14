@@ -137,8 +137,8 @@ def classify(method: str, path: str,
         return _spec(EXEC)
     if path.startswith("/files/"):
         return _classify_file(method, path, query)
-    if path in ("/gui/screen", "/gui/windows", "/gui/state",
-                "/gui/elements"):
+    if path in ("/gui/screen", "/gui/windows", "/gui/elements",
+                "/wait"):
         return _spec(VIEW)
     if path in ("/gui/move", "/gui/click", "/gui/drag", "/gui/scroll",
                 "/gui/type", "/gui/key", "/gui/element/click",
@@ -156,7 +156,7 @@ def classify(method: str, path: str,
 def _classify_file(method: str, path: str,
                    query: Mapping[str, str]) -> OperationSpec:
     name = _basename(query.get("path", ""))
-    if path in ("/files/upload", "/files/upload-raw",
+    if path in ("/files/upload-raw",
                 "/files/upload-archive"):
         action = "上传"
     elif path in ("/files/download", "/files/download-archive"):

@@ -23,6 +23,7 @@ from .snapshot import router as snapshot_router
 from .system import router as system_router
 from .tasks import router as tasks_router
 from .uia import router as uia_router
+from .waitcond import router as wait_router
 
 # Responses that must not be gzip-buffered: the NDJSON stream (would
 # delay heartbeat/output), screenshots (already compressed) and file
@@ -151,6 +152,7 @@ def create_app() -> FastAPI:
     app.include_router(snapshot_router)
     app.include_router(gui_router)
     app.include_router(uia_router)
+    app.include_router(wait_router)
     app.include_router(make_events_router())
     app.include_router(make_adapters_router())
     return app

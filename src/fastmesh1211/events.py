@@ -216,6 +216,24 @@ class EventBus:
                     return []
                 self._cond.wait(timeout=min(remaining, 1.0))
 
+    def cursor_state(self, since: int) -> dict:
+        """Is a client's event cursor still meaningful?
+
+        Invalid when it points past the newest event (bus was reset
+        / wrong server) or behind the ring buffer's oldest retained
+        event (events were evicted before the client read them).
+        Either way the client must resync from a snapshot instead of
+        silently missing events."""
+        with self._lock:
+            self._ensure_loaded()
+            self._drain_inbox()
+            latest = self._events[-1]["id"] if self._events else 0
+            oldest = self._events[0]["id"] if self._events else 0
+            invalid = bool(since) and (
+                since > latest or (oldest and since < oldest - 1))
+            return {"cursor_invalid": invalid, "latest_id": latest,
+                    "oldest_id": oldest}
+
     def latest_id(self) -> int:
         with self._lock:
             self._ensure_loaded()
@@ -348,7 +366,7 @@ def make_router():
                     limit: int = Query(default=100, ge=1, le=MAX_EVENTS)):
         events = bus.query(since=since, source=source, type=type,
                            limit=limit)
-        return {"events": events, "latest_id": bus.latest_id()}
+        return {"events": events, **bus.cursor_state(since)}
 
     @router.get("/events/wait", dependencies=[Depends(require_token)])
     async def wait_events(since: int = Query(default=0, ge=0),
@@ -366,7 +384,7 @@ def make_router():
         events = await asyncio.to_thread(
             bus.wait, since=since, source=source, type=type,
             timeout=timeout)
-        return {"events": events, "latest_id": bus.latest_id(),
+        return {"events": events, **bus.cursor_state(since),
                 "timed_out": not events}
 
     return router

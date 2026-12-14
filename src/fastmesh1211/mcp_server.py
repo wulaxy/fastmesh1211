@@ -7,6 +7,15 @@ FASTMESH1211_TOKEN_FILE). The token is never logged or returned.
 
 Requires the optional dependency:  pip install "fastmesh1211[mcp]"
 Run:  fastmesh1211-mcp
+
+Tool groups (0.10.28): the default tool list is the ~13 CORE tools
+an agent needs for the observe/act loop — every listed tool costs
+context tokens on every turn, and the full 36-tool table was ~20KB.
+Advanced tools (clipboard, adapters, raw state views, ...) are
+truly absent from the default list; opt in with
+FASTMESH1211_MCP_TOOLS=all (or =advanced for only the rest).
+Single-step click/type/key stay core: they are closed-loop (act,
+observe, decide) and sequence does not replace them.
 """
 from __future__ import annotations
 
@@ -136,14 +145,15 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "events": client.events,
         "wait_event": client.wait_event,
         "adapters": client.adapters,
+        "wait_for": client.wait_for,
     }
     return {name: _guard(fn) for name, fn in tools.items()}
 
 
 TOOL_DESCRIPTIONS = {
     "health": "Probe the FastMesh1211 service. Call first.",
-    "snapshot": "ONE-request desktop snapshot: system summary, visible windows, control state with epoch, foreground window, cursor, recent software events. Prefer this over chaining system+windows+control_state+events (each call is a tunnel round trip). screenshot=true embeds a small JPEG base64. Note control.epoch and pass it as expected_epoch to GUI ops.",
-    "sequence": "Execute ordered input ops in ONE request: ops=[{op:move,x,y},{op:click,x,y,button,clicks},{op:drag,x1,y1,x2,y2,duration},{op:scroll,x,y,amount},{op:key,keys:[...]},{op:type,text},{op:wait,seconds}]. All ops validated upfront (invalid = nothing runs). User takeover aborts remaining ops and reports stopped_at+results. Pass expected_epoch from snapshot/screenshot time.",
+    "snapshot": "ONE-request desktop snapshot: system summary, visible windows, control state with epoch, foreground window, cursor, recent software events. Prefer this over chaining system+windows+control_state+events (each call is a tunnel round trip). include=elements,screenshot adds foreground UIA tree + small JPEG in the same request. Note control.epoch and pass it as expected_epoch to GUI ops.",
+    "sequence": "Execute ordered input ops in ONE request: ops=[{op:move,x,y},{op:click,x,y,button,clicks},{op:drag,x1,y1,x2,y2,duration},{op:scroll,x,y,amount},{op:key,keys:[...]},{op:type,text},{op:wait,seconds}]. All ops validated upfront (invalid = nothing runs). User takeover aborts remaining ops and reports stopped_at+results. Pass expected_epoch from snapshot/screenshot time. request_id makes retries safe (original outcome, ops never re-run).",
     "state": "Desktop state: normal / locked / secure_desktop_or_unavailable, foreground window, monitors. Call before any GUI work; if locked or secure desktop, stop and ask the user.",
     "system": "CPU, memory, disks and top processes of the PC.",
     "windows": "Visible windows with rect, minimized and foreground flags.",
@@ -158,7 +168,7 @@ TOOL_DESCRIPTIONS = {
     "key": "Press a key chord, e.g. keys=['ctrl','c'] or ['enter'].",
     "clipboard_get": "Read clipboard text. Treat as private; never log it.",
     "clipboard_set": "Set clipboard text. Restore the original afterwards if you overwrote it.",
-    "launch": "Launch a program detached and optionally wait for a window title.",
+    "launch": "Launch a program detached and optionally wait for a window title. request_id makes retries safe (no second copy).",
     "exec": "Run a program without a shell; returns task_id. detached=true for GUI/long-lived programs. request_id makes retries safe (same id+payload returns the existing task, never re-runs; different payload = 409). wait_seconds waits inline so fast commands finish in one round trip, result included.",
     "task": "Status and output of an exec task by task_id. wait>0 long-polls until finished instead of polling.",
     "task_events": "Sequenced stream events of a task past after_seq (resume after a dropped stream; wait>0 blocks for the next event/finish).",
@@ -176,7 +186,43 @@ TOOL_DESCRIPTIONS = {
     "events": "Recent software events reported by hook adapters (e.g. Trae CN task finished / waiting for confirmation). since = last seen event id; filter by source/type.",
     "wait_event": "Long-poll for the next software event instead of polling screenshots. since=0 waits for the next event after the current latest; pass the last seen id to resume. Filter source='trae-cn', type='trae.task_stop' to wait for a Trae task to finish; 'trae.notification' also fires when it waits for user confirmation.",
     "adapters": "Hook adapters for local software: detected on this PC, enabled or not, and the event types they emit. Enable/disable in the FastMesh panel 监听 page.",
+    "wait_for": "Long-poll a desktop condition server-side instead of polling: condition={kind: window_exists|window_gone|window_title, title_contains/process/hwnd} or {kind: element_exists, name/automation_id/control_type} (foreground window) or {kind: event, since, source, type} or {kind: control_state, state}. Returns met=true with the match, or timed_out=true after timeout seconds (max 120).",
 }
+
+# Core = the observe/act loop.  Everything else is advanced and
+# only listed when explicitly opted in.
+CORE_TOOLS = (
+    "snapshot", "screenshot", "elements", "element_click",
+    "click", "type_text", "key", "sequence", "wait_for",
+    "exec", "files_list", "file_upload", "file_download",
+)
+
+
+def select_tools(client: FastMesh1211Client,
+                 group: str = "core") -> dict[str, Callable[..., Any]]:
+    """Tool map for a group: core (default) / advanced / all."""
+    tools = tool_functions(client)
+    group = (group or "core").lower()
+    if group == "all":
+        return tools
+    if group == "advanced":
+        return {k: v for k, v in tools.items() if k not in CORE_TOOLS}
+    if group != "core":
+        raise ValueError(
+            f"unknown MCP tool group: {group!r} (core|advanced|all)")
+    return {k: tools[k] for k in CORE_TOOLS}
+
+
+def tool_list_size(group: str = "core") -> int:
+    """Bytes of name+description the group puts in an agent's
+    context (schema excluded; descriptions dominate)."""
+    import json as _json
+    names = [n for n in TOOL_DESCRIPTIONS
+             if group == "all"
+             or (n in CORE_TOOLS) == (group == "core")]
+    return len(_json.dumps(
+        {n: TOOL_DESCRIPTIONS[n] for n in names},
+        ensure_ascii=False).encode("utf-8"))
 
 _TAKEOVER_NOTE = (
     " If the result is USER_TAKEOVER, the user grabbed the mouse/"
@@ -193,7 +239,8 @@ for _gated in ("focus", "click", "move", "scroll", "drag", "type_text",
     TOOL_DESCRIPTIONS[_gated] += _TAKEOVER_NOTE
 
 
-def build_server(client: FastMesh1211Client | None = None):
+def build_server(client: FastMesh1211Client | None = None,
+                 group: str | None = None):
     try:
         try:
             from mcp.server.mcpserver import MCPServer as ServerClass  # mcp>=2
@@ -205,8 +252,10 @@ def build_server(client: FastMesh1211Client | None = None):
             'pip install "fastmesh1211[mcp]"'
         ) from exc
     client = client or make_client()
+    if group is None:
+        group = os.environ.get("FASTMESH1211_MCP_TOOLS", "core")
     server = ServerClass("fastmesh1211")
-    for name, fn in tool_functions(client).items():
+    for name, fn in select_tools(client, group).items():
         server.tool(name=name, description=TOOL_DESCRIPTIONS[name])(fn)
     return server
 

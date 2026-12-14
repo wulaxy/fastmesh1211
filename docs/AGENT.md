@@ -35,7 +35,9 @@
      `fastmesh1211.client.FastMesh1211Client`（自动读上面两个变量）。
    - 命令行：`fastmesh1211-client health|state|windows|...`
    - MCP：`pip install ".[mcp]"` 后启动 `fastmesh1211-mcp`（stdio），
-     配置示例见 `examples/mcp.json`。
+     配置示例见 `examples/mcp.json`。默认只暴露约 13 个核心工具
+     （观察/操作闭环），其余高级工具不进列表省上下文；
+     `FASTMESH1211_MCP_TOOLS=all` 全开。
    - 裸 HTTP：任何语言发请求，带头 `X-FastMesh-Token: <token>`。
 
 隧道可能很慢，单请求数秒正常；超时设长，不要紧密重试，不要并行传文件。
@@ -45,11 +47,12 @@
 | 用途 | 接口 |
 |---|---|
 | 探活 / 系统信息 | `GET /health` · `GET /system` |
-| 一次拿全状态 | `GET /snapshot`（系统摘要+窗口+接管状态/epoch+前台+最近事件，可选内嵌截图） |
+| 一次拿全状态 | `GET /snapshot`（系统摘要+窗口+接管状态/epoch+桌面状态+前台+最近事件；`include=elements,screenshot` 一次拿截图+元素树） |
+| 等条件成立 | `POST /wait`（窗口出现/消失、元素存在、软件事件、接管状态变化；服务端长轮询代替反复查） |
 | 执行命令 / 查任务 | `POST /exec` · `POST /exec/stream`（NDJSON 实时输出） · `GET /tasks/{task_id}` |
 | 文件 | `POST /files/upload-raw` · `GET /files/download`（支持 Range 续传） · `GET /files/list` · `GET /files/stat` · 分片续传 `/files/upload-session/*` · zip 批量 `upload-archive` / `download-archive` |
 | 截图 | `POST /screenshot?format=jpeg&max_width=1280`（可裁剪、选显示器） |
-| 桌面状态 / 窗口 | `GET /gui/state` · `GET /gui/windows` · `POST /gui/focus` |
+| 窗口 | `GET /gui/windows` · `POST /gui/focus`（桌面状态在 `/snapshot` 的 `desktop_state` 里） |
 | 元素定位 | `GET /gui/elements` · `POST /gui/element/click` · `POST /gui/element/focus`（UI Automation，优先于坐标） |
 | 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` · `POST /gui/sequence`（有序批量，一次往返） |
 | 剪贴板 / 启动 | `GET|POST /gui/clipboard` · `POST /gui/launch` |
@@ -64,6 +67,10 @@
 （点、打字、按键、等待）用 `POST /gui/sequence` 一次提交，全部
 先校验、本地顺序执行，主人抢控制会中止剩余并报告停在哪一步；
 桌面操作响应自带 `state`（epoch/前台窗口/光标），不用再查。
+等窗口/元素出现用 `POST /wait` 一次长轮询，不要循环查。
+sequence/launch 带 `request_id` 重试安全：返回原结果不重跑，
+状态 interrupted/unknown 如实报告（unknown 先截图确认再决定）。
+GUI 操作服务端串行执行，并发请求排队、超时返回 `409 GUI_BUSY`。
 把 snapshot/截图时的 epoch 带在后续 GUI 操作的 `expected_epoch`
 里：主人接管/恢复后 epoch 会变，过期操作返回 409 `STALE_EPOCH`，
 这时重新截图确认，不要沿用旧坐标。响应头
@@ -89,7 +96,7 @@ MiniMax Code `minimax.task_stop` / `minimax.notification`
 
 ## GUI 操作流程
 
-1. 先 `GET /gui/state`。`locked` 或 `secure_desktop_or_unavailable`
+1. 先 `GET /snapshot`，看 `desktop_state.state`。`locked` 或 `secure_desktop_or_unavailable`
    （UAC 安全桌面/锁屏）立即停，等主人解锁或点确认。**不绕过 UAC、
    锁屏和管理员窗口**，这是系统设计，任何 Agent 都绕不过。
 2. `GET /gui/windows` 找目标窗口，看 `rect`/`minimized`/`foreground`。
@@ -158,6 +165,6 @@ Agent 收到后必须：**立即停止桌面输入，不要重试**；用
   不擅自加看门狗或防火墙规则。
 - `401` Token 不对、`403` 来源 IP 不在白名单：停下来告诉主人，
   不猜 Token、不扫端口。
-- 截图报拒绝访问：多半锁屏或 UAC 安全桌面，查 `/gui/state` 后等主人。
+- 截图报拒绝访问：多半锁屏或 UAC 安全桌面，查 `/snapshot` 的 `desktop_state` 后等主人。
 - 点击/打字无反应：目标窗口可能未聚焦或为管理员窗口，
   按 GUI 流程重新确认。

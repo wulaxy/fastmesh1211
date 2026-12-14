@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.27"
+    "version": "0.10.28"
   },
   "paths": {
     "/health": {
@@ -325,95 +325,6 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ExecStreamRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/files/upload": {
-      "post": {
-        "summary": "Upload File",
-        "operationId": "upload_file_files_upload_post",
-        "parameters": [
-          {
-            "name": "path",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Path"
-            }
-          },
-          {
-            "name": "gzip",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "default": 0,
-              "title": "Gzip"
-            }
-          },
-          {
-            "name": "X-FastMesh-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Fastmesh-Token"
-            }
-          },
-          {
-            "name": "X-Muse-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Muse-Token"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_upload_file_files_upload_post"
               }
             }
           }
@@ -1474,7 +1385,7 @@
     "/snapshot": {
       "get": {
         "summary": "Snapshot",
-        "description": "System summary + visible windows + control state (with\nepoch) + foreground/cursor + recent software events, in one\nround trip.  Start GUI work from this instead of chaining\n/system + /gui/windows + /gui/control-state + /events.",
+        "description": "System summary + visible windows + control state (with\nepoch) + desktop state + foreground/cursor + recent software\nevents, in one round trip.  ``include=elements,screenshot``\nadds the foreground window's UIA tree and a small JPEG.\nStart GUI work from this instead of chaining /system +\n/gui/windows + /gui/control-state + /events.",
         "operationId": "snapshot_snapshot_get",
         "parameters": [
           {
@@ -1497,6 +1408,46 @@
               "type": "boolean",
               "default": false,
               "title": "Screenshot"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Include"
+            }
+          },
+          {
+            "name": "elements_depth",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 12,
+              "minimum": 0,
+              "default": 6,
+              "title": "Elements Depth"
+            }
+          },
+          {
+            "name": "elements_max",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2000,
+              "minimum": 1,
+              "default": 300,
+              "title": "Elements Max"
             }
           },
           {
@@ -2374,66 +2325,6 @@
         }
       }
     },
-    "/gui/state": {
-      "get": {
-        "summary": "Gui State",
-        "operationId": "gui_state_gui_state_get",
-        "parameters": [
-          {
-            "name": "X-FastMesh-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Fastmesh-Token"
-            }
-          },
-          {
-            "name": "X-Muse-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Muse-Token"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/gui/request-resume": {
       "post": {
         "summary": "Gui Request Resume",
@@ -3041,6 +2932,77 @@
         }
       }
     },
+    "/wait": {
+      "post": {
+        "summary": "Wait Condition",
+        "description": "Long-poll a desktop condition instead of polling round trips.\n\nReturns as soon as the condition holds (met=true, with the\nmatching window/element/events) or after timeout\n(timed_out=true).  See module docstring for condition kinds.",
+        "operationId": "wait_condition_wait_post",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WaitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/events/ingest": {
       "post": {
         "summary": "Ingest Event",
@@ -3517,21 +3479,6 @@
   },
   "components": {
     "schemas": {
-      "Body_upload_file_files_upload_post": {
-        "properties": {
-          "file": {
-            "type": "string",
-            "format": "binary",
-            "contentMediaType": "application/octet-stream",
-            "title": "File"
-          }
-        },
-        "type": "object",
-        "required": [
-          "file"
-        ],
-        "title": "Body_upload_file_files_upload_post"
-      },
       "ElementAction": {
         "properties": {
           "hwnd": {
@@ -3544,6 +3491,28 @@
               }
             ],
             "title": "Hwnd"
+          },
+          "expected_pid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Pid"
+          },
+          "expected_process": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Process"
           },
           "title_contains": {
             "anyOf": [
@@ -3783,6 +3752,11 @@
             "title": "Button",
             "default": "left"
           },
+          "clicks": {
+            "type": "integer",
+            "title": "Clicks",
+            "default": 1
+          },
           "expected_epoch": {
             "anyOf": [
               {
@@ -3793,11 +3767,6 @@
               }
             ],
             "title": "Expected Epoch"
-          },
-          "clicks": {
-            "type": "integer",
-            "title": "Clicks",
-            "default": 1
           }
         },
         "type": "object",
@@ -3858,6 +3827,17 @@
             "type": "string",
             "title": "Button",
             "default": "left"
+          },
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
           }
         },
         "type": "object",
@@ -3903,6 +3883,28 @@
               }
             ],
             "title": "Process"
+          },
+          "expected_pid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Pid"
+          },
+          "expected_process": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Process"
           },
           "expected_epoch": {
             "anyOf": [
@@ -4000,6 +4002,17 @@
               }
             ],
             "title": "Expected Epoch"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
           }
         },
         "type": "object",
@@ -4096,6 +4109,17 @@
               }
             ],
             "title": "Expected Epoch"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
           }
         },
         "type": "object",
@@ -4221,6 +4245,27 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WaitRequest": {
+        "properties": {
+          "condition": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Condition"
+          },
+          "timeout": {
+            "type": "number",
+            "maximum": 120.0,
+            "minimum": 0.0,
+            "title": "Timeout",
+            "default": 30.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "condition"
+        ],
+        "title": "WaitRequest"
       }
     }
   }

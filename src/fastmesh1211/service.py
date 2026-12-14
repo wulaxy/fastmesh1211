@@ -159,6 +159,36 @@ def _start_activity_runtime():
     return stop
 
 
+def _nodelay_http_protocol():
+    """h11 protocol with TCP_NODELAY on every accepted socket.
+
+    Measured on the relay tunnel (RTT ~330ms): uvicorn writes the
+    response headers, body and end-of-message as separate
+    transport.write() calls.  For a small response the header segment
+    goes out alone and Nagle then holds the body until the client's
+    ACK comes back — a whole extra round trip (small responses
+    ~660ms vs ~330ms once headers+body fill an MSS; gzip making a
+    response *smaller* made it slower, which pinned the cause).
+    NODELAY sends body right behind headers in the same flight.
+    """
+    import socket
+
+    from uvicorn.protocols.http.h11_impl import H11Protocol
+
+    class NoDelayH11Protocol(H11Protocol):
+        def connection_made(self, transport):  # type: ignore[override]
+            sock = transport.get_extra_info("socket")
+            if sock is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP,
+                                    socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+            super().connection_made(transport)
+
+    return NoDelayH11Protocol
+
+
 def run_service() -> int:
     settings.ensure_dirs()
     if sys.stdout is None or sys.stderr is None:
@@ -185,7 +215,7 @@ def run_service() -> int:
         # through a slow tunnel, breaking the client's next request.
         uvicorn.run(app, host=settings.host, port=settings.port,
                     log_level="info", access_log=False,
-                    timeout_keep_alive=120)
+                    timeout_keep_alive=120, http=_nodelay_http_protocol())
     finally:
         import os
 

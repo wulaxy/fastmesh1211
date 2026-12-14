@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.10.28 - 2026-12-14
+
+- 小响应多一趟往返定位并修复：实测小响应首字节约 325ms、完整
+  约 660ms，响应超过约 1.7KB 则一趟约 322ms，gzip 压小反而变慢
+  ——根因是 uvicorn 把响应头/正文分开写、小段被 Nagle 扣住等
+  ACK。服务协议现在对每个连接设 TCP_NODELAY，正文紧跟响应头
+  同一趟发出。
+- 快照组合：`GET /snapshot?include=elements,screenshot` 一次拿
+  截图+窗口+前台元素树+epoch，默认仍精简；响应新增
+  `desktop_state`（原 `GET /gui/state` 已删除并入）和
+  `capabilities` 功能标记。
+- 执行生命周期：`sequence`/`launch` 支持 `request_id` 幂等
+  （同 id 同请求返回原结果不重跑，不同请求 409；状态
+  done/interrupted/failed/unknown 诚实报告，服务中途重启的
+  操作标 unknown 不假装成功，记录落盘保留 500 条）。GUI 操作
+  全局串行调度，并发请求排队、超时 `409 GUI_BUSY`，不再交错。
+  序列/打字后释放残留修饰键；focus/元素操作支持
+  `expected_pid`/`expected_process` 防 HWND 回收复用
+  （`409 HWND_REUSED`）。顺带修 drag 缺 `expected_epoch` 字段。
+- MCP 工具分组：默认只暴露约 13 个核心工具（观察/操作闭环，
+  单步 click/type/key 保留），高级工具不进默认列表省上下文，
+  `FASTMESH1211_MCP_TOOLS=all` 全开。
+- 条件等待：`POST /wait` 服务端长轮询窗口出现/消失、元素存在、
+  软件事件、接管状态变化，代替 Agent 反复轮询。事件查询新增
+  `cursor_invalid`，游标失效（被挤出/指向未来）可识别、提示
+  重新同步，不再静默丢事件。
+- 冗余清理：删除 multipart `POST /files/upload`（upload-raw /
+  upload-archive / 分片续传保留）和 `GET /gui/state`（并入
+  snapshot），客户端 `state()` 改走 snapshot；文档以 API.md 为
+  单一事实源，其余文档链接引用不再重复维护接口细节。
+
 ## 0.10.27 - 2026-12-14
 
 - 减少往返次数（隧道单请求实测 0.33–0.66 秒，新建连接再多约

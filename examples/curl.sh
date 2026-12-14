@@ -5,7 +5,7 @@ set -euo pipefail
 
 curl -s "$FASTMESH1211_URL/health"; echo
 curl -s -H "X-FastMesh-Token: $FASTMESH1211_TOKEN" \
-  "$FASTMESH1211_URL/gui/state"; echo
+  "$FASTMESH1211_URL/snapshot"; echo
 curl -s -H "X-FastMesh-Token: $FASTMESH1211_TOKEN" \
   "$FASTMESH1211_URL/gui/windows"; echo
 # Screenshot (jpeg, max width 1280) to a file:

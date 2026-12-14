@@ -231,6 +231,34 @@ def release_all_buttons() -> None:
         pass
 
 
+_MODIFIER_KEYS = ("ctrl", "alt", "shift", "win",
+                  "lctrl", "rctrl", "lalt", "ralt",
+                  "lshift", "rshift", "winleft", "winright")
+
+
+def release_modifiers() -> None:
+    """Key-up every modifier.  Best-effort, never raises.
+
+    A chord interrupted mid-press (takeover, exception) can leave a
+    modifier logically down, which then corrupts the user's own
+    typing and every later agent op.  Called after sequences and
+    typing so residual state never leaks across operations.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        inputs = []
+        for key in _MODIFIER_KEYS:
+            vk = key_vk(key)
+            if vk is not None:
+                inputs.append(_key_input(vk, up=True,
+                                         extended=key in _EXTENDED))
+        if inputs:
+            _send(*inputs)
+    except Exception:
+        pass
+
+
 def click(x: int, y: int, button: str = "left", clicks: int = 1) -> None:
     down, up = _BUTTON_FLAGS[button]
     move_to(x, y)

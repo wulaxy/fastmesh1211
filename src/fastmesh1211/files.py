@@ -1,4 +1,9 @@
-"""File upload, download and listing routes."""
+"""File upload, download and listing routes.
+
+Upload paths (0.10.28 removed the multipart /files/upload — raw
+body does the same job with less parsing and no filename guessing):
+upload-raw (small), upload-archive (zip batch), upload-session/*
+(resumable chunks for medium files)."""
 from __future__ import annotations
 
 import hashlib
@@ -13,7 +18,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
@@ -37,29 +42,6 @@ def _show_progress(request: Request, action: str, name: str,
         name = name[:25] + "…"
     label = f"Agent 操作文件 · {action} {name} {pct}%".strip()
     activity.update_label(op, label)
-
-@router.post("/files/upload", dependencies=[Depends(require_token)])
-async def upload_file(request: Request, path: str = Query(...), gzip: int = Query(default=0), file: UploadFile = File(...)):
-    dest = Path(path)
-    if dest.is_dir() or path.endswith(("\\", "/")):
-        dest = dest / file.filename
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    size=0; wire=0
-    decomp = zlib.decompressobj(31) if gzip else None
-    with open(dest, "wb") as out:
-        while True:
-            chunk = await file.read(1024*1024)
-            if not chunk: break
-            wire += len(chunk)
-            data = decomp.decompress(chunk) if decomp else chunk
-            out.write(data); size += len(data)
-            _show_progress(request, "上传", dest.name, wire,
-                           file.size if not gzip else None)
-        if decomp:
-            data = decomp.flush(); out.write(data); size += len(data)
-    logger.info("upload path=%s size=%d wire=%d gzip=%d", str(dest), size, wire, gzip)
-    return {"path": str(dest), "size": size, "wire_size": wire, "gzip": bool(gzip)}
-
 
 @router.post("/files/upload-raw", dependencies=[Depends(require_token)])
 async def upload_raw(request: Request, path: str = Query(...), gzip: int = Query(default=0)):

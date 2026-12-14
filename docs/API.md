@@ -23,12 +23,26 @@ handshake round trip (measured ~0.5s) on top of the request itself.
 
 - `GET /health` → `{"status":"ok"}` (unauthenticated, no version disclosure)
 - `GET /system` → CPU, memory, disks, top processes
-- `GET /snapshot?events=5&screenshot=0&max_width=1280` → one-request
-  desktop snapshot: lean system summary, visible windows, control
-  state (with `epoch`), foreground window, cursor, monitors, recent
-  software-event summary. `screenshot=1` embeds a small JPEG as
-  base64 so state+image arrive atomically. Prefer this over chaining
-  `/system` + `/gui/windows` + `/gui/control-state` + `/events`.
+- `GET /snapshot?events=5&include=elements,screenshot&max_width=1280`
+  → one-request desktop snapshot: lean system summary, visible
+  windows, control state (with `epoch`), `desktop_state`
+  (normal/locked/secure-desktop; folded in from the removed
+  the old gui/state route), foreground window, cursor, monitors, recent
+  software-event summary, and `capabilities` (version feature
+  flags). `include=elements` adds the foreground window's lean UIA
+  tree (`elements_depth`/`elements_max` bound it),
+  `include=screenshot` (or legacy `screenshot=1`) embeds a small
+  JPEG as base64 — screenshot+windows+elements+epoch in ONE round
+  trip. Default stays lean. Prefer this over chaining `/system` +
+  `/gui/windows` + `/gui/control-state` + `/events`.
+- `POST /wait` `{condition, timeout}` → long-poll a desktop
+  condition server-side instead of polling round trips. Kinds:
+  `window_exists` / `window_gone` / `window_title`
+  (`title_contains`/`process`/`hwnd`), `element_exists`
+  (`name`/`automation_id`/`control_type`, foreground window),
+  `event` (`since`/`source`/`type`), `control_state` (`state`).
+  Returns `{met, timed_out, waited_ms, window|element|events|control,
+  state}`; timeout ≤120s.
 
 ## Command execution
 
@@ -64,7 +78,6 @@ handshake round trip (measured ~0.5s) on top of the request itself.
 
 ## Files
 
-- `POST /files/upload?path=...&gzip=0|1` (multipart `file`)
 - `POST /files/upload-raw?path=...&gzip=0|1` (raw body; `Content-Encoding: gzip` also works)
 - `POST /files/upload-archive?path=...` (raw zip body, zip-slip safe)
 - `GET /files/download?path=...&gzip=0|1` — without gzip, a single
@@ -96,18 +109,27 @@ handshake round trip (measured ~0.5s) on top of the request itself.
 
 ## GUI
 
-- `GET /gui/state` → `normal` / `locked` / `secure_desktop_or_unavailable` /
-  `unknown`, foreground window, screen and monitors. On a UAC secure
-  desktop or lock screen, screenshot/input are refused by Windows; wait
-  for the user, never try to bypass.
+- Desktop state (`normal` / `locked` /
+  `secure_desktop_or_unavailable`) is `desktop_state` inside
+  `GET /snapshot` (the old gui/state route was removed in 0.10.28).
+  On a UAC secure desktop or lock screen, screenshot/input are
+  refused by Windows; wait for the user, never try to bypass.
 - `GET /gui/windows` → visible windows with `rect`, `minimized`, `foreground`
-- `POST /gui/focus` `{hwnd}` or `{title_contains}` or `{process}`
+- `POST /gui/focus` `{hwnd, expected_pid?, expected_process?}` or
+  `{title_contains}` or `{process}` — with a remembered `hwnd`,
+  pass the pid/process seen with it; a recycled hwnd owned by
+  another process is `409 HWND_REUSED` (same guard on element
+  click/focus) instead of acting on the wrong window.
 - `GET /gui/screen`
 - `POST /gui/move` `{x,y}` · `POST /gui/click` `{x,y,button,clicks}`
 - `POST /gui/scroll` `{x,y,amount,horizontal}` · `POST /gui/drag` `{x1,y1,x2,y2,duration,button}`
 - `POST /gui/type` `{text}` · `POST /gui/key` `{key}` or `{keys:[...]}`
 - `GET /gui/clipboard` · `POST /gui/clipboard` `{text}` (logs length only)
-- `POST /gui/launch` `{program,args,wait_title_contains,timeout}`
+- `POST /gui/launch` `{program,args,wait_title_contains,timeout,
+  request_id?}` — `request_id` makes retries safe: same id+payload
+  returns the original launch record (`deduplicated: true`, status
+  done/failed/interrupted/unknown) instead of starting a second
+  copy; different payload → `409 REQUEST_ID_CONFLICT`.
 - `GET /gui/elements?hwnd=|title_contains=|process=&max_depth=&max_elements=&include_value=&name=&automation_id=&control_type=`
   → UI Automation element tree of a window (name, control_type,
   automation_id, class_name, rect, enabled, offscreen, depth).
@@ -117,7 +139,8 @@ handshake round trip (measured ~0.5s) on top of the request itself.
   control_type}` → act on the single matching element (Invoke pattern
   first, coordinate-centre fallback). 404 if absent, 409 with
   candidates if ambiguous, 403 if the window is elevated (UIPI).
-- `POST /gui/sequence` `{ops: [...], expected_epoch?}` → execute an
+- `POST /gui/sequence` `{ops: [...], expected_epoch?, request_id?}`
+  → execute an
   ordered batch of input ops in ONE request. Op shapes mirror the
   single-op routes: `{op:"move",x,y}`, `{op:"click",x,y,button,
   clicks}`, `{op:"drag",x1,y1,x2,y2,duration,button}`,
@@ -129,6 +152,18 @@ handshake round trip (measured ~0.5s) on top of the request itself.
   A user takeover aborts the remaining ops immediately and returns
   `{ok:false, code:"USER_TAKEOVER", stopped_at, completed, results,
   instruction, state}`. One bubble indication covers the sequence.
+  With `request_id`, a retry returns the original outcome
+  (`deduplicated: true`, status done/interrupted/failed/unknown)
+  and never re-runs the ops; `unknown` means the service died
+  mid-sequence — re-screenshot before deciding. Records persist
+  (newest 500) across restarts. GUI actions are not exactly-once;
+  the status says honestly how far it got.
+
+GUI mutations are serialised: one runs at a time, concurrent GUI
+requests queue up to 60s and then get `409 GUI_BUSY` instead of
+interleaving (the takeover gate is checked after queueing).
+Modifier keys are released after sequences/typing so an interrupted
+chord cannot leave Ctrl/Alt/Shift/Win logically down.
 
 Every desktop-op response (move/click/type/key/scroll/drag/focus/
 launch/clipboard-write/element/sequence) includes a lightweight
@@ -202,7 +237,11 @@ waits for them instead of polling. Event shape:
 monotonically and survives restarts; events persist in
 `events.jsonl` in the data directory).
 
-- `GET /events?since=&source=&type=&limit=` → `{events, latest_id}`
+- `GET /events?since=&source=&type=&limit=` → `{events, latest_id,
+  oldest_id, cursor_invalid}` — `cursor_invalid: true` when `since`
+  points past the newest event or behind the retained ring buffer
+  (events were evicted unread): resync from a snapshot instead of
+  silently missing events. `/events/wait` carries the same fields.
 - `GET /events/wait?since=&source=&type=&timeout=60` → long-poll,
   returns as soon as a newer event exists, else
   `{events: [], timed_out: true}`. `since=0` waits for the next
@@ -273,7 +312,7 @@ To wait for a task: `GET /events/wait?source=trae-cn&type=trae.task_stop&timeout
 ```python
 from fastmesh1211.client import FastMesh1211Client
 client = FastMesh1211Client("http://127.0.0.1:8001", token="...")
-print(client.state())
+print(client.snapshot())
 print(client.windows())
 client.click(960, 540)
 ```

@@ -70,7 +70,7 @@ Token 重置了、IP 变了，重新导出一份就行。
 
 - `GET /health` 健康检查，不用 Token
 - `POST /exec` 跑命令，`/exec/stream` 流式输出
-- `POST /files/upload`、`GET /files/download` 传文件，支持断点续传
+- `POST /files/upload-raw`、`GET /files/download` 传文件，支持断点续传
 - `GET /screenshot` 截图
 - `POST /gui/click`、`/gui/type`、`/gui/key` 鼠标键盘
 - `GET /gui/windows`、`/gui/elements` 窗口和控件列表

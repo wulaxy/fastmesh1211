@@ -62,7 +62,10 @@ fastmesh1211/
 | `tasks.py` | 命令执行：`/exec` 后台任务、`/exec/stream` NDJSON 流式、任务落盘、超时杀进程树 |
 | `files.py` | 文件上传/下载/列表/压缩包，分片断点续传会话，Range 下载 |
 | `screenshot.py` | 截图（默认 JPEG，可裁剪/选显示器）、显示器枚举（10 秒缓存） |
-| `gui.py` | GUI 路由层：move/click/type/key/scroll/drag/focus/windows/state/clipboard/launch，只做校验和日志 |
+| `gui.py` | GUI 路由层：move/click/type/key/scroll/drag/focus/windows/clipboard/launch/sequence，只做校验和日志；桌面状态逻辑 `desktop_state()` 供 snapshot 用 |
+| `lifecycle.py` | GUI 串行调度锁 + sequence/launch 的 request_id 幂等注册表（落盘，unknown 状态诚实报告） |
+| `waitcond.py` | `POST /wait` 条件长轮询：窗口/元素/事件/接管状态 |
+| `snapshot.py` | `GET /snapshot` 一次拿全状态，include=elements,screenshot 组合重型部分 |
 | `win_input.py` | 原生 Win32 输入（ctypes SendInput）：鼠标、滚轮、拖拽、按键、Unicode 打字；移动走 SendInput 带 injected 标记，可中断拖拽/打字 |
 | `windows.py` | 窗口枚举、激活/聚焦、桌面状态（锁屏/UAC 检测）、DPI |
 | `clipboard.py` | 剪贴板文本读写、剪贴板粘贴打字兜底 |
@@ -72,7 +75,7 @@ fastmesh1211/
 | `adapters.py` | 钩子适配器注册表（声明式、内置，不加载任意插件代码）：检测/安装/卸载/冲突报告/事件映射；Trae CN、Claude Code、Codex、Cursor 四个适配器，只合并自己标记的条目，Codex notify 单值冲突不覆盖 |
 | `client.py` | Python 客户端库：长连接复用、gzip、幂等重试、断点续传 |
 | `cli.py` | `fastmesh1211-client` 命令行 |
-| `mcp_server.py` | MCP 适配器（可选依赖）：把接口包成 MCP 工具，stdio |
+| `mcp_server.py` | MCP 适配器（可选依赖）：核心/高级工具分组，默认只暴露核心集省上下文，stdio |
 | `activity.py` | 活动状态机：请求分类（查看/文件/命令/接管…）、气泡显示优先级与保持、用户抢鼠标键盘的锁定（423 USER_TAKEOVER）、wait-resume 长轮询；纯逻辑可单测 |
 | `overlay.py` | 顶部气泡 + 气泡光晕（单个小分层窗口，事件驱动，不进截图）与低级鼠标/键盘钩子（忽略 injected 事件）；气泡仅锁定态可点 |
 | `util.py` | 小工具（字节解码、输出截断） |

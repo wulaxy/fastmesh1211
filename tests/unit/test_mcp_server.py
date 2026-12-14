@@ -55,6 +55,7 @@ class FakeClient:
     def events(self, **kwargs): return {"events": [], "latest_id": 0}
     def wait_event(self, **kwargs): return {"events": [], "timed_out": True}
     def adapters(self): return {"adapters": []}
+    def wait_for(self, condition, timeout=30): return {"met": True}
 
 
 def test_tool_mapping_covers_descriptions():

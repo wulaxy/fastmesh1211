@@ -18,7 +18,7 @@ _monitors_cache: tuple[float, list] = (0.0, [])
 def _monitors():
     """Monitor list via mss: index 0 = all combined, 1 = primary, 2+ = others.
 
-    Cached for 10s: /gui/state and /gui/screen call this on every
+    Cached for 10s: /snapshot and /gui/screen call this on every
     request and monitor topology rarely changes.
     """
     global _monitors_cache
