@@ -16,9 +16,8 @@ def _print(value) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="fastmesh1211-client", description="Control a FastMesh1211 service")
     parser.add_argument("--url", help="base URL (default: FASTMESH1211_URL / legacy MUSE_AGENT_URL or http://127.0.0.1:8001)")
-    parser.add_argument("--token", help="API token (prefer FASTMESH1211_TOKEN / legacy MUSE_AGENT_TOKEN / token file)")
     parser.add_argument("--proxy", help="proxy URL for tunnelled setups; empty string disables proxies")
-    parser.add_argument("--agent-id", help="your agent id (default: FASTMESH1211_AGENT_ID); must match your token")
+    parser.add_argument("--agent-id", help="your agent id (default: FASTMESH1211_AGENT_ID); must match this device's binding")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("health"); sub.add_parser("state"); sub.add_parser("windows")
     sub.add_parser("screen"); sub.add_parser("system")
@@ -52,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("download"); p.add_argument("remote"); p.add_argument("local")
     p = sub.add_parser("stat"); p.add_argument("path"); p.add_argument("--sha256", action="store_true")
     args = parser.parse_args(argv)
-    client = FastMesh1211Client(args.url, args.token, proxy=args.proxy, agent_id=args.agent_id)
+    client = FastMesh1211Client(args.url, proxy=args.proxy, agent_id=args.agent_id)
     try:
         if args.command == "health": _print(client.health())
         elif args.command == "state": _print(client.state())

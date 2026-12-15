@@ -7,10 +7,8 @@ from fastapi import HTTPException
 
 from fastmesh1211 import state
 from fastmesh1211.agents import capability_for_route
-from fastmesh1211.gui import (ActRequest, ActSequenceRequest,
-                              _validate_act_sequence)
-from fastmesh1211.mcp_server import CORE_SCHEMA_BUDGET, CORE_TOOLS, \
-    tool_list_size
+from fastmesh1211.gui import ActRequest, ActSequenceRequest, _validate_act_sequence
+from fastmesh1211.mcp_server import CORE_SCHEMA_BUDGET, CORE_TOOLS, tool_list_size
 from fastmesh1211.protocol import _write_kind
 
 WIN = {"hwnd": 11, "pid": 22}

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from .core import logger
-from .security import require_token
+from .security import require_auth
 
 router = APIRouter()
 
@@ -78,7 +78,7 @@ def _monitors():
     return result
 
 
-@router.post("/screenshot", dependencies=[Depends(require_token)])
+@router.post("/screenshot", dependencies=[Depends(require_auth)])
 def screenshot(format: str = Query(default="jpeg"),
                detail: str | None = Query(default=None),
                quality: int | None = Query(default=None),

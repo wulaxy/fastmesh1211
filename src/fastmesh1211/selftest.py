@@ -5,7 +5,7 @@ was missing from the PyInstaller bundle (pywebview once, PIL once) and
 nothing noticed until the user clicked. This mode imports every
 lazily-imported dependency and exercises the ones that can fail at
 runtime (PIL codecs), without opening a window, starting the service,
-or touching the user's config/token. Run it right after packaging:
+or touching the user's config. Run it right after packaging:
 
     dist\\FastMesh.exe --selftest selftest.json
 

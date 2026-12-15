@@ -1,6 +1,6 @@
-"""0.10.34 multi-agent MVP: per-agent tokens (hash-only), task
-ownership, GUI lease arbitration, presence facts, per-agent
-stats, readonly tier, L3 bound to agent+task, legacy transition."""
+"""Multi-agent: device-bound identities, task ownership, GUI
+lease arbitration, presence facts, per-agent stats, readonly
+tier, L3 bound to agent+task. Unknown devices get nothing."""
 import json
 
 import pytest
@@ -21,69 +21,108 @@ from fastmesh1211.core import settings
 from fastmesh1211.intent import ConfirmationStore, _confirmation_gate
 from fastmesh1211.protocol import ProtocolStore
 
+# Each agent gets its own bound overlay source IP; _h(agent)
+# routes the call through that agent's TestClient (identity is
+# the device binding, headers carry no credential).
+AGENT_IPS = {"agent-a": "100.99.1.1", "muse-1": "100.99.1.2",
+             "watcher": "100.99.1.3", "limited": "100.99.1.4"}
+
+
+class AgentRouter:
+    def __init__(self):
+        self.clients = {}
+
+    def register(self, agent_id):
+        self.clients[agent_id] = TestClient(
+            create_app(), client=(AGENT_IPS[agent_id], 50000))
+
+    def _call(self, method, url, **kw):
+        headers = dict(kw.pop("headers", {}) or {})
+        agent = headers.pop("_agent")
+        return self.clients[agent].request(
+            method, url, headers=headers, **kw)
+
+    def get(self, url, **kw):
+        return self._call("GET", url, **kw)
+
+    def post(self, url, **kw):
+        return self._call("POST", url, **kw)
+
+    def delete(self, url, **kw):
+        return self._call("DELETE", url, **kw)
+
+
+def _bind(store, *agent_ids):
+    for agent_id in agent_ids:
+        store.bind_device(AGENT_IPS[agent_id], agent_id, agent_id)
+
 
 @pytest.fixture()
 def registry(tmp_path):
     store = AgentStore(data_dir=tmp_path)
     store.create_agent("agent-a", "Muse", "operate")
     store.create_agent("muse-1", "大肥鱼", "operate")
-    _, tok_x = store.issue_token("agent-a")
-    _, tok_m = store.issue_token("muse-1")
-    return store, tok_x, tok_m
+    _bind(store, "agent-a", "muse-1")
+    return store, "agent-a", "muse-1"
 
 
-def test_tokens_hash_only_and_identity(registry, tmp_path):
+def test_device_identity_and_no_secrets(registry, tmp_path):
     store, tok_x, tok_m = registry
-    assert tok_x.startswith("fm_agent-a_")
-    assert tok_m.startswith("fm_muse-1_")
     raw = (tmp_path / "agents.json").read_text(encoding="utf-8")
-    assert tok_x not in raw and tok_m not in raw  # hashes only
-    ident = store.authenticate(tok_x, legacy_plaintext="shared")
+    assert "tokens" not in raw and "hash" not in raw
+    ident = store.authenticate_device(AGENT_IPS["agent-a"])
     assert ident.agent_id == "agent-a" and ident.tier == "operate"
-    assert store.authenticate(tok_m).display_name == "大肥鱼"
-    assert store.authenticate("fm_agent-a_wrong") is None
-    # public view carries no hash
+    assert ident.auth_method == "device"
+    assert store.authenticate_device(
+        AGENT_IPS["muse-1"]).display_name == "大肥鱼"
+    # unknown / public sources never authenticate
+    assert store.authenticate_device("100.99.9.9") is None
+    assert store.authenticate_device("203.0.113.9") is None
     assert "hash" not in json.dumps(store.list_agents())
 
 
-def test_legacy_dual_accept_hash_and_revoke(registry):
-    store, tok_x, _ = registry
-    legacy = store.authenticate("shared-secret",
-                                legacy_plaintext="shared-secret")
-    assert legacy.agent_id == "legacy" and legacy.legacy
-    # migrate to hash-only: plaintext no longer needed server-side
-    store.set_legacy_hash("shared-secret")
-    assert store.authenticate("shared-secret").agent_id == "legacy"
-    store.revoke_legacy()
-    assert store.authenticate("shared-secret",
-                              legacy_plaintext="shared-secret") is None
-    # per-agent token unaffected by legacy revoke
-    assert store.authenticate(tok_x).agent_id == "agent-a"
-
-
-def test_revoke_and_rotate(registry):
+def test_revoke_and_rebind(registry):
     store, tok_x, tok_m = registry
     store.revoke_agent("muse-1")
-    assert store.authenticate(tok_m) is None
-    assert store.authenticate(tok_x).agent_id == "agent-a"
-    # rotate re-issues (owner action) and re-enables
-    _meta, tok_m2 = store.issue_token("muse-1")
-    assert tok_m2 != tok_m
-    assert store.authenticate(tok_m2).agent_id == "muse-1"
-    assert store.authenticate(tok_m) is None  # old stays revoked
-    # single-token revoke
-    meta, tok_x2 = store.issue_token("agent-a")
-    assert store.revoke_token("agent-a", meta["token_id"])
-    assert store.authenticate(tok_x2) is None
-    assert store.authenticate(tok_x).agent_id == "agent-a"
+    assert store.authenticate_device(AGENT_IPS["muse-1"]) is None
+    assert store.authenticate_device(
+        AGENT_IPS["agent-a"]).agent_id == "agent-a"
+    # re-approval in the panel re-enables + rebinds
+    store.bind_device(AGENT_IPS["muse-1"], "muse-1")
+    assert store.authenticate_device(
+        AGENT_IPS["muse-1"]).agent_id == "muse-1"
+    # unbind alone also cuts access immediately
+    assert store.unbind_device(AGENT_IPS["agent-a"])
+    assert store.authenticate_device(AGENT_IPS["agent-a"]) is None
+
+
+def test_registry_migration_strips_credential_fields(tmp_path):
+    (tmp_path / "agents.json").write_text(json.dumps({
+        "agents": {"agent-a": {
+            "agent_id": "agent-a", "display_name": "Muse",
+            "tier": "operate", "enabled": True,
+            "tokens": [{"token_id": "x", "hash": "y"}]}},
+        "legacy": {"revoked": True},
+        "audit": [],
+        "device_bindings": {"100.99.1.1": {
+            "agent_id": "agent-a", "device_name": "muse"}},
+        "device_rejected": {},
+    }), encoding="utf-8")
+    store = AgentStore(data_dir=tmp_path)
+    assert store.authenticate_device("100.99.1.1").agent_id \
+        == "agent-a"
+    store.update_agent("agent-a", display_name="Muse")
+    raw = (tmp_path / "agents.json").read_text(encoding="utf-8")
+    assert "tokens" not in raw and "legacy" not in raw
+    assert "device_bindings" in raw
 
 
 def test_task_ownership(registry, tmp_path):
     store, tok_x, tok_m = registry
     protocol = ProtocolStore(data_dir=tmp_path)
     protocol.agent_store = store
-    xq = store.authenticate(tok_x)
-    mf = store.authenticate(tok_m)
+    xq = store.authenticate_device(AGENT_IPS[tok_x])
+    mf = store.authenticate_device(AGENT_IPS[tok_m])
     task = protocol.create_task("Muse的任务", owner_agent_id="agent-a",
                                 owner_display_name="Muse")
     assert task["owner_agent_id"] == "agent-a"
@@ -147,7 +186,7 @@ def test_takeover_revokes_lease():
 def test_presence_facts_and_summaries(registry, tmp_path):
     store, tok_x, _ = registry
     presence = PresenceStore(data_dir=tmp_path)
-    ident = store.authenticate(tok_x)
+    ident = store.authenticate_device(AGENT_IPS[tok_x])
     presence.touch(ident)
     summary = agent_summaries(store, presence, tasks=[
         {"id": "t1", "title": "进行中", "status": "active",
@@ -158,7 +197,6 @@ def test_presence_facts_and_summaries(registry, tmp_path):
           if a["agent_id"] == "muse-1"][0]
     assert xq["last_seen_age_seconds"] is not None
     assert xq["current_task"]["title"] == "进行中"
-    assert xq["tokens"][0]["last_used_at"] is not None
     assert mf["last_seen_at"] is None  # 尚未连接, not "offline"
     assert "online" not in json.dumps(summary)
 
@@ -173,7 +211,7 @@ def test_stats_per_agent(tmp_path):
                               rejected_unregistered=True,
                               agent_id="muse-1")
     protocol.record_execution(None, kind="exec", summary="old",
-                              outcome="done")  # legacy bucket
+                              outcome="done")  # history bucket
     per = {r["agent_id"]: r for r in protocol.stats()["per_agent"]}
     assert per["agent-a"]["failed"] == 1
     assert per["muse-1"]["rejected_unregistered"] == 1
@@ -208,14 +246,12 @@ def test_l3_confirmation_bound_to_agent_and_task(tmp_path):
 
 @pytest.fixture()
 def http_agents(tmp_path, monkeypatch):
-    """Live app with two agents + legacy, isolated data dir."""
+    """Live app with three device-bound agents, isolated data."""
     store = AgentStore(data_dir=tmp_path)
     store.create_agent("agent-a", "Muse", "operate")
     store.create_agent("muse-1", "大肥鱼", "operate")
     store.create_agent("watcher", "观察者", "readonly")
-    _, tok_x = store.issue_token("agent-a")
-    _, tok_m = store.issue_token("muse-1")
-    _, tok_r = store.issue_token("watcher")
+    _bind(store, "agent-a", "muse-1", "watcher")
     monkeypatch.setattr(agents_mod.agent_store, "_dir", tmp_path)
     monkeypatch.setattr(agents_mod.agent_store, "_loaded", False)
     monkeypatch.setattr(agents_mod.presence_store, "_dir", tmp_path)
@@ -225,13 +261,15 @@ def http_agents(tmp_path, monkeypatch):
     monkeypatch.setattr(protocol_mod.store, "_loaded", False)
     old_mode = settings.admission_mode
     settings.admission_mode = "strict"
-    client = TestClient(create_app())
-    yield client, tok_x, tok_m, tok_r
+    client = AgentRouter()
+    for agent_id in ("agent-a", "muse-1", "watcher"):
+        client.register(agent_id)
+    yield client, "agent-a", "muse-1", "watcher"
     settings.admission_mode = old_mode
 
 
-def _h(token, task=None, agent=None):
-    headers = {"X-FastMesh-Token": token}
+def _h(agent_id, task=None, agent=None):
+    headers = {"_agent": agent_id}
     if task:
         headers["X-FastMesh-Task"] = task
     if agent:
@@ -241,14 +279,17 @@ def _h(token, task=None, agent=None):
 
 def test_http_identity_ownership_lease_readonly(http_agents):
     client, tok_x, tok_m, tok_r = http_agents
-    # identity from token; legacy shared token still works
+    # identity from the device binding
     me = client.get("/agents/me", headers=_h(tok_x)).json()
     assert me["agent"]["agent_id"] == "agent-a"
+    assert me["agent"]["auth_method"] == "device"
     me = client.get("/agents/me", headers=_h(tok_m)).json()
     assert me["agent"]["display_name"] == "大肥鱼"
-    me = client.get("/agents/me",
-                    headers=_h("unit-test-token")).json()
-    assert me["agent"]["agent_id"] == "legacy"
+    # unknown device: zero access
+    stranger = TestClient(create_app(),
+                          client=("100.99.9.9", 50000))
+    assert stranger.get("/agents/me").status_code in (401, 403)
+    assert stranger.get("/snapshot").status_code in (401, 403)
     # mismatched configured identity rejected
     r = client.get("/agents/me", headers=_h(tok_x, agent="muse-1"))
     assert r.status_code == 403

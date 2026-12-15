@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 from .activity import EXEC
 from .activity import manager as activity
 from .core import logger, psutil, settings
-from .security import redact_args, require_token
+from .security import redact_args, require_auth
 from .util import decode_bytes, truncate
 
 router = APIRouter()
@@ -457,7 +457,7 @@ def _exec_response(task: TaskInfo, created: bool) -> dict:
     return out
 
 
-@router.post("/exec", dependencies=[Depends(require_token)])
+@router.post("/exec", dependencies=[Depends(require_auth)])
 def exec_cmd(req: ExecRequest):
     """Start a command.  Optional request_id makes retries safe
     (same id+payload returns the existing task, never re-runs);
@@ -473,7 +473,7 @@ def exec_cmd(req: ExecRequest):
     return _exec_response(task, created)
 
 
-@router.get("/tasks/{task_id}", dependencies=[Depends(require_token)])
+@router.get("/tasks/{task_id}", dependencies=[Depends(require_auth)])
 def get_task(task_id: str,
              wait: float = Query(default=0.0, ge=0, le=120)):
     """Task status/output.  wait>0 long-polls until the task
@@ -487,7 +487,7 @@ def get_task(task_id: str,
     return task.to_dict()
 
 
-@router.get("/tasks/{task_id}/events", dependencies=[Depends(require_token)])
+@router.get("/tasks/{task_id}/events", dependencies=[Depends(require_auth)])
 def get_task_events(task_id: str,
                     after_seq: int = Query(default=0, ge=0),
                     wait: float = Query(default=0.0, ge=0, le=60),
@@ -644,7 +644,7 @@ def _subscribe(task: TaskInfo, after_seq: int):
         raise
 
 
-@router.post("/exec/stream", dependencies=[Depends(require_token)])
+@router.post("/exec/stream", dependencies=[Depends(require_auth)])
 def exec_stream(req: ExecStreamRequest):
     """Stream a command's output as NDJSON (one JSON object per line).
 

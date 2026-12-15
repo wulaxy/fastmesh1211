@@ -17,7 +17,7 @@ from fastmesh1211.config import Settings
 
 def make_settings(tmp_path: Path) -> Settings:
     settings = Settings(
-        host="127.0.0.1", port=18001, token="old-token-value-1234",
+        host="127.0.0.1", port=18001,
         allowed_ips={"127.0.0.1"}, data_dir=tmp_path / "data",
         config_path=tmp_path / "config.json")
     settings.ensure_dirs()
@@ -37,14 +37,6 @@ def test_parse_mode():
     assert control.parse_mode(["--version"]) == "version"
     # Service wins over tray if both are passed (shell spawns service).
     assert control.parse_mode(["--tray", "--service"]) == "service"
-
-
-def test_mask_token():
-    assert control.mask_token("") == "（未生成）"
-    assert control.mask_token("short") == "••••••••"
-    masked = control.mask_token("abcdefgh12345678")
-    assert masked.startswith("abcd") and masked.endswith("5678")
-    assert "efgh1234" not in masked
 
 
 def test_format_uptime():
@@ -84,18 +76,9 @@ def test_save_config_preserves_unknown_keys(tmp_path):
     raw = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
     assert raw["allowed_ips"] == ["127.0.0.1", "100.64.0.2"]
     assert raw["custom_key"] == "keep-me"
+    # Removed credential keys are dropped on save (migration).
+    assert "token" not in raw
     assert settings.allowed_ips == {"127.0.0.1", "100.64.0.2"}
-
-
-def test_regenerate_token_persists_everywhere(tmp_path):
-    settings = make_settings(tmp_path)
-    new = control.regenerate_token(settings)
-    assert new and new != "old-token-value-1234"
-    assert settings.token == new
-    assert settings.token_file.read_text(encoding="utf-8").strip() == new
-    raw = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-    assert raw["token"] == new
-    assert raw["custom_key"] == "keep-me"
 
 
 def test_tail_log(tmp_path):
@@ -372,20 +355,22 @@ def test_refresh_settings_mtime_gate(monkeypatch, tmp_path):
     class FakeSettings:
         host = "127.0.0.1"
         port = 8001
-        token = "t"
         allowed_ips = set()
         overlay_glow = True
         overlay_badge = True
         takeover_pause = True
+        resume_request = True
+        auto_update_check = True
+        admission_mode = "strict"
         config_path = cfg
 
     monkeypatch.setattr(
         desktop, "load_settings",
-        lambda generate_token=True: loads.append(1) or FakeSettings())
+        lambda: loads.append(1) or FakeSettings())
     monkeypatch.setattr(
         "fastmesh1211.config.find_config_path", lambda: cfg)
     # refresh_settings writes into the module-global settings;
-    # swap in a throwaway so later tests keep the real token/IPs.
+    # swap in a throwaway so later tests keep the real IPs.
     monkeypatch.setattr(desktop, "settings", FakeSettings())
     app = desktop.DesktopApp.__new__(desktop.DesktopApp)
     app._config_mtime = None
@@ -401,15 +386,14 @@ def test_refresh_settings_mtime_gate(monkeypatch, tmp_path):
     assert len(loads) == 2
 
 
-def test_export_agentkit_is_token_free(tmp_path, monkeypatch):
-    """0.10.36: skill package never carries token/config/IP."""
+def test_export_agentkit_is_secret_free(tmp_path, monkeypatch):
+    """Skill package never carries secrets/config/IP."""
     import zipfile
 
     from fastmesh1211 import desktop
 
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     (tmp_path / "Desktop").mkdir()
-    monkeypatch.setattr(desktop.settings, "token", "fm_secret-do-not-ship")
     api = desktop.PanelApi.__new__(desktop.PanelApi)
     result = api.export_agentkit()
     assert result["ok"] is True
@@ -418,7 +402,7 @@ def test_export_agentkit_is_token_free(tmp_path, monkeypatch):
         blob = b"".join(z.read(n) for n in names)
     assert not any(n.endswith(("connection.json", ".env", "token.txt"))
                    for n in names)
-    assert b"fm_secret-do-not-ship" not in blob
+    assert b"X-FastMesh-Token" not in blob
     assert any(n.endswith("CONNECT.md") for n in names)
     assert any("/skills/" in n for n in names)
     assert "kit-config" not in desktop.PANEL_HTML

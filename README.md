@@ -30,22 +30,22 @@ ZeroTier、WireGuard、Headscale 也可以，道理一样：两台机器进同�
    - **监听地址**填电脑的 Tailscale 地址（上面记的第一个），保存后按提示重启服务。
    - **允许访问的 IP** 一行一个，填 Agent 机器的 Tailscale 地址，再加一行 `127.0.0.1`（本机面板要用），保存后重启服务。
 3. 回「概览」看服务状态是运行中，就好了。Agent 身份在面板
-   「Agent 与接入」页管理：内网设备可申请设备绑定、你批准后
-   免 Token 连接；也可以每个 Agent 发一份自己的 Token。
+   「Agent 与接入」页管理：Agent 的设备在内网里申请设备绑定，
+   你批准后它就以那个 Agent 身份连接，不用保管任何密钥。
 
-白名单的意思：只有名单里的 IP 能连这个接口，名单外的直接拒绝，连 Token 都不用验。所以只填你自己的机器，别填网段。
+白名单的意思：只有名单里的 IP 能连这个接口，名单外的直接拒绝（已绑定设备除外，绑定本身就是批准）。所以只填你自己的机器，别填网段。
 
 ### 3. 把接入包给 Agent
 
-面板左侧「Agent 与接入」页导出接入包，桌面上会生成 `FastMesh-AgentKit.zip`，里面有接口说明和客户端代码；连接配置（地址 + Agent ID，设备绑定免 Token 或该 Agent 自己的 Token）按 CONNECT.md 给对应 Agent。多个 Agent 身份独立，任务互不干扰、GUI 租约仲裁，气泡会显示是谁在操作。
+面板左侧「Agent 与接入」页导出接入包，桌面上会生成 `FastMesh-AgentKit.zip`，里面有接口说明和客户端代码；连接配置（地址 + Agent ID）按 CONNECT.md 给对应 Agent，它申请绑定、你在面板批准即可。多个 Agent 身份独立，任务互不干扰、GUI 租约仲裁，气泡会显示是谁在操作。
 
 把这个 zip 拖给你的 Agent，跟它说一句「解压，按里面的说明连我的电脑」。它读完就会自己连。
 
-Token 轮换了、IP 变了，把新配置给对应 Agent 就行。旧共用 Token 在迁移期仍可用，确认所有 Agent 都换上自己的后，在面板设置页吊销旧的。
+IP 变了，把新地址给对应 Agent 就行；设备换了就让它重新申请绑定。
 
 ## 安全
 
-- 设备绑定或 Token 按 Agent 身份单独授权，能力范围在面板身份卡上勾；绑定只认内网来源、必须你批准、可随时解除。高权限 Token 当密码保管。接入包不含 Token，可以放心转发。
+- 设备绑定按 Agent 身份单独授权，能力范围在面板身份卡上勾；绑定只认内网来源、必须你批准、可随时解除。没有要保管或转发的密钥，接入包可以放心转发。未知设备除了申请绑定和查自己的绑定状态，什么都访问不了。
 - 默认只监听 `127.0.0.1`。改成内网地址后，只有允许 IP 或已绑定设备能连。
 - 不要绑 `0.0.0.0`，不要把端口映射到公网。接口本身没有 TLS，加密靠 VPN 隧道。
 - 服务用普通权限跑。UAC 弹窗、锁屏它碰不了，要你自己点，这是故意的。
@@ -59,18 +59,17 @@ Token 轮换了、IP 变了，把新配置给对应 Agent 就行。旧共用 Tok
 {
   "host": "100.x.x.x",
   "port": 8001,
-  "token": "",
   "allowed_ips": ["127.0.0.1", "100.y.y.y"]
 }
 ```
 
-`token` 留空首次启动会自动生成。环境变量 `FASTMESH1211_HOST`、`_PORT`、`_TOKEN`、`_ALLOWED_IPS` 可以覆盖配置文件。
+环境变量 `FASTMESH1211_HOST`、`_PORT`、`_ALLOWED_IPS` 可以覆盖配置文件。
 
 ## 接口
 
 常用几个：
 
-- `GET /health` 健康检查，不用 Token
+- `GET /health` 健康检查（仅本机与已绑定设备）
 - `POST /exec` 跑命令，`/exec/stream` 流式输出
 - `POST /files/upload-raw`、`GET /files/download` 传文件，支持断点续传
 - `GET /screenshot` 截图
@@ -127,4 +126,4 @@ certificate by [SignPath Foundation](https://signpath.org).
   other networked systems unless specifically requested by the user
   or the person installing or operating it. It binds only to the
   address configured by the user (loopback by default) and serves
-  only clients presenting the user's token from allowlisted IPs.
+  only owner-bound devices from the private network.

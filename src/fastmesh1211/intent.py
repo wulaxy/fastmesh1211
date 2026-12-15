@@ -21,7 +21,7 @@ plus resolved context — the agent cannot downgrade itself:
   owner confirmation bound to the exact params hash. The agent
   creates a confirmation request; only the owner approves it in
   the local panel (there is deliberately no HTTP approve route —
-  the token holder must not approve its own high-risk action).
+  an agent must not approve its own high-risk action).
   Changed params, expiry, denial or reuse all reject.
 
 Unknown intents are denied by default (use a registered
@@ -57,11 +57,11 @@ from .protocol import (
     wants_detail,
 )
 from .protocol import store as protocol_store
-from .security import identity_from_request, require_token
+from .security import identity_from_request, require_auth
 from .windows import enum_windows
 
 router = APIRouter()
-AUTH = [Depends(require_token)]
+AUTH = [Depends(require_auth)]
 
 # ---------------------------------------------------------- registry
 # id -> capability contract. lane is the BASE lane; semantic
@@ -139,9 +139,9 @@ HIGH_RISK_KEYWORDS = (
     "转账", "确认订单", "确认付款", "确认提交", "确认删除",
     "确认发送", "立即支付", "去结算",
 )
-# Bare "send"/"remove" only count as whole-ish tokens to avoid
+# Bare "send"/"remove" only count as whole-ish words to avoid
 # matching "sender"/"removed items" labels.
-_HIGH_RISK_TOKENS = ("send", "remove")
+_HIGH_RISK_WORDS = ("send", "remove")
 
 
 def high_risk_hits(texts) -> list[str]:
@@ -152,7 +152,7 @@ def high_risk_hits(texts) -> list[str]:
             if kw in low and kw not in hits:
                 hits.append(kw)
         words = {w.strip(".,:;!?()[]{}<>\"'") for w in low.split()}
-        for tok in _HIGH_RISK_TOKENS:
+        for tok in _HIGH_RISK_WORDS:
             if tok in words and tok not in hits:
                 hits.append(tok)
     return hits

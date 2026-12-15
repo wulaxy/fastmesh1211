@@ -13,7 +13,7 @@ block replay of that operation only.
 
 P1: subtask tree (parent_task_id + delegation metadata:
 claimed_actor_id is agent self-report, auth_principal is the
-server-confirmed token holder — never conflated), parent
+server-confirmed bound-device agent — never conflated), parent
 completion blocked by open children, trusted server-derived
 stats (no agent self-reported metrics, no scoring).
 
@@ -29,9 +29,9 @@ to exec jobs. Write operations accept an OPTIONAL
 ``X-FastMesh-Task: <id>`` header (or ``task_id`` in JSON
 body/query) plus an optional ``X-FastMesh-Intent`` statement for
 the bubble (absent = no penalty). Read-only calls, protocol task
-management and hook event ingestion (own ingest token) are exempt
+management and local hook event ingestion are exempt
 from operation recording. There is no emergency bypass: identity
-and capability checks apply to every token holder.
+and capability checks apply to every bound agent.
 
 Results are separate dimensions, never one ambiguous done:
 transport, execution (a nonzero exec exit is failed even on HTTP
@@ -67,14 +67,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .agents import (
-    LEGACY_ID,
+    HISTORY_ID,
     agent_store,
     capability_for_route,
     gui_lease,
     presence_store,
 )
 from .core import logger, settings
-from .security import identity_from_headers, require_token
+from .security import identity_from_headers, require_auth
 
 TASK_STATUSES = ("registered", "offered", "active", "waiting_user", "stale",
                  "needs_reconciliation",
@@ -292,10 +292,10 @@ def _claimed_mismatch(claimed: str, owner_agent_id: str,
 
 def task_owner(task: dict | None) -> str:
     if not task:
-        return LEGACY_ID
+        return HISTORY_ID
     owner = task.get("owner_agent_id") or task.get("auth_principal")
-    # Pre-0.10.34 tasks were created under the shared token.
-    return LEGACY_ID if owner in (None, "", "token-holder") else owner
+    # Pre-multi-agent tasks have no recorded owner agent.
+    return HISTORY_ID if owner in (None, "", "token-holder") else owner
 
 
 def task_not_owned_error(task: dict, identity,
@@ -468,7 +468,7 @@ class ProtocolStore:
                     parent_task_id: str | None = None,
                     claimed_actor_id: str = "",
                     delegation_note: str = "",
-                    owner_agent_id: str = LEGACY_ID,
+                    owner_agent_id: str = HISTORY_ID,
                     owner_display_name: str = "",
                     assignee_agent_id: str | None = None,
                     delegated_from_agent_id: str | None = None,
@@ -514,8 +514,8 @@ class ProtocolStore:
             "temporary": temporary,
             "parent_task_id": parent_task_id,
             "claimed_actor_id": sanitize_text(claimed_actor_id, 80),
-            # Server-confirmed principal from the credential
-            # (0.10.34): the agent whose token created the task.
+            # Server-confirmed principal: the bound-device agent
+            # that created the task.
             # claimed_actor_id is self-report traceability only;
             # a mismatch is flagged, never trusted.
             "auth_principal": owner_agent_id,
@@ -705,7 +705,7 @@ class ProtocolStore:
                             note: str = "",
                             identity=None) -> dict | None:
         """Confirm/void one pending operation (taskless or linked).
-        Also resolves legacy task executions by id. Owner agent
+        Also resolves old task executions by id. Owner agent
         only when identity is given (panel passes None)."""
         if action not in ("confirm", "void"):
             raise HTTPException(400, "action must be confirm or void")
@@ -900,7 +900,7 @@ class ProtocolStore:
             task = self._tasks.get(task_id) if task_id else None
             now = started_at or _now()
             agent = agent_id or (task_owner(task) if task
-                                 else LEGACY_ID)
+                                 else HISTORY_ID)
             op = {
                 "id": uuid.uuid4().hex[:16],
                 "operation_id": None,  # filled below (== id)
@@ -1134,9 +1134,7 @@ class ProtocolStore:
         out["operation_id"] = op["id"]
         out["owner_agent_id"] = op.get("agent_id")
         out["owner_display_name"] = self.agent_store.display_name(
-            op.get("agent_id") or LEGACY_ID)
-        if op.get("agent_id") == LEGACY_ID:
-            out["owner_display_name"] = "旧 Token"
+            op.get("agent_id") or HISTORY_ID)
         task = self._tasks.get(op.get("task_id") or "")
         out["task_title"] = task["title"] if task else ""
         out["started_at_iso"] = _iso(op.get("started_at"))
@@ -1232,7 +1230,7 @@ class ProtocolStore:
             return {
                 "agent_id": op.get("agent_id"),
                 "display_name": self.agent_store.display_name(
-                    op.get("agent_id") or LEGACY_ID),
+                    op.get("agent_id") or HISTORY_ID),
                 "operation_id": op["id"],
                 "title": op.get("title") or "操作",
                 "intent": intent,
@@ -1280,7 +1278,7 @@ class ProtocolStore:
                     "label": "自动分组（非任务）",
                     "agent_id": last.get("agent_id"),
                     "display_name": self.agent_store.display_name(
-                        last.get("agent_id") or LEGACY_ID),
+                        last.get("agent_id") or HISTORY_ID),
                     "instance_id": last.get("instance_id", ""),
                     "operation_count": len(ops),
                     "operation_ids": [o["id"] for o in ops],
@@ -1301,7 +1299,7 @@ class ProtocolStore:
             return out[:max(1, min(200, limit))]
 
     def timeline(self, limit: int = 100) -> list[dict]:
-        """Operations (taskless + task-linked) merged with legacy
+        """Operations (taskless + task-linked) merged with old
         task executions, newest first, deduped by id."""
         with self._lock:
             self._ensure_loaded()
@@ -1471,7 +1469,7 @@ class ProtocolStore:
                     continue
                 totals["taskless_operations"] += 1
                 totals["executions"] += 1
-                erow = agent_row(op.get("agent_id") or LEGACY_ID)
+                erow = agent_row(op.get("agent_id") or HISTORY_ID)
                 erow["executions"] += 1
                 erow["operations"] = erow.get("operations", 0) + 1
                 erow["taskless_operations"] = \
@@ -1638,7 +1636,7 @@ store = ProtocolStore()
 
 # ------------------------------------------------------------ routes
 router = APIRouter()
-AUTH = [Depends(require_token)]
+AUTH = [Depends(require_auth)]
 
 
 class TaskCreate(BaseModel):
@@ -1688,7 +1686,7 @@ def intent_from_headers(hdrs: dict) -> str:
 def _identity(request: Request):
     from .security import identity_from_request
     identity = identity_from_request(request)
-    if identity is None:  # require_token already ran; defensive
+    if identity is None:  # require_auth already ran; defensive
         raise HTTPException(401, detail="unauthorized")
     return identity
 
@@ -1699,7 +1697,7 @@ def create_task(req: TaskCreate, request: Request):
     for delegation, long goals, owner-visible progress, or an
     explicit completion condition). Ordinary writes need no task;
     the server auto-records an Operation. When a task exists,
-    pass its id as X-FastMesh-Task. Owned by the token's agent;
+    pass its id as X-FastMesh-Task. Owned by your agent;
     other agents can read but not advance it (403)."""
     identity = _identity(request)
     if req.parent_task_id:
@@ -1901,7 +1899,7 @@ def protocol_tree(limit: int = 100):
 
 @router.get("/agents/me", dependencies=AUTH)
 def agent_me(request: Request):
-    """Who this token belongs to (identity from credential)."""
+    """Who this bound device is (server-derived identity)."""
     identity = _identity(request)
     return {"ok": True, "agent": identity.public(),
             "gui_lease": gui_lease.current()}
@@ -1910,15 +1908,12 @@ def agent_me(request: Request):
 @router.get("/agents", dependencies=AUTH)
 def agents_list(request: Request):
     """Registry + presence facts (last request, current task,
-    lease holder). No hashes, no fake online state."""
+    lease holder). No fake online state."""
     from .agents import agent_summaries
     out = agent_summaries(tasks=store.list_tasks(100))
     for row in out.get("agents", []):
         row["derived_activity"] = store.derived_activity(
             row["agent_id"])
-    if isinstance(out.get("legacy"), dict):
-        out["legacy"]["derived_activity"] = \
-            store.derived_activity(LEGACY_ID)
     out["activity"] = store.derived_activity()
     return {"ok": True, **out}
 
@@ -1963,7 +1958,7 @@ _WRITE_RULES = [
 # (observation; screenshot still counted), /protocol/* (task/
 # operation management itself), /intent (records its own Operation
 # with lane semantics), /mailbox/* (coordination, owner-visible),
-# /events/ingest (hook scripts, own ingest token, cannot act).
+# /events/ingest (local hook scripts, cannot act).
 
 def _query_param(scope, name: str) -> str | None:
     qs = scope.get("query_string", b"").decode("utf-8", "replace")
@@ -2192,11 +2187,7 @@ class ProtocolMiddleware:
             if cap:
                 ident0 = identity_from_headers(
                     headers0, client_ip=client)
-                if ident0 is not None and (
-                        not settings.allowed_ips
-                        or client in settings.allowed_ips
-                        or ident0.auth_method == "device") \
-                        and not ident0.has(cap):
+                if ident0 is not None and not ident0.has(cap):
                     await _send_json(send, 403, {
                         "ok": False,
                         "code": "READONLY_AGENT"
@@ -2222,14 +2213,8 @@ class ProtocolMiddleware:
             return
 
         identity = identity_from_headers(headers0, client_ip=client)
-        authed = identity is not None
-        # Owner-bound device (0.10.46) is allowlisted by binding.
-        allowlisted = not settings.allowed_ips or \
-            client in settings.allowed_ips or \
-            (identity is not None
-             and identity.auth_method == "device")
         scope = {**scope, "fastmesh_identity": identity}
-        if not (authed and allowlisted):
+        if identity is None:
             # Fall through to normal 401/403; no operation for
             # unauthenticated callers.
             await self.app(scope, receive, send)

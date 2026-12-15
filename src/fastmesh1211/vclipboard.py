@@ -33,12 +33,12 @@ from pydantic import BaseModel, Field
 from . import clipboard
 from .core import logger, settings
 from .mailbox import redact_body
-from .security import identity_from_request, require_token
+from .security import identity_from_request, require_auth
 
 MAX_CHARS = 131072  # 128k chars; a clipboard, not a file store
 PREVIEW_CHARS = 120
 
-AUTH = [Depends(require_token)]
+AUTH = [Depends(require_auth)]
 
 
 def _iso(ts: float | None) -> str | None:

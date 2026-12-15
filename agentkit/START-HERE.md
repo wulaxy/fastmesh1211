@@ -2,14 +2,13 @@
 
 1. Read `CONNECT.md` (your agent identity + connection), then
    `AGENTS.md` (routing) and the matching skill in `skills/`.
-2. This package is token-free (no credentials, no connection
-   config) and safe to forward. Configure `FASTMESH1211_URL` +
-   `FASTMESH1211_AGENT_ID` via env. Credential: device binding
-   (0.10.46, overlay device — POST /device/register, owner
-   approves in panel, then token-free) or your OWN per-agent
-   `FASTMESH1211_TOKEN` issued in the panel and delivered
-   separately (env or restricted token file). Never commit or
-   echo the token; never borrow another agent's.
+2. This package holds no secrets and no connection config;
+   safe to forward. Configure `FASTMESH1211_URL` +
+   `FASTMESH1211_AGENT_ID` via env. There is no credential:
+   device binding is the only auth — overlay device POSTs
+   /device/register, the owner approves in the panel, then
+   you are that agent. Unknown/pending devices can only
+   register and check status.
 3. Optional: `python install.py --config <mcp-config.json>` merges
    the FastMesh MCP server entry without overwriting other servers.
    `--check` verifies, `--uninstall` removes only our entry.

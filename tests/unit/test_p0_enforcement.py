@@ -12,8 +12,8 @@ from fastmesh1211.config import _admission_mode
 from fastmesh1211.core import settings
 from fastmesh1211.protocol import store
 
-H = {"X-FastMesh-Token": "unit-test-token"}
-client = TestClient(create_app())
+H = {"X-FastMesh-Agent-Id": "unit-test"}
+client = TestClient(create_app(), client=("127.0.0.1", 50000))
 
 
 @pytest.fixture

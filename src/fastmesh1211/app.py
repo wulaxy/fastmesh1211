@@ -70,13 +70,14 @@ class AuditAllowlistMiddleware:
         client = scope["client"][0] if scope.get("client") else ""
         path = scope.get("path", "")
         method = scope.get("method", "")
-        # Event ingest comes from hook scripts on this same machine,
-        # which may source from the bind address itself (not in the
-        # allowlist). It carries its own ingest token + rate limit.
-        # Device binding (0.10.46): /device/* is how an unknown
-        # overlay device asks for approval (rate-limited, overlay
-        # sources only, no access beyond the request), and an
-        # owner-bound device is allowlisted by the binding itself.
+        # Event ingest comes from hook scripts on this same
+        # machine, which may source from the bind address itself
+        # (not in the allowlist); the route itself only accepts
+        # local sources (loopback / bind address) + rate limit.
+        # /device/* is how an unknown overlay device asks for
+        # approval (rate-limited, overlay sources only, no access
+        # beyond the request), and an owner-bound device is
+        # allowlisted by the binding itself.
         device_path = path in ("/device/register", "/device/status")
         bound_device = False
         if not device_path and settings.allowed_ips \
@@ -186,9 +187,19 @@ def create_app() -> FastAPI:
                        compresslevel=6)
 
     @app.get("/health")
-    def health():
-        """Minimal unauthenticated probe: no version/service disclosure."""
-        return {"status": "ok"}
+    def health(request: Request):
+        """Local probe for the desktop shell: loopback, the bind
+        address itself, or an owner-bound source. Unknown
+        devices get nothing here either (the panel probe counts
+        403 as "service up"). No version/service disclosure."""
+        from .agents import agent_store
+        from .security import is_loopback_ip
+        ip = request.client.host if request.client else ""
+        if (is_loopback_ip(ip) or ip == settings.host
+                or agent_store.authenticate_device(ip) is not None):
+            return {"status": "ok"}
+        return JSONResponse(status_code=403,
+                            content=error_body(403, "forbidden"))
 
     app.include_router(device_router)
     app.include_router(tasks_router)

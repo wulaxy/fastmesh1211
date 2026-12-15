@@ -28,8 +28,8 @@ from fastmesh1211.protocol import (
     verification_category,
 )
 
-H = {"X-FastMesh-Token": "unit-test-token"}
-client = TestClient(create_app())
+H = {"X-FastMesh-Agent-Id": "unit-test"}
+client = TestClient(create_app(), client=("127.0.0.1", 50000))
 
 
 @pytest.fixture(autouse=True)
@@ -331,7 +331,7 @@ def test_capability_still_enforced_taskless(tmp_path):
 # ------------------------------------------------------------ stage 2
 def test_sdk_no_ceremony_and_intent_header():
     from fastmesh1211.client import FastMesh1211Client
-    c = FastMesh1211Client("http://127.0.0.1:8001", "tok",
+    c = FastMesh1211Client("http://127.0.0.1:8001",
                            agent_id="agent-a")
     assert c.protocol_task_id is None
     c.set_intent("写周报")
@@ -395,7 +395,7 @@ def test_timeline_and_agents_carry_activity(tmp_path):
     assert full["operations"] and full["executions"]
     assert tl["activity"]["state"] == "recent"
     agents = client.get("/agents", headers=H).json()
-    assert "derived_activity" in agents["legacy"]
+    assert "legacy" not in agents
     snap = client.get("/snapshot", headers=H).json()
     assert snap["capabilities"]["operation_first"] is True
     assert snap["capabilities"]["task_optional"] is True

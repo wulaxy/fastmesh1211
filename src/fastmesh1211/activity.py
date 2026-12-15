@@ -319,7 +319,7 @@ class ActivityManager:
                            agent_name=agent_name)
             if agent_name:
                 # Bubble names WHO is operating: Muse 正在接管 /
-                # 大肥鱼 查看屏幕 / 旧 Token 执行命令.
+                # 大肥鱼 查看屏幕 / 历史身份 执行命令.
                 label = op.label
                 if label.startswith("Agent "):
                     label = label[len("Agent "):]
@@ -857,7 +857,7 @@ def user_takeover_error() -> HTTPException:
 
 async def require_agent_control(request: Request) -> None:
     """FastAPI dependency for GUI-mutating routes.  Listed after
-    require_token so unauthenticated callers still get 401, never
+    require_auth so unauthenticated callers still get 401, never
     lock-state details.  Lock (423) wins over a stale epoch (409);
     the epoch may arrive as the X-FastMesh-Expected-Epoch header
     (any gated route) or an expected_epoch body field (checked in
@@ -912,8 +912,7 @@ class ActivityMiddleware:
             identity = identity_from_headers(
                 hdrs, client_ip=_client or None)
             if identity is not None:
-                agent_name = ("旧 Token" if identity.legacy
-                              else identity.display_name)
+                agent_name = identity.display_name
         except Exception:
             agent_name = ""
         op = self.manager.begin_request(scope.get("method", ""), path,
@@ -975,8 +974,6 @@ def _protocol_display() -> DisplayState | None:
         age_text = f"{int(age)}秒前" if age < 60 else \
             f"{int(age // 60)}分钟前"
         owner = act.get("display_name") or ""
-        if act.get("agent_id") == "legacy":
-            owner = "旧 Token"
         # Intent is the agent's statement; title is server fact.
         # Show intent when present, else the operation title.
         what = (act.get("intent") or act.get("title")
@@ -1019,8 +1016,6 @@ def _protocol_display() -> DisplayState | None:
     }.get(status, ("等待 Agent", "blue"))
     title = (task.get("title") or "任务")[:24]
     owner = task.get("owner_display_name") or ""
-    if task.get("owner_agent_id") == "legacy":
-        owner = "旧 Token"
     text = f"{owner} · {title} · {phrase} · {age_text}" if owner \
         else f"{title} · {phrase} · {age_text}"
     if task.get("requires_gui"):

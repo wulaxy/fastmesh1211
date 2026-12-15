@@ -66,10 +66,11 @@ def make_server():
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
-def test_client_reuses_connection_and_sends_token():
+def test_client_reuses_connection_no_credential_header():
     server, url = make_server()
     try:
-        with FastMesh1211Client(url, "secret-token", proxy="") as client:
+        with FastMesh1211Client(url, proxy="",
+                                agent_id="agent-a") as client:
             assert client.health() == {"status": "ok"}
             assert client.health() == {"status": "ok"}
             assert client.health() == {"status": "ok"}
@@ -77,7 +78,8 @@ def test_client_reuses_connection_and_sends_token():
         assert Handler.connections == 1
         assert client.connections_opened == 1
         headers = Handler.requests[0][2]
-        assert headers["X-FastMesh-Token"] == "secret-token"
+        assert "X-FastMesh-Token" not in headers
+        assert headers["X-FastMesh-Agent-Id"] == "agent-a"
         assert headers["Accept-Encoding"] == "gzip"
     finally:
         server.shutdown()
@@ -86,7 +88,7 @@ def test_client_reuses_connection_and_sends_token():
 def test_client_decodes_gzip():
     server, url = make_server()
     try:
-        with FastMesh1211Client(url, "t", proxy="") as client:
+        with FastMesh1211Client(url, proxy="") as client:
             result = client.request("GET", "/big")
         assert result["data"] == "x" * 5000
     finally:
@@ -97,7 +99,7 @@ def test_client_retries_idempotent_get_on_503():
     server, url = make_server()
     try:
         Handler.fail_next_gets = 2
-        with FastMesh1211Client(url, "t", proxy="", retries=2) as client:
+        with FastMesh1211Client(url, proxy="", retries=2) as client:
             assert client.health() == {"status": "ok"}
         assert len(Handler.requests) == 3
     finally:
@@ -107,7 +109,7 @@ def test_client_retries_idempotent_get_on_503():
 def test_client_never_retries_post():
     server, url = make_server()
     try:
-        with FastMesh1211Client(url, "t", proxy="", retries=3) as client:
+        with FastMesh1211Client(url, proxy="", retries=3) as client:
             try:
                 client.click(1, 2)
                 raise AssertionError("expected FastMesh1211Error")
@@ -123,7 +125,7 @@ def test_client_never_retries_post():
 def test_client_recovers_from_dropped_keepalive():
     server, url = make_server()
     try:
-        with FastMesh1211Client(url, "t", proxy="") as client:
+        with FastMesh1211Client(url, proxy="") as client:
             assert client.request("GET", "/close") == {"status": "closing"}
             # Server closed the pooled connection; next call (even a
             # POST) must transparently open a fresh one.

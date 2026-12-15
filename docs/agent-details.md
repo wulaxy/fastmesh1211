@@ -72,7 +72,7 @@ Two daily actions: `mailbox_send(to, body)` /
 current inbox in one call; receiving alone marks nothing).
 type/task_id optional. Store-and-forward: send proves
 **stored**, never delivered. Owner sees all; secret-looking
-text redacted server-side, never mail tokens. Panel md export
+text redacted server-side, never mail secrets. Panel md export
 is a non-authoritative snapshot. Old ack endpoint deprecated.
 Four-word replies: 收到 read/no commitment, 接受 started,
 完成 done+result, 卡住 blocked+reason; ack ≠ acceptance.
@@ -80,17 +80,17 @@ Delegation offers a child task owned by the recipient
 (`offered` until accepted; decline needs reason; parent
 blocks until child finishes; GUI delegation needs the
 recipient's desktop_gui capability). Identity card (display
-name, capability checkboxes, expiry/IP binding) is owner
-panel-only; `agent_me` shows yours.
+name, capability checkboxes) is owner panel-only; device
+binding is the only auth; `agent_me` shows yours.
 
 ## Recovery details
 
 - Unreachable: check overlay tunnel first. Service down + SSH:
   `schtasks /run /tn FastMesh1211` (tray mode, no window pop),
   wait, re-probe snapshot. Desktop window close only
-  minimises to tray; tray 退出 stops the service. Token
-  suddenly invalid: owner may have regenerated it — ask.
-- 401/403: token/allowlist/identity mismatch. Stop, report.
+  minimises to tray; tray 退出 stops the service.
+- 401/403: device not bound (register + wait for panel
+  approval), allowlist, or identity mismatch. Stop, report.
 - Input refused with a window foreground: probably elevated;
   ask owner to minimise it or click target first.
 - Takeover bubble is capture-excluded (invisible in UU etc.):

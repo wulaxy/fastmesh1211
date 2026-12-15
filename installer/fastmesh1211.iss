@@ -3,7 +3,7 @@
 ; Installs per-user (no admin) as a normal desktop app: shortcuts,
 ; optional logon autostart (tray mode), clean uninstall.
 #define MyAppName "FastMesh"
-#define MyAppVersion "0.10.46"
+#define MyAppVersion "0.10.47"
 #define MyAppExeName "FastMesh.exe"
 
 [Setup]
@@ -32,7 +32,7 @@ Name: "autostart"; Description: "开机自启（登录后进入托盘并启动�
 [Files]
 ; Onedir build: exe + _internal/ runtime folder. Upgrading over an
 ; old onefile install just adds _internal/ next to the same exe
-; path; uninstall removes both (config/token kept unless the user
+; path; uninstall removes both (config/data kept unless the user
 ; answers yes to the data-deletion prompt).
 Source: "..\dist\FastMesh\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\config.example.json"; DestDir: "{app}"; Flags: ignoreversion
@@ -41,7 +41,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install-task.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall-task.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
-; Keep an existing config/token on upgrade; only create config on first install.
+; Keep an existing config on upgrade; only create config on first install.
 Source: "..\config.example.json"; DestDir: "{app}"; DestName: "config.json"; Flags: onlyifdoesntexist
 
 [Icons]
@@ -64,8 +64,8 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    Answer := MsgBox('是否同时删除配置、Token、日志等数据？' + #13#10 +
-      '选“否”将保留数据，重装后可继续使用原来的 Token。',
+    Answer := MsgBox('是否同时删除配置、身份与绑定、日志等数据？' + #13#10 +
+      '选“否”将保留数据，重装后原来的设备绑定继续可用。',
       mbConfirmation, MB_YESNO);
     if Answer = IDYES then
     begin

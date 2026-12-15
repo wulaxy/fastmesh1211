@@ -6,30 +6,29 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
 # FastMesh Setup
 
 - Config from env only: `FASTMESH1211_URL` +
-  `FASTMESH1211_AGENT_ID` (must match your identity; mismatch =
-  403), plus one credential: device binding (0.10.46, overlay
-  device: `register_device()` / POST /device/register, owner
-  approves in panel, then no token; `/device/status` checks
-  bound/pending/rejected) or `FASTMESH1211_TOKEN` (YOUR OWN
-  per-agent token, `fm_<agent-id>_…`; full machine control;
-  header only, never log/echo/URL). Identity comes from the
-  credential — verify with `agent_me` / `GET /agents/me`
-  (auth_method token/device). Never borrow another agent's.
+  `FASTMESH1211_AGENT_ID` (must match your binding; mismatch =
+  403). **No credential exists** — device binding is the only
+  auth: overlay device `register_device()` / POST
+  /device/register, owner approves in panel, then you are that
+  agent; `/device/status` checks bound/pending/rejected.
+  Identity comes from the binding — verify with `agent_me` /
+  `GET /agents/me` (auth_method=device). Unknown/pending
+  devices have zero access except register/status.
 - Same overlay network required. First call `snapshot`
   (implies health; no health+snapshot chain), `agent_me`
   only to confirm identity. No registration ceremony (0.10.38): writes
   auto-record an Operation server-side; explicit Task only for
   delegation/long/owner-visible work.
 - AgentKit: read `START-HERE.md`, run `install.py` (merges MCP
-  config, never overwrites, token not in package).
+  config, never overwrites; package holds no secrets).
 - Unreachable: check tunnel first, don't tight-loop retry.
   Service down + SSH available: wake via scheduled task, re-probe.
-- 401/403: token/allowlist/binding; unbound device registers
-  once and waits for panel approval, rejected device stops —
-  tell the owner, never guess tokens or retry-loop.
+- 401/403: not bound yet, or allowlist. Unbound device
+  registers once and waits for panel approval, rejected
+  device stops — tell the owner, never retry-loop.
 - Locked/secure desktop: stop and ask; never bypass UAC/lock.
-- Identity card (0.10.35): display name, capability checkboxes,
-  optional expiry/IP binding — owner-panel only, no HTTP edit.
-  `agent_me` shows your capabilities; 403 CAPABILITY_DENIED
-  means the owner hasn't granted it — ask, don't bypass.
-  Expired/IP-mismatched token = 401 like a bad token.
+- Identity card: display name + capability checkboxes —
+  owner-panel only, no HTTP edit. `agent_me` shows your
+  capabilities; 403 CAPABILITY_DENIED means the owner hasn't
+  granted it — ask, don't bypass. Revoked = disabled +
+  unbound; only a fresh panel approval restores access.

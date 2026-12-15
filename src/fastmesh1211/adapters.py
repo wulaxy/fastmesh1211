@@ -46,7 +46,7 @@ from pathlib import Path
 # the FastAPI stack in made the first click on the 监听 page stall
 # for ~0.4s.  The router is built by make_router() in the service.
 from .core import logger, settings
-from .events import get_or_create_ingest_token, inbox_path
+from .events import inbox_path
 
 # Marker embedded in every hook command we install, so install /
 # uninstall can find exactly our entries and nothing else.
@@ -94,7 +94,6 @@ def _render_hook_script(app_name: str, source: str, default_type: str,
     input_mode "arg": JSON as the last command-line argument (Codex
     notify), event type fixed.
     """
-    token = get_or_create_ingest_token()
     inbox = str(inbox_path())
     if input_mode == "arg":
         head = f'$EventType = "{default_type}"\n'
@@ -142,7 +141,6 @@ try {{
     }} | ConvertTo-Json -Depth 12 -Compress
     try {{
         Invoke-RestMethod -Method Post -Uri "{_ingest_url()}" `
-            -Headers @{{ "X-FastMesh-Ingest-Token" = "{token}" }} `
             -ContentType "application/json; charset=utf-8" `
             -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) `
             -TimeoutSec 5 | Out-Null
@@ -965,7 +963,6 @@ def opencode_conflict(home: Path | None = None) -> bool:
 
 
 def _render_opencode_plugin() -> str:
-    token = get_or_create_ingest_token()
     inbox = str(inbox_path()).replace("\\", "\\\\")
     mapping = json.dumps(_OPENCODE_EVENT_MAP)
     return f"""// {MARKER}: FastMesh event forwarder for OpenCode.
@@ -974,7 +971,6 @@ import {{ appendFile }} from "node:fs/promises";
 
 const EVENT_MAP = {mapping};
 const INGEST_URL = "{_ingest_url()}";
-const INGEST_TOKEN = "{token}";
 const INBOX = "{inbox}";
 
 export const FastMeshListener = async ({{ directory }}) => ({{
@@ -993,10 +989,7 @@ export const FastMeshListener = async ({{ directory }}) => ({{
       try {{
         const resp = await fetch(INGEST_URL, {{
           method: "POST",
-          headers: {{
-            "Content-Type": "application/json; charset=utf-8",
-            "X-FastMesh-Ingest-Token": INGEST_TOKEN,
-          }},
+          headers: {{"Content-Type": "application/json; charset=utf-8"}},
           body,
           signal: AbortSignal.timeout(5000),
         }});
@@ -1183,21 +1176,21 @@ def make_router():
     """FastAPI router (service process only; see module import note)."""
     from fastapi import APIRouter, Depends, HTTPException
 
-    from .security import require_token
+    from .security import require_auth
 
     router = APIRouter()
 
-    @router.get("/events/adapters", dependencies=[Depends(require_token)])
+    @router.get("/events/adapters", dependencies=[Depends(require_auth)])
     def adapters_list():
         return {"adapters": list_adapters()}
 
     @router.post("/events/adapters/{adapter_id}/enable",
-                 dependencies=[Depends(require_token)])
+                 dependencies=[Depends(require_auth)])
     def adapter_enable(adapter_id: str):
         return _set(adapter_id, True)
 
     @router.post("/events/adapters/{adapter_id}/disable",
-                 dependencies=[Depends(require_token)])
+                 dependencies=[Depends(require_auth)])
     def adapter_disable(adapter_id: str):
         return _set(adapter_id, False)
 

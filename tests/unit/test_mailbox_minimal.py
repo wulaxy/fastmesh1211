@@ -3,12 +3,11 @@ ack_ids on receive, type/task_id optional, old ack deprecated
 but working, owner md export snapshot (non-authoritative,
 redacted), panel mailbox entry (filter + export)."""
 import pytest
-from fastapi.testclient import TestClient
+from test_multi_agent import AgentRouter, _bind
 
 from fastmesh1211 import agents as agents_mod
 from fastmesh1211 import mailbox as mailbox_mod
 from fastmesh1211.agents import AgentStore
-from fastmesh1211.app import create_app
 from fastmesh1211.core import settings
 from fastmesh1211.desktop import PANEL_HTML, PanelApi
 from fastmesh1211.mailbox import MailboxStore, export_markdown
@@ -19,8 +18,8 @@ def http_env(tmp_path, monkeypatch):
     store = AgentStore(data_dir=tmp_path)
     store.create_agent("agent-a", "Muse", "operate")
     store.create_agent("muse-1", "大肥鱼", "operate")
-    _, tok_x = store.issue_token("agent-a")
-    _, tok_m = store.issue_token("muse-1")
+    _bind(store, "agent-a", "muse-1")
+    tok_x, tok_m = "agent-a", "muse-1"
     monkeypatch.setattr(agents_mod.agent_store, "_dir", tmp_path)
     monkeypatch.setattr(agents_mod.agent_store, "_loaded", False)
     monkeypatch.setattr(agents_mod.presence_store, "_dir", tmp_path)
@@ -33,12 +32,15 @@ def http_env(tmp_path, monkeypatch):
     monkeypatch.setattr(mailbox_mod.store, "_messages", [])
     old_mode = settings.admission_mode
     settings.admission_mode = "strict"
-    yield TestClient(create_app()), tok_x, tok_m
+    client = AgentRouter()
+    client.register("agent-a")
+    client.register("muse-1")
+    yield client, tok_x, tok_m
     settings.admission_mode = old_mode
 
 
-def _h(token):
-    return {"X-FastMesh-Token": token}
+def _h(agent_id):
+    return {"_agent": agent_id}
 
 
 def test_send_defaults_and_receive_ack_ids(http_env):

@@ -134,14 +134,14 @@ def test_instance_id_recorded_timeline_and_stats(tmp_path):
 
 
 def test_client_auto_instance_id_header():
-    c1 = FastMesh1211Client("http://127.0.0.1:8001", token="t",
+    c1 = FastMesh1211Client("http://127.0.0.1:8001",
                             agent_id="agent-a")
-    c2 = FastMesh1211Client("http://127.0.0.1:8001", token="t",
+    c2 = FastMesh1211Client("http://127.0.0.1:8001",
                             agent_id="agent-a")
     assert c1.instance_id and c1.instance_id != c2.instance_id
     assert c1._auth_headers()["X-FastMesh-Instance-Id"] == \
         c1.instance_id
-    c3 = FastMesh1211Client("http://127.0.0.1:8001", token="t",
+    c3 = FastMesh1211Client("http://127.0.0.1:8001",
                             instance_id="fixed-1")
     assert c3.instance_id == "fixed-1"
 

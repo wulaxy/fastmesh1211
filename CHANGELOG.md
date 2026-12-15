@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.47 - 2026-12-15
+
+- Token 功能彻底移除：设备绑定（主人面板批准）成为唯一
+  认证，未知/待批准设备只能申请绑定和查状态，其余全部
+  拒绝（/health 也不例外）。删 X-FastMesh-Token 鉴权、旧
+  共用 Token、签发/复制/重置/DPAPI 保管、面板 Token UI、
+  config 的 token 字段、SDK/MCP/CLI 的 Token 参数与环境
+  变量、事件摄入的独立凭据（改仅本机来源）。已有身份、
+  能力与设备绑定原样保留，agents.json/config.json 里的
+  旧凭据字段迁移时自动剥除；历史任务仍显示在 legacy
+  历史身份下。破坏性变更：旧客户端带 Token 参数会直接
+  报错，请升级客户端并走设备绑定。
+
 ## 0.10.46 - 2026-12-15
 
 - 设备绑定免 Token：内网设备（Tailscale 节点）POST

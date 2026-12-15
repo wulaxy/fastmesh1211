@@ -1,12 +1,13 @@
-"""0.10.46 device binding: overlay source IP -> agent identity,
-owner-panel approval only, token auth unchanged.
+"""Device binding: overlay source IP -> agent identity,
+owner-panel approval only; the only authentication path.
 
 Auth matrix covered: unknown device (register only, no access),
-pending (still no access), bound token-free (full identity-card
-rules), bound + stale token, bound + wrong claimed id, rejected
-(cooldown), unbound/revoked (access gone), public source (never),
-capability denial + Operation recording for device writes, panel
-approve/reject/unbind bridge, pending spam caps.
+pending (still no access), bound (full identity-card rules),
+bound + stray credential header, bound + wrong claimed id,
+rejected (cooldown), unbound/revoked (access gone), public
+source (never), capability denial + Operation recording for
+device writes, panel approve/reject/unbind bridge, pending
+spam caps.
 """
 import pytest
 from fastapi.testclient import TestClient
@@ -61,7 +62,6 @@ def test_store_bind_authenticate_unbind(tmp_path):
     ident = store.authenticate_device(DEV_IP)
     assert ident.agent_id == "muse-1"
     assert ident.auth_method == "device"
-    assert ident.token_id is None
     assert ident.readonly and not ident.has("exec")
     assert ident.public()["auth_method"] == "device"
     # public source never authenticates, even if a row exists
@@ -86,8 +86,7 @@ def test_revoke_and_delete_drop_bindings(tmp_path):
     store.revoke_agent("a-one")
     assert store.authenticate_device(DEV_IP) is None
     assert store.list_device_bindings() == []
-    # re-issuing a token does not revive the dropped binding
-    store.issue_token("a-one")
+    # nothing but a fresh panel approval revives the binding
     assert store.authenticate_device(DEV_IP) is None
     store.bind_device(DEV_IP, "a-one")
     store.delete_agent("a-one")
@@ -116,7 +115,7 @@ def test_pending_store_caps_and_prune(tmp_path, monkeypatch):
 
 def test_unknown_device_register_only_no_access(bound_agent):
     client = dev_client()
-    # no token, not bound, not allowlisted: register/status only
+    # not bound, not allowlisted: register/status only
     assert client.get("/snapshot").status_code == 403
     assert client.get("/agents/me").status_code == 403
     resp = client.post("/device/register",
@@ -137,7 +136,7 @@ def test_unknown_device_register_only_no_access(bound_agent):
                for d in panel.get_overview()["device_pending"])
 
 
-def test_bound_device_token_free_full_rules(bound_agent):
+def test_bound_device_full_rules(bound_agent):
     panel = PanelApi.__new__(PanelApi)
     client = dev_client()
     client.post("/device/register",
@@ -149,7 +148,7 @@ def test_bound_device_token_free_full_rules(bound_agent):
                    for d in resp["device_pending"])
     assert any(b["ip"] == DEV_IP and b["agent_id"] == bound_agent
                for b in resp["device_bindings"])
-    # token-free access, identity is the bound agent
+    # identity is the bound agent, no credential presented
     me = client.get("/agents/me")
     assert me.status_code == 200
     assert me.json()["agent"]["agent_id"] == bound_agent
@@ -158,8 +157,8 @@ def test_bound_device_token_free_full_rules(bound_agent):
     # register again reports bound
     again = client.post("/device/register", json={}).json()
     assert again["status"] == "bound" and again["active"]
-    # stale token from the bound device still resolves (device
-    # trust), wrong claimed id is refused loudly
+    # a stray credential header is ignored (device trust);
+    # wrong claimed id is refused loudly
     me2 = client.get("/agents/me",
                      headers={"X-FastMesh-Token": "fm_old_stale"})
     assert me2.status_code == 200
@@ -219,7 +218,7 @@ def test_public_source_cannot_register():
         "not_overlay"
 
 
-def test_approve_new_agent_without_token():
+def test_approve_new_agent():
     panel = PanelApi.__new__(PanelApi)
     client = dev_client(DEV2_IP)
     client.post("/device/register",
@@ -229,7 +228,7 @@ def test_approve_new_agent_without_token():
         resp = panel.approve_device_new(
             DEV2_IP, "devbind-new", "新设备", "readonly",
             {"file_read": True, "intent_l1": True}, "newdev")
-        assert resp["ok"] and "token_once" not in resp
+        assert resp["ok"]
         me = client.get("/agents/me").json()
         assert me["agent"]["agent_id"] == "devbind-new"
         assert me["agent"]["tier"] == "readonly"
@@ -239,12 +238,22 @@ def test_approve_new_agent_without_token():
         agent_store.delete_agent("devbind-new")
 
 
-def test_token_auth_unchanged():
-    client = TestClient(create_app())
-    resp = client.get(
-        "/agents/me", headers={"X-FastMesh-Token": "unit-test-token"})
-    assert resp.status_code == 200
-    assert resp.json()["agent"]["auth_method"] == "legacy"
+def test_only_device_binding_authenticates(monkeypatch):
+    from fastmesh1211.core import settings
+    # Bound loopback device (conftest seed): no header needed.
+    client = TestClient(create_app(), client=("127.0.0.1", 50000))
     resp = client.get("/agents/me")
+    assert resp.status_code == 200
+    assert resp.json()["agent"]["agent_id"] == "unit-test"
+    assert resp.json()["agent"]["auth_method"] == "device"
+    # Allowlisted but unbound: 401 with binding guidance.
+    monkeypatch.setattr(settings, "allowed_ips",
+                        {"127.0.0.1", "100.99.9.9"})
+    stranger = TestClient(create_app(),
+                          client=("100.99.9.9", 50000))
+    resp = stranger.get("/agents/me")
     assert resp.status_code == 401
     assert "/device/register" in resp.json()["instruction"]
+    # Register/status are the only unknown-device routes.
+    assert stranger.get("/device/status").status_code == 200
+    assert stranger.get("/health").status_code == 403

@@ -20,7 +20,7 @@ def test_subtask_tree_and_parent_block(store):
                               delegation_note="派活")
     assert child["depth"] == 1
     assert child["claimed_actor_id"] == "sub-1"
-    assert child["auth_principal"] == "legacy"  # shared-token bucket
+    assert child["auth_principal"] == "legacy"  # history bucket (no owner passed)
     with pytest.raises(HTTPException) as ei:
         store.update_task(parent["id"], status="completed")
     assert ei.value.status_code == 409
@@ -90,7 +90,7 @@ def test_conflict_hints_distinguish_holder():
 
 
 def test_sdk_auto_inject_and_scope(monkeypatch):
-    c = FastMesh1211Client("http://127.0.0.1:9", "tok", proxy="")
+    c = FastMesh1211Client("http://127.0.0.1:9", proxy="")
     calls = []
 
     def fake_request(method, path, body=None, **kw):

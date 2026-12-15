@@ -3,7 +3,6 @@
     "fastmesh1211": {
       "command": "fastmesh1211-mcp",
       "env": {
-        "FASTMESH1211_TOKEN": "replace-with-your-own-token",
         "FASTMESH1211_URL": "http://100.x.y.z:8001",
         "FASTMESH1211_AGENT_ID": "replace-with-your-agent-id"
       }

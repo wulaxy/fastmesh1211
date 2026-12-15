@@ -11,7 +11,7 @@ from fastmesh1211.app import create_app
 from fastmesh1211.core import settings
 from fastmesh1211.events import EventBus
 
-AUTH = {"X-FastMesh-Token": "unit-test-token"}
+AUTH = {"X-FastMesh-Agent-Id": "unit-test"}
 
 
 @pytest.fixture()
@@ -105,22 +105,31 @@ def client(monkeypatch, tmp_path):
     test_bus = EventBus(data_dir=tmp_path)
     monkeypatch.setattr(events, "bus", test_bus)
     monkeypatch.setattr(settings, "data_dir", tmp_path)
-    return TestClient(create_app())
+    # Device-bound identity for the loopback test client.
+    (tmp_path / "agents.json").write_text(json.dumps({
+        "agents": {"unit-test": {
+            "agent_id": "unit-test", "display_name": "单元测试",
+            "tier": "operate", "enabled": True}},
+        "audit": [],
+        "device_bindings": {"127.0.0.1": {
+            "agent_id": "unit-test", "device_name": "test"}},
+        "device_rejected": {},
+    }), encoding="utf-8")
+    return TestClient(create_app(), client=("127.0.0.1", 50000))
 
 
 def _ingest_headers():
-    return {"X-FastMesh-Ingest-Token": events.get_or_create_ingest_token()}
+    return {}
 
 
-def test_ingest_requires_ingest_token(client):
+def test_ingest_local_only(client):
     body = {"source": "trae-cn", "type": "trae.task_stop", "payload": {}}
-    assert client.post("/events/ingest", json=body).status_code == 401
-    # The main control token is not an ingest token.
-    assert client.post("/events/ingest", json=body,
-                       headers=AUTH).status_code == 401
-    resp = client.post("/events/ingest", json=body,
-                       headers=_ingest_headers())
+    # Loopback hook script: no credential needed.
+    resp = client.post("/events/ingest", json=body)
     assert resp.status_code == 200 and resp.json()["id"] == 1
+    # An overlay peer (even a bound agent device) cannot ingest.
+    peer = TestClient(create_app(), client=("100.99.1.1", 50000))
+    assert peer.post("/events/ingest", json=body).status_code == 403
 
 
 def test_ingest_validation(client):
@@ -139,7 +148,9 @@ def test_events_query_and_wait(client):
         "source": "trae-cn", "type": "trae.task_stop",
         "session_id": "s1", "cwd": "D:/proj", "payload": {}})
 
-    assert client.get("/events").status_code == 401
+    stranger = TestClient(create_app(),
+                          client=("100.99.9.9", 50000))
+    assert stranger.get("/events").status_code in (401, 403)
     resp = client.get("/events", headers=AUTH)
     assert resp.status_code == 200
     assert resp.json()["latest_id"] == 1
@@ -217,9 +228,7 @@ def test_trae_install_creates_hooks(trae_env):
         f"trae-cn-{adapters.MARKER}.ps1"
     text = script.read_text(encoding="utf-8")
     assert "/events/ingest" in text
-    assert "X-FastMesh-Ingest-Token" in text
-    # The main control token must never land in the hook script.
-    assert settings.token not in text
+    assert "X-FastMesh-Ingest-Token" not in text
     assert "exit 0" in text
     # Windows PowerShell 5.1 has no ConvertFrom-Json -AsHashtable
     # (that is PS7); using it silently empties the payload.
@@ -456,7 +465,6 @@ def test_hook_scripts_are_silent_and_ps51_safe(home_env):
         assert "/events/ingest" in text
         assert "exit 0" in text
         assert "AsHashtable" not in text
-        assert settings.token not in text
     codex_script = (settings.data_dir / "hooks" /
                     f"codex-{adapters.MARKER}.ps1").read_text(
                         encoding="utf-8")
@@ -539,7 +547,6 @@ def test_minimax_plugin_package(home_env):
     script = (plugin / "scripts" /
               f"{adapters.MARKER}.ps1").read_text(encoding="utf-8")
     assert "/events/ingest" in script and "exit 0" in script
-    assert settings.token not in script
     # Reinstall over our own package is fine; uninstall removes it.
     adapters.minimax_install()
     adapters.minimax_uninstall()
@@ -568,7 +575,6 @@ def test_opencode_plugin_file(home_env):
     assert "session.idle" in text and "opencode.session_idle" in text
     assert "session.error" in text and "opencode.session_error" in text
     assert "/events/ingest" in text
-    assert settings.token not in text
     adapters.opencode_uninstall()
     assert not adapters.opencode_plugin_path().exists()
 

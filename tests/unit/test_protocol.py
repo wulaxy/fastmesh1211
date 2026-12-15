@@ -6,8 +6,8 @@ from fastapi.testclient import TestClient
 from fastmesh1211.app import create_app
 from fastmesh1211.protocol import ProtocolStore, store
 
-H = {"X-FastMesh-Token": "unit-test-token"}
-client = TestClient(create_app())
+H = {"X-FastMesh-Agent-Id": "unit-test"}
+client = TestClient(create_app(), client=("127.0.0.1", 50000))
 
 
 def test_task_lifecycle_and_timeline():

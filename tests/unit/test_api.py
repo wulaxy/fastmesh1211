@@ -5,19 +5,27 @@ from fastapi.testclient import TestClient
 
 from fastmesh1211.app import create_app
 
-client = TestClient(create_app())
-AUTH = {"X-FastMesh-Token": "unit-test-token"}
+client = TestClient(create_app(), client=("127.0.0.1", 50000))
+AUTH = {"X-FastMesh-Agent-Id": "unit-test"}
 
 
-def test_health_is_public_and_minimal():
+def test_health_is_local_and_minimal():
     resp = client.get("/health")
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok"}
 
 
 def test_auth_required():
-    assert client.get("/gui/windows").status_code == 401
-    assert client.get("/gui/windows", headers={"X-FastMesh-Token": "wrong"}).status_code == 401
+    # Unknown overlay device: zero access, structured guidance.
+    stranger = TestClient(create_app(),
+                          client=("100.99.9.9", 50000))
+    resp = stranger.get("/gui/windows")
+    assert resp.status_code in (401, 403)
+    # A stray credential header grants nothing either.
+    resp = stranger.get("/gui/windows",
+                        headers={"X-FastMesh-Token": "wrong"})
+    assert resp.status_code in (401, 403)
+    assert stranger.get("/health").status_code == 403
 
 
 def test_docs_endpoints_disabled():
@@ -59,10 +67,9 @@ def test_file_roundtrip_and_list(tmp_path):
     assert downloaded.content == b"hello"
 
 
-def test_legacy_token_header_still_accepted():
-    # 400 (validation) rather than 401 proves the legacy header authenticated.
+def test_bound_device_needs_no_header():
+    # 400 (validation) rather than 401 proves the bound source
+    # IP authenticated with no credential header at all.
     resp = client.post(
-        "/gui/click", json={"x": 0, "y": 0, "button": "bad"},
-        headers={"X-Muse-Token": "unit-test-token"},
-    )
+        "/gui/click", json={"x": 0, "y": 0, "button": "bad"})
     assert resp.status_code == 400

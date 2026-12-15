@@ -33,7 +33,7 @@ from .core import logger, psutil
 from .events import bus
 from .gui import desktop_state, fresh_state
 from .screenshot import _monitors
-from .security import identity_from_request, require_token
+from .security import identity_from_request, require_auth
 from .system import _top_processes_native, _top_processes_psutil
 from .windows import enum_windows
 
@@ -136,7 +136,7 @@ CAPABILITIES = {
         "observe_readonly", "fill_form", "copy_reply",
         "activate_element"],
     "multi_agent": True,
-    "per_agent_tokens": True,
+    "device_binding": True,
     "task_ownership": True,
     "gui_lease_idle_seconds": 300,
     "gui_fencing": True,
@@ -167,7 +167,7 @@ CAPABILITIES_COMPACT = {
 }
 
 
-@router.get("/snapshot", dependencies=[Depends(require_token)])
+@router.get("/snapshot", dependencies=[Depends(require_auth)])
 def snapshot(request: Request,
              events: int = Query(default=0, ge=0, le=50),
              screenshot: bool = Query(default=False),
@@ -279,7 +279,7 @@ def snapshot(request: Request,
     return out
 
 
-@router.get("/observe", dependencies=[Depends(require_token)])
+@router.get("/observe", dependencies=[Depends(require_auth)])
 def observe(request: Request,
             screenshot_tier: str = Query(default="none"),
             elements_depth: int = Query(default=6, ge=0, le=12),

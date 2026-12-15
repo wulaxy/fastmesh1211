@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .core import psutil
-from .security import require_token
+from .security import require_auth
 
 router = APIRouter()
 
@@ -103,7 +103,7 @@ def _top_processes_psutil(limit: int = 8) -> list[dict]:
     procs.sort(key=lambda x: x["memory_rss"], reverse=True)
     return procs[:limit]
 
-@router.get("/system", dependencies=[Depends(require_token)])
+@router.get("/system", dependencies=[Depends(require_auth)])
 def system_info():
     if psutil is None:
         raise HTTPException(status_code=500, detail="psutil is not available")
@@ -158,7 +158,7 @@ class ProcessKill(BaseModel):
     create_time: float
 
 
-@router.get("/system/processes", dependencies=[Depends(require_token)])
+@router.get("/system/processes", dependencies=[Depends(require_auth)])
 def list_processes(limit: int = 100, name_contains: str = ""):
     """Processes with pid/name/create_time (kill needs both)."""
     if psutil is None:
@@ -184,7 +184,7 @@ def list_processes(limit: int = 100, name_contains: str = ""):
 
 
 @router.post("/system/process-kill",
-             dependencies=[Depends(require_token)])
+             dependencies=[Depends(require_auth)])
 def kill_process(req: ProcessKill):
     """Kill by pid+create_time only (never by name; PID reuse is a
     409, not a wrong kill). Advanced/destructive."""

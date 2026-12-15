@@ -10,7 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 _tmp = Path(tempfile.mkdtemp(prefix="fastmesh1211-openapi-"))
 os.environ.setdefault("FASTMESH1211_CONFIG", str(_tmp / "config.json"))
 os.environ.setdefault("FASTMESH1211_DATA_DIR", str(_tmp / "data"))
-os.environ.setdefault("FASTMESH1211_TOKEN", "openapi-generation-only")
 
 from fastmesh1211.app import create_app  # noqa: E402
 

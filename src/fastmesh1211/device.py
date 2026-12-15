@@ -1,20 +1,21 @@
-"""Device-binding registration (0.10.46): token-free overlay auth.
+"""Device-binding registration: the only way in.
 
-An unknown overlay device (Tailscale node) can only file a pending
-registration request here — it gets no access beyond that. The
-owner approves in the panel (binds source IP -> agent + identity
-card capabilities), rejects (cooldown before it may ask again), or
-ignores it. After approval, requests from that source IP
-authenticate as the agent without a token (see
-``AgentStore.authenticate_device``); token auth is unchanged for
-everyone else. Nothing is ever auto-bound: existing agents are not
-bound until the owner approves a pending request in the panel.
+An unknown overlay device (Tailscale node) can only file a
+pending registration request here — it gets no access beyond
+that. The owner approves in the panel (binds source IP ->
+agent + identity-card capabilities), rejects (cooldown before
+it may ask again), or ignores it. After approval, requests
+from that source IP authenticate as the agent (see
+``AgentStore.authenticate_device``). Nothing is ever
+auto-bound: existing agents are not bound until the owner
+approves a pending request in the panel.
 
 Pending requests live in ``device_pending.json`` written by the
-service process (the panel only reads it; approvals/rejections are
-registry writes in ``agents.json``). Entries whose IP became bound
-or rejected are pruned on the next registration/read, so the two
-processes never write the same file.
+service process (the panel only reads it; approvals/rejections
+are registry writes in ``agents.json``). Entries whose IP
+became bound or rejected are pruned on the next
+registration/read, so the two processes never write the same
+file.
 """
 from __future__ import annotations
 
@@ -225,8 +226,7 @@ def device_register(request: Request, body: DeviceRegister):
                 "agent_id": binding.get("agent_id"),
                 "device_name": binding.get("device_name") or "",
                 "active": identity is not None,
-                "instruction": "这台设备已绑定，不用 Token 直接"
-                               "连接即可。"}
+                "instruction": "这台设备已绑定，直接连接即可。"}
     rejection = agent_store.device_rejection(ip)
     if rejection is not None:
         rejected_ts = float(rejection.get("rejected_ts") or 0)
@@ -261,7 +261,7 @@ def device_register(request: Request, body: DeviceRegister):
                          row["claimed_agent_id"], f"ip={ip}")
     return {"ok": True, "status": "pending", **row,
             "instruction": "申请已提交。等主人在面板「Agent 与接入」"
-                           "页批准绑定后，不用 Token 直接连接。"
+                           "页批准绑定后直接连接。"
                            "批准前没有任何访问权限。"}
 
 

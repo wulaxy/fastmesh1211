@@ -1,13 +1,13 @@
-"""0.10.35: mailbox (store-and-forward, redaction, rate limit),
+"""Mailbox (store-and-forward, redaction, rate limit),
 cross-agent delegation (offer/accept/decline, parent blocked,
 depth/cycle, capability), identity card (rename, capability
-checkboxes enforced before execution, expiry, IP binding),
-legacy identity still works."""
+checkboxes enforced before execution, expiry, IP binding) —
+all over device-bound identities."""
 import time
 
 import pytest
 from fastapi import HTTPException
-from fastapi.testclient import TestClient
+from test_multi_agent import AGENT_IPS, AgentRouter, _bind
 
 from fastmesh1211 import agents as agents_mod
 from fastmesh1211 import mailbox as mailbox_mod
@@ -17,7 +17,6 @@ from fastmesh1211.agents import (
     capability_for_route,
     default_capabilities,
 )
-from fastmesh1211.app import create_app
 from fastmesh1211.core import settings
 from fastmesh1211.mailbox import MailboxStore, redact_body
 from fastmesh1211.protocol import ProtocolStore
@@ -29,10 +28,8 @@ def registry(tmp_path):
     store.create_agent("agent-a", "Muse", "operate")
     store.create_agent("muse-1", "大肥鱼", "operate")
     store.create_agent("watcher", "观察者", "readonly")
-    _, tok_x = store.issue_token("agent-a")
-    _, tok_m = store.issue_token("muse-1")
-    _, tok_r = store.issue_token("watcher")
-    return store, tok_x, tok_m, tok_r
+    _bind(store, "agent-a", "muse-1", "watcher")
+    return store, "agent-a", "muse-1", "watcher"
 
 
 @pytest.fixture()
@@ -50,13 +47,15 @@ def http_env(tmp_path, monkeypatch, registry):
     monkeypatch.setattr(mailbox_mod.store, "_messages", [])
     old_mode = settings.admission_mode
     settings.admission_mode = "strict"
-    client = TestClient(create_app())
+    client = AgentRouter()
+    for agent_id in ("agent-a", "muse-1", "watcher"):
+        client.register(agent_id)
     yield client, tok_x, tok_m, tok_r, store
     settings.admission_mode = old_mode
 
 
-def _h(token, task=None):
-    headers = {"X-FastMesh-Token": token}
+def _h(agent_id, task=None):
+    headers = {"_agent": agent_id}
     if task:
         headers["X-FastMesh-Task"] = task
     return headers
@@ -65,17 +64,15 @@ def _h(token, task=None):
 # ---------------------------------------------------------- identity
 def test_capability_defaults_preserve_tiers(registry):
     store, tok_x, _tok_m, tok_r = registry
-    xq = store.authenticate(tok_x)
+    xq = store.authenticate_device(AGENT_IPS[tok_x])
     assert all(xq.capabilities.values())  # operate: all on
-    watcher = store.authenticate(tok_r)
+    watcher = store.authenticate_device(AGENT_IPS[tok_r])
     assert watcher.capabilities == default_capabilities("readonly")
     assert watcher.has("file_read") and watcher.has("intent_l1")
     assert not watcher.has("exec") and not watcher.has("desktop_gui")
     assert not watcher.has("l3_request")
-    # legacy keeps full operate behaviour
-    legacy = store.authenticate("shared", legacy_plaintext="shared")
-    assert legacy.agent_id == "legacy"
-    assert all(legacy.capabilities.values())
+    # unknown device never authenticates
+    assert store.authenticate_device("100.99.9.9") is None
 
 
 def test_rename_reflected_everywhere(registry, tmp_path):
@@ -85,7 +82,8 @@ def test_rename_reflected_everywhere(registry, tmp_path):
     task = protocol.create_task("任务", owner_agent_id="agent-a",
                                 owner_display_name="Muse")
     store.update_agent("agent-a", display_name="Muse姐姐")
-    assert store.authenticate(tok_x).display_name == "Muse姐姐"
+    assert store.authenticate_device(
+        AGENT_IPS[tok_x]).display_name == "Muse姐姐"
     # bubble/timeline source: task public view resolves live name
     assert protocol.get_task(task["id"])["owner_display_name"] \
         == "Muse姐姐"
@@ -101,23 +99,17 @@ def test_expiry_and_ip_binding(registry):
     store, tok_x, tok_m, _r = registry
     past = time.time() - 10
     store.update_agent("agent-a", expires_at=past)
-    assert store.authenticate(tok_x) is None
+    assert store.authenticate_device(AGENT_IPS[tok_x]) is None
     store.update_agent("agent-a", expires_at=None)
-    assert store.authenticate(tok_x) is not None
-    # IP binding: only the bound source passes
+    assert store.authenticate_device(AGENT_IPS[tok_x]) is not None
+    # identity-card IP binding on top of the device binding:
+    # only the listed source passes
     store.update_agent("agent-a", allowed_ips=["10.0.0.9"])
-    assert store.authenticate(tok_x, client_ip="10.0.0.9") is not None
-    assert store.authenticate(tok_x, client_ip="10.0.0.10") is None
+    assert store.authenticate_device(AGENT_IPS[tok_x]) is None
+    store.bind_device("10.0.0.9", "agent-a")
+    assert store.authenticate_device("10.0.0.9") is not None
     store.update_agent("agent-a", allowed_ips=[])
-    # per-token expiry
-    _meta, tok_tmp = store.issue_token("muse-1", expires_at=past)
-    assert store.authenticate(tok_tmp) is None
-    assert store.authenticate(tok_m) is not None
-    # per-token IP binding
-    _meta, tok_ip = store.issue_token("muse-1",
-                                      allowed_ips=["10.0.0.9"])
-    assert store.authenticate(tok_ip, client_ip="10.0.0.10") is None
-    assert store.authenticate(tok_ip, client_ip="10.0.0.9") is not None
+    assert store.authenticate_device(AGENT_IPS[tok_m]) is not None
 
 
 def test_capability_route_mapping():
@@ -136,10 +128,11 @@ def test_capability_route_mapping():
 def test_delete_agent(registry):
     store, tok_x, _m, _r = registry
     store.create_agent("throwaway", "临时", "operate")
-    _, tok_t = store.issue_token("throwaway")
+    store.bind_device("100.99.1.9", "throwaway")
+    assert store.authenticate_device("100.99.1.9") is not None
     assert store.delete_agent("throwaway")
-    assert store.authenticate(tok_t) is None
-    assert store.authenticate(tok_x) is not None
+    assert store.authenticate_device("100.99.1.9") is None
+    assert store.authenticate_device(AGENT_IPS[tok_x]) is not None
 
 
 # ---------------------------------------------------------- mailbox
@@ -159,9 +152,9 @@ def test_mailbox_store_ack_resolve_redaction(tmp_path):
     resolved = box.resolve(msg["id"], "agent-a")
     assert resolved["status"] == "resolved"
     # secret-looking body redacted before storage, flagged
-    secret = "fm_muse-1_" + "A" * 32
+    secret = "sk-" + "A" * 32
     msg2 = box.send(from_agent_id="agent-a", to_agent_id="muse-1",
-                    body=f"token 是 {secret} 别外传")
+                    body=f"key 是 {secret} 别外传")
     assert msg2["redacted"] is True
     assert secret not in msg2["body"]
     raw = (tmp_path / "mailbox.json").read_text(encoding="utf-8")
@@ -228,16 +221,11 @@ def test_http_mailbox_flow(http_env):
     r = client.post(f"/mailbox/messages/{msg_id}/resolve", json={},
                     headers=_h(tok_x))
     assert r.json()["message"]["status"] == "resolved"
-    # legacy can send/receive as legacy, still authenticates
-    me = client.get("/agents/me", headers=_h("unit-test-token")).json()
-    assert me["agent"]["agent_id"] == "legacy"
+    # the removed shared identity is not a recipient any more
     r = client.post("/mailbox/messages",
                     json={"to_agent_id": "legacy", "body": "旧的也看"},
                     headers=_h(tok_x))
-    assert r.status_code == 200
-    inbox = client.get("/mailbox/inbox",
-                       headers=_h("unit-test-token")).json()
-    assert inbox["messages"][0]["to_agent_id"] == "legacy"
+    assert r.status_code == 400
 
 
 # ---------------------------------------------------------- delegation
@@ -343,7 +331,9 @@ def test_http_capability_deny_before_execution(http_env):
     caps["file_write"] = False
     caps["file_read"] = False
     store.update_agent("limited", capabilities=caps)
-    _, tok_l = store.issue_token("limited")
+    store.bind_device(AGENT_IPS["limited"], "limited")
+    client.register("limited")
+    tok_l = "limited"
     task = client.post("/protocol/tasks", json={"title": "活"},
                        headers=_h(tok_l)).json()["task"]
     r = client.post("/exec", json={"program": "cmd.exe"},
@@ -372,4 +362,4 @@ def test_http_capability_deny_before_execution(http_env):
     assert all(me["agent"]["capabilities"].values())
     store.delete_agent("limited")
     assert client.get("/agents/me",
-                      headers=_h(tok_l)).status_code == 401
+                      headers=_h(tok_l)).status_code in (401, 403)

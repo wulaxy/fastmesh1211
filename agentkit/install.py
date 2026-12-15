@@ -1,14 +1,13 @@
 """Merge FastMesh MCP entry into an agent config JSON.
-Never overwrites other servers; token stays in env, not the file
-(unless the owner edits it in themselves)."""
+Never overwrites other servers. No secrets exist: device
+binding is the only auth, config is just URL + agent id."""
 import argparse
 import json
 from pathlib import Path
 
 ENTRY = {"command": "fastmesh1211-mcp",
          "env": {"FASTMESH1211_URL": "${FASTMESH1211_URL}",
-                 "FASTMESH1211_AGENT_ID": "${FASTMESH1211_AGENT_ID}",
-                 "FASTMESH1211_TOKEN": "${FASTMESH1211_TOKEN}"}}
+                 "FASTMESH1211_AGENT_ID": "${FASTMESH1211_AGENT_ID}"}}
 
 
 def main() -> int:

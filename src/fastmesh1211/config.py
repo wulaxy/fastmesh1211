@@ -3,7 +3,7 @@
 Precedence: environment variables > config file > safe defaults.
 The default bind address is loopback only; expose the service on a
 private network (for example a tailnet address) explicitly in config.
-Legacy config files with host/port/token/allowed_ips keep working.
+Unknown keys in old config files are ignored.
 """
 from __future__ import annotations
 
@@ -72,12 +72,10 @@ def find_config_path(explicit: str | Path | None = None) -> Path | None:
 class Settings:
     host: str = "127.0.0.1"
     port: int = 8001
-    token: str = ""
     allowed_ips: set[str] = field(default_factory=set)
     data_dir: Path = field(default_factory=_default_data_dir)
     log_dir: Path | None = None
     tasks_dir: Path | None = None
-    token_file: Path | None = None
     config_path: Path | None = None
     overlay_glow: bool = True
     overlay_badge: bool = True
@@ -95,11 +93,6 @@ class Settings:
     # recording is automatic; this value is parsed for config
     # compatibility only and no longer gates writes.
     admission_mode: str = "strict"
-    # Legacy shared token state (0.10.34): "" = plaintext in config
-    # (pre-multi-agent installs), "hashed" = only its SHA-256 lives
-    # in agents.json, "revoked" = owner revoked it in the panel.
-    # hashed/revoked must NOT auto-generate a fresh plaintext token.
-    legacy_token_mode: str = ""
 
     def __post_init__(self) -> None:
         if not str(self.data_dir).strip() or str(self.data_dir) == '.':
@@ -107,9 +100,6 @@ class Settings:
         self.data_dir = Path(self.data_dir).expanduser()
         self.log_dir = Path(self.log_dir).expanduser() if self.log_dir else self.data_dir / "logs"
         self.tasks_dir = Path(self.tasks_dir).expanduser() if self.tasks_dir else self.data_dir / "tasks"
-        self.token_file = (
-            Path(self.token_file).expanduser() if self.token_file else self.data_dir / "token.txt"
-        )
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -137,7 +127,6 @@ def _admission_mode(env, raw: dict, path) -> str:
 def load_settings(
     config_path: str | Path | None = None,
     *,
-    generate_token: bool = True,
     environ: dict[str, str] | None = None,
 ) -> Settings:
     env = os.environ if environ is None else environ
@@ -158,12 +147,10 @@ def load_settings(
     settings = Settings(
         host=_env(env, "HOST") or raw.get("host") or "127.0.0.1",
         port=int(_env(env, "PORT") or raw.get("port") or 8001),
-        token=_env(env, "TOKEN") or raw.get("token") or "",
         allowed_ips=allowed,
         data_dir=_resolve_path(_env(env, "DATA_DIR") or raw.get("data_dir"), base) or base,
         log_dir=_resolve_path(_env(env, "LOG_DIR") or raw.get("log_dir"), base),
         tasks_dir=_resolve_path(_env(env, "TASKS_DIR") or raw.get("tasks_dir"), base),
-        token_file=_resolve_path(_env(env, "TOKEN_FILE") or raw.get("token_file"), base),
         config_path=path,
         overlay_glow=bool(raw.get('overlay_glow', True)),
         overlay_badge=bool(raw.get('overlay_badge', True)),
@@ -171,24 +158,5 @@ def load_settings(
         resume_request=bool(raw.get('resume_request', True)),
         auto_update_check=bool(raw.get('auto_update_check', True)),
         admission_mode=_admission_mode(env, raw, path),
-        legacy_token_mode=str(raw.get("legacy_token_mode") or ""),
     )
-    if settings.legacy_token_mode in ("hashed", "revoked") \
-            and not _env(env, "TOKEN"):
-        # Plaintext was deliberately removed; never resurrect it
-        # from a stale token file or by generating a new one.
-        settings.token = ""
-    if not settings.token and settings.token_file and settings.token_file.is_file() \
-            and settings.legacy_token_mode not in ("hashed", "revoked"):
-        settings.token = settings.token_file.read_text(encoding="utf-8").strip()
-    if not settings.token and generate_token \
-            and settings.legacy_token_mode not in ("hashed", "revoked"):
-        import secrets  # lazy: ~30ms import, only on first run
-        settings.ensure_dirs()
-        settings.token = secrets.token_urlsafe(32)
-        settings.token_file.write_text(settings.token + "\n", encoding="utf-8")
-        try:
-            settings.token_file.chmod(0o600)
-        except OSError:
-            pass
     return settings

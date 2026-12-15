@@ -46,7 +46,7 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$")
 _gui_lock = threading.Lock()
 _gui_holder: dict = {"task_id": None}
 def fencing_still_valid() -> bool:
-    """Fencing token of the GUI write now executing lives in
+    """Fencing epoch of the GUI write now executing lives in
     _gui_holder (the serial lock guarantees one at a time; a
     ContextVar would break across FastAPI's dependency/endpoint
     contexts). Long ops (sequence) re-check per step so a

@@ -6,7 +6,6 @@ build/
 dist/
 *.egg-info/
 config.json
-token.txt
 local/
 logs/
 tasks/

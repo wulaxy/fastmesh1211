@@ -1,55 +1,41 @@
 """Multi-agent identity registry, presence facts and GUI lease.
 
-0.10.35 adds the identity card: editable display name, per-agent
-capability checkboxes (authoritative, enforced before execution),
-optional expiry and IP binding. Identity-card editing itself is
-owner-panel only — no HTTP route grants it, whatever the
-``agent_admin`` capability says (that capability only covers
-non-identity admin such as toggling listener adapters).
+Identity comes from the owner-bound overlay device, never from
+self-report and never from a shared secret: the owner approves a
+device in the panel (binds its overlay source IP -> agent +
+identity-card capabilities), and requests from that source IP
+authenticate as the agent (``auth_method=device``). Unknown
+devices can only file a pending registration request
+(``device_pending.json``, service-written, see device.py);
+nothing is auto-bound, and approval / rejection / unbinding /
+identity-card editing are owner-panel only — no HTTP route
+grants them, whatever the ``agent_admin`` capability says (that
+capability only covers non-identity admin such as toggling
+listener adapters).
 
-Identity comes from the credential, never from self-report: each
-agent has its own token(s), auth compares SHA-256 hashes
-(``agents.json`` in the data dir; since 0.10.41 a DPAPI-sealed
-recoverable copy sits beside each hash for owner-panel copy only,
-see token_vault), and ``auth_principal`` everywhere
-(task ownership, timeline, stats, bubble) is the agent the token
-belongs to. The pre-multi-agent shared token keeps working during
-the transition as the explicit ``legacy`` identity until the owner
-revokes it in the panel; its hash can be migrated into the registry
-so no plaintext token remains in config.
+Identity card (0.10.35): editable display name, per-agent
+capability checkboxes (authoritative, enforced before
+execution), optional expiry and IP binding.
 
-Presence is facts only — last request time, current task, GUI lease
-holder. No heartbeat, no fake "online": these agents are not
-resident processes, so the server only reports what it observed.
-Presence/lease/counters live in ``presence.json`` written by the
-service process; the registry is written by the panel (create /
-rotate / revoke) and read by the service with mtime reload, so a
-revocation takes effect without a restart and the two processes
+Presence is facts only — last request time, current task, GUI
+lease holder. No heartbeat, no fake "online": these agents are
+not resident processes, so the server only reports what it
+observed. Presence/lease/counters live in ``presence.json``
+written by the service process; the registry is written by the
+panel and read by the service with mtime reload, so an unbind /
+revoke takes effect without a restart and the two processes
 never write the same file.
-
-Device binding (0.10.46): an overlay device (Tailscale node) can be
-bound to an agent by the owner in the panel; requests from that
-source IP then authenticate as the agent without a token — the
-overlay already authenticated the device, and the token never has
-to travel through chat. Unknown devices can only file a pending
-registration request (``device_pending.json``, service-written);
-nothing is auto-bound, approval/rejection/unbinding are panel-only
-writes to the registry, and token auth keeps working unchanged.
 """
 from __future__ import annotations
 
-import hashlib
 import ipaddress
 import json
 import re
-import secrets
 import threading
 import time
-import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from . import token_vault
 from .core import logger, settings
 
 TIERS = ("operate", "readonly")
@@ -71,8 +57,11 @@ CAPABILITY_LABELS = {
     "agent_admin": "Agent 管理（监听配置）",
 }
 OWNER_ID = "owner"
-LEGACY_ID = "legacy"
-LEGACY_DISPLAY = "旧 Token（身份未验证）"
+# Historical owner id of pre-multi-agent tasks/operations.
+# Display only: it can never authenticate, receive mail or be
+# created as an agent.
+HISTORY_ID = "legacy"
+HISTORY_DISPLAY = "历史身份"
 LEASE_IDLE_SECONDS = 300.0
 _AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9\-_]{0,63}$")
 MAX_AUDIT = 500
@@ -92,9 +81,6 @@ def _iso(ts: float | None) -> str | None:
         return None
     return datetime.fromtimestamp(ts, UTC).isoformat()
 
-
-def token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 # Explicit overlay/LAN ranges. NOT ipaddress.is_private: that
@@ -230,17 +216,14 @@ class Identity:
     agent_id: str
     display_name: str
     tier: str = "operate"
-    token_id: str | None = None
-    legacy: bool = False
     color: str = "#64748b"
     capabilities: dict | None = None
     expires_at: float | None = None
     allowed_ips: tuple = ()
-    # How this request proved itself: "token" (per-agent token),
-    # "device" (owner-bound overlay source IP, no token), or
-    # "legacy" (shared transition token). Audit/display only —
-    # capabilities and L3 rules are identical either way.
-    auth_method: str = "token"
+    # How this request proved itself: always "device"
+    # (owner-bound overlay source IP). Audit/display only —
+    # capabilities and L3 rules are identical for every agent.
+    auth_method: str = "device"
 
     @property
     def readonly(self) -> bool:
@@ -255,7 +238,7 @@ class Identity:
     def public(self) -> dict:
         return {"agent_id": self.agent_id,
                 "display_name": self.display_name,
-                "tier": self.tier, "legacy": self.legacy,
+                "tier": self.tier,
                 "auth_method": self.auth_method,
                 "color": self.color,
                 "capabilities": normalize_capabilities(
@@ -264,22 +247,18 @@ class Identity:
                 "allowed_ips": list(self.allowed_ips)}
 
 
-LEGACY_IDENTITY = Identity(
-    LEGACY_ID, LEGACY_DISPLAY, "operate", legacy=True,
-    color="#b45309", auth_method="legacy",
-    capabilities=default_capabilities("operate"))
 
 
 class AgentStore:
-    """Registry of agents + token hashes + legacy state + audit.
+    """Registry of agents + device bindings + audit.
 
-    Written by the panel / deployment seeding; the service only
-    reads (mtime reload), so revoke/rotate apply immediately."""
+    Written by the panel; the service only reads (mtime
+    reload), so bind/unbind/revoke apply immediately."""
 
     def __init__(self, data_dir=None):
         self._dir = data_dir
         self._lock = threading.RLock()
-        self._data: dict = {"agents": {}, "legacy": {}, "audit": [],
+        self._data: dict = {"agents": {}, "audit": [],
                             "device_bindings": {},
                             "device_rejected": {}}
         self._loaded = False
@@ -299,7 +278,7 @@ class AgentStore:
             return
         self._loaded = True
         self._mtime = mtime
-        data = {"agents": {}, "legacy": {}, "audit": [],
+        data = {"agents": {}, "audit": [],
                 "device_bindings": {}, "device_rejected": {}}
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
@@ -310,8 +289,12 @@ class AgentStore:
                 data["agents"] = {
                     k: v for k, v in raw["agents"].items()
                     if isinstance(v, dict)}
-            if isinstance(raw.get("legacy"), dict):
-                data["legacy"] = raw["legacy"]
+                # Migration: drop removed credential fields so
+                # the next panel save persists a clean registry
+                # (identities, capabilities and device bindings
+                # are kept untouched).
+                for agent in data["agents"].values():
+                    agent.pop("tokens", None)
             if isinstance(raw.get("audit"), list):
                 data["audit"] = [a for a in raw["audit"]
                                   if isinstance(a, dict)]
@@ -349,7 +332,7 @@ class AgentStore:
                      allowed_ips=None) -> dict:
         agent_id = str(agent_id or "").strip().lower()
         if not _AGENT_ID_RE.match(agent_id) or agent_id in (
-                LEGACY_ID, OWNER_ID, "all"):
+                HISTORY_ID, OWNER_ID, "all"):
             raise ValueError("agent_id must be a lowercase slug "
                              "(a-z, 0-9, -, _), not a reserved id")
         with self._lock:
@@ -367,7 +350,6 @@ class AgentStore:
                 "color": color,
                 "enabled": True,
                 "created_at": _now(),
-                "tokens": [],
                 "capabilities": normalize_capabilities(
                     tier, capabilities),
                 "expires_at": _parse_expiry(expires_at),
@@ -461,122 +443,24 @@ class AgentStore:
             return "主人"
         if agent_id == "all":
             return "全部 Agent"
-        if not agent_id or agent_id in (LEGACY_ID, "token-holder"):
-            return LEGACY_DISPLAY
+        if not agent_id or agent_id in (HISTORY_ID,
+                                        "token-holder"):
+            return HISTORY_DISPLAY
         with self._lock:
             self._ensure_loaded()
             agent = self._data["agents"].get(agent_id)
             return agent["display_name"] if agent else agent_id
 
-    def issue_token(self, agent_id: str, *,
-                    expires_at=None,
-                    allowed_ips=None) -> tuple[dict, str]:
-        """Create a token; plaintext returned ONCE to the caller
-        (panel shows it once / deployment writes it to its owner).
-        Auth storage is the SHA-256 hash; since 0.10.41 a DPAPI-
-        sealed copy is kept beside it so the owner panel can copy
-        the current token later (token_vault; panel-only, no HTTP
-        route returns it). Issuing re-enables a revoked agent.
-        Older active tokens stay valid — reset is rotate_token."""
-        with self._lock:
-            self._ensure_loaded()
-            agent = self._data["agents"].get(agent_id)
-            if agent is None:
-                raise KeyError(agent_id)
-            plaintext = f"fm_{agent_id}_{secrets.token_urlsafe(32)}"
-            meta = {
-                "token_id": uuid.uuid4().hex[:16],
-                "prefix": plaintext[:len(agent_id) + 11] + "…",
-                "hash": token_hash(plaintext),
-                # DPAPI-sealed recoverable copy for panel copy;
-                # None off-Windows / pre-0.10.41 rows (copy then
-                # needs one reset first). Never in public views.
-                "vault": token_vault.seal(plaintext),
-                "created_at": _now(),
-                "revoked_at": None,
-                # Optional per-token expiry / IP binding; the
-                # agent-level card values apply on top (both
-                # enforced when set).
-                "expires_at": _parse_expiry(expires_at),
-                "allowed_ips": _parse_ips(allowed_ips),
-            }
-            agent.setdefault("tokens", []).append(meta)
-            agent["enabled"] = True
-            self._audit_locked("token_issued", agent_id,
-                               meta["token_id"])
-            self._save_locked()
-            return self._public_token(meta), plaintext
-
-    def rotate_token(self, agent_id: str) -> tuple[dict, str]:
-        """Reset (重置 Token): every previous token of this agent
-        dies immediately, then a fresh one is issued. This is the
-        panel reset path — distinct from copying the current one."""
-        with self._lock:
-            self._ensure_loaded()
-            agent = self._data["agents"].get(agent_id)
-            if agent is None:
-                raise KeyError(agent_id)
-            now = _now()
-            for meta in agent.get("tokens", []):
-                if not meta.get("revoked_at"):
-                    meta["revoked_at"] = now
-                meta.pop("vault", None)
-            self._audit_locked("token_reset", agent_id)
-            self._save_locked()
-        return self.issue_token(agent_id)
-
-    def reveal_token(self, agent_id: str) -> str | None:
-        """Panel-only: current token plaintext for clipboard copy.
-        None when the active token predates sealed storage (owner
-        must reset once) or DPAPI cannot unseal it. Callers must
-        never log/return this over HTTP."""
-        with self._lock:
-            self._ensure_loaded()
-            agent = self._data["agents"].get(agent_id)
-            if not agent or not agent.get("enabled", True):
-                return None
-            for meta in reversed(agent.get("tokens", [])):
-                if meta.get("revoked_at"):
-                    continue
-                plain = token_vault.unseal(meta.get("vault"))
-                if plain and secrets.compare_digest(
-                        token_hash(plain), str(meta.get("hash") or "")):
-                    return plain
-                return None
-            return None
-
-    def revoke_token(self, agent_id: str, token_id: str) -> bool:
-        with self._lock:
-            self._ensure_loaded()
-            agent = self._data["agents"].get(agent_id)
-            if agent is None:
-                return False
-            for meta in agent.get("tokens", []):
-                if meta.get("token_id") == token_id \
-                        and not meta.get("revoked_at"):
-                    meta["revoked_at"] = _now()
-                    meta.pop("vault", None)
-                    self._audit_locked("token_revoked", agent_id,
-                                       token_id)
-                    self._save_locked()
-                    return True
-            return False
-
     def revoke_agent(self, agent_id: str) -> bool:
-        """Disable the agent, revoke all its tokens and drop its
-        device bindings at once (re-issuing a token later does not
-        silently revive a binding the owner revoked)."""
+        """Disable the agent and drop its device bindings at
+        once. Re-approval in the panel (bind_device) is the only
+        way back, and it re-enables explicitly."""
         with self._lock:
             self._ensure_loaded()
             agent = self._data["agents"].get(agent_id)
             if agent is None:
                 return False
-            now = _now()
             agent["enabled"] = False
-            for meta in agent.get("tokens", []):
-                if not meta.get("revoked_at"):
-                    meta["revoked_at"] = now
-                meta.pop("vault", None)
             dropped = self._drop_bindings_locked(agent_id)
             self._audit_locked(
                 "agent_revoked", agent_id,
@@ -584,87 +468,6 @@ class AgentStore:
                 if dropped else "")
             self._save_locked()
             return True
-
-    # ---------------------------------------------------------- legacy
-    def legacy_status(self) -> dict:
-        with self._lock:
-            self._ensure_loaded()
-            legacy = self._data.get("legacy") or {}
-            return {"revoked": bool(legacy.get("revoked")),
-                    "hashed": bool(legacy.get("hash")),
-                    "copyable": bool(legacy.get("vault"))
-                    and not legacy.get("revoked"),
-                    "revoked_at": _iso(legacy.get("revoked_at"))}
-
-    def set_legacy_hash(self, plaintext_token: str) -> None:
-        """Migrate the shared token to hash-only storage so the
-        plaintext can be removed from config/token file."""
-        with self._lock:
-            self._ensure_loaded()
-            legacy = self._data.setdefault("legacy", {})
-            legacy["hash"] = token_hash(plaintext_token)
-            legacy.pop("vault", None)
-            legacy.setdefault("revoked", False)
-            self._audit_locked("legacy_hashed", LEGACY_ID)
-            self._save_locked()
-
-    def seal_legacy(self, plaintext_token: str) -> bool:
-        """Migrate a plaintext legacy token to hash + DPAPI-sealed
-        storage so the panel can copy it without plaintext at
-        rest. False when sealing is unavailable (keep plaintext
-        path; copy still works from config)."""
-        sealed = token_vault.seal(plaintext_token)
-        if not sealed:
-            return False
-        with self._lock:
-            self._ensure_loaded()
-            legacy = self._data.setdefault("legacy", {})
-            legacy["hash"] = token_hash(plaintext_token)
-            legacy["vault"] = sealed
-            legacy.setdefault("revoked", False)
-            self._audit_locked("legacy_sealed", LEGACY_ID)
-            self._save_locked()
-            return True
-
-    def reset_legacy_token(self) -> str:
-        """Reset the shared legacy token: old one dies now, fresh
-        plaintext returned once to the panel, hash + sealed copy
-        stored. Un-revokes (owner explicitly re-issuing)."""
-        plaintext = f"fm_legacy_{secrets.token_urlsafe(32)}"
-        with self._lock:
-            self._ensure_loaded()
-            legacy = self._data.setdefault("legacy", {})
-            legacy["hash"] = token_hash(plaintext)
-            legacy["vault"] = token_vault.seal(plaintext)
-            legacy["revoked"] = False
-            legacy.pop("revoked_at", None)
-            self._audit_locked("legacy_reset", LEGACY_ID)
-            self._save_locked()
-            return plaintext
-
-    def reveal_legacy_token(self) -> str | None:
-        """Panel-only legacy copy source (sealed copy)."""
-        with self._lock:
-            self._ensure_loaded()
-            legacy = self._data.get("legacy") or {}
-            if legacy.get("revoked"):
-                return None
-            plain = token_vault.unseal(legacy.get("vault"))
-            if plain and secrets.compare_digest(
-                    token_hash(plain), str(legacy.get("hash") or "")):
-                return plain
-            return None
-
-    def revoke_legacy(self) -> None:
-        with self._lock:
-            self._ensure_loaded()
-            legacy = self._data.setdefault("legacy", {})
-            legacy["revoked"] = True
-            legacy["revoked_at"] = _now()
-            legacy.pop("hash", None)
-            legacy.pop("vault", None)
-            self._audit_locked("legacy_revoked", LEGACY_ID)
-            self._save_locked()
 
     # ---------------------------------------------- device binding
     def device_binding(self, client_ip: str | None) -> dict | None:
@@ -697,8 +500,7 @@ class AgentStore:
                     device_name: str = "") -> dict:
         """Owner-panel approval: bind an overlay source IP to an
         agent. The agent's identity card (capabilities/expiry)
-        governs device-authenticated requests exactly like token
-        ones. Re-binding an IP moves it to the new agent."""
+        governs device-authenticated requests. Re-binding an IP moves it to the new agent."""
         ip = str(client_ip or "").strip()
         if not is_overlay_ip(ip):
             raise ValueError(
@@ -722,7 +524,7 @@ class AgentStore:
 
     def unbind_device(self, client_ip: str) -> bool:
         """Owner-panel revocation of one device binding; the
-        device falls back to token auth / pending registration."""
+        device has no access until re-approved."""
         ip = str(client_ip or "").strip()
         with self._lock:
             self._ensure_loaded()
@@ -790,9 +592,9 @@ class AgentStore:
     def authenticate_device(self, client_ip: str | None,
                             now: float | None = None
                             ) -> Identity | None:
-        """Resolve a bound overlay source IP to its agent identity
-        (no token). Same gates as token auth: agent enabled, card
-        expiry, card IP binding. Public sources never match, even
+        """Resolve a bound overlay source IP to its agent
+        identity. Gates: agent enabled, identity-card expiry,
+        card IP binding. Public sources never match, even
         if a binding row somehow exists for one."""
         if not client_ip or not is_overlay_ip(client_ip):
             return None
@@ -817,70 +619,12 @@ class AgentStore:
             return Identity(
                 agent["agent_id"],
                 agent.get("display_name") or agent["agent_id"],
-                tier, token_id=None, auth_method="device",
+                tier, auth_method="device",
                 color=agent.get("color") or "#64748b",
                 capabilities=normalize_capabilities(
                     tier, agent.get("capabilities")),
                 expires_at=expiry,
                 allowed_ips=tuple(bound_ips or ()))
-
-    # ---------------------------------------------------------- auth
-    def authenticate(self, supplied: str | None,
-                     legacy_plaintext: str = "",
-                     client_ip: str | None = None,
-                     now: float | None = None) -> Identity | None:
-        """Resolve token -> identity. Expiry (agent card or token)
-        and IP binding (either level, when set) are enforced here;
-        failures look like a bad token (401, no detail leak).
-        client_ip None = caller could not determine it (internal
-        lookups); HTTP paths always pass it."""
-        if not supplied:
-            return None
-        digest = token_hash(supplied)
-        now = _now() if now is None else now
-        with self._lock:
-            self._ensure_loaded()
-            for agent in self._data["agents"].values():
-                if not agent.get("enabled", True):
-                    continue
-                for meta in agent.get("tokens", []):
-                    if meta.get("revoked_at"):
-                        continue
-                    if secrets.compare_digest(
-                            digest, str(meta.get("hash") or "")):
-                        for expiry in (agent.get("expires_at"),
-                                       meta.get("expires_at")):
-                            if expiry and now >= float(expiry):
-                                return None
-                        for bound in (agent.get("allowed_ips"),
-                                      meta.get("allowed_ips")):
-                            if bound and client_ip is not None \
-                                    and client_ip not in bound:
-                                return None
-                        tier = normalize_tier(agent.get("tier"))
-                        return Identity(
-                            agent["agent_id"],
-                            agent.get("display_name")
-                            or agent["agent_id"],
-                            tier,
-                            token_id=meta.get("token_id"),
-                            color=agent.get("color") or "#64748b",
-                            capabilities=normalize_capabilities(
-                                tier, agent.get("capabilities")),
-                            expires_at=agent.get("expires_at")
-                            or meta.get("expires_at"),
-                            allowed_ips=tuple(
-                                agent.get("allowed_ips") or ()))
-            legacy = self._data.get("legacy") or {}
-            if not legacy.get("revoked"):
-                stored_hash = str(legacy.get("hash") or "")
-                if stored_hash and secrets.compare_digest(
-                        digest, stored_hash):
-                    return LEGACY_IDENTITY
-                if legacy_plaintext and secrets.compare_digest(
-                        supplied, legacy_plaintext):
-                    return LEGACY_IDENTITY
-            return None
 
     def audit(self, limit: int = 100) -> list[dict]:
         with self._lock:
@@ -888,20 +632,6 @@ class AgentStore:
             return list(reversed(self._data["audit"][-limit:]))
 
     # ---------------------------------------------------------- public
-    @staticmethod
-    def _public_token(meta: dict) -> dict:
-        return {"token_id": meta.get("token_id"),
-                "prefix": meta.get("prefix", ""),
-                "created_at": _iso(meta.get("created_at")),
-                "revoked_at": _iso(meta.get("revoked_at")),
-                "expires_at": _iso(meta.get("expires_at")),
-                "allowed_ips": list(meta.get("allowed_ips") or []),
-                # Panel copy availability only; the sealed blob
-                # itself never leaves the registry file.
-                "copyable": bool(meta.get("vault"))
-                and not meta.get("revoked_at"),
-                "active": not meta.get("revoked_at")}
-
     def _public_agent(self, agent: dict) -> dict:
         return {
             "agent_id": agent["agent_id"],
@@ -916,8 +646,6 @@ class AgentStore:
             "capability_labels": CAPABILITY_LABELS,
             "expires_at": _iso(agent.get("expires_at")),
             "allowed_ips": list(agent.get("allowed_ips") or []),
-            "tokens": [self._public_token(m)
-                       for m in agent.get("tokens", [])],
             "device_bindings": [
                 {"ip": ip, **self._public_binding(row)}
                 for ip, row in sorted(
@@ -988,8 +716,7 @@ class PresenceStore:
 
     def _row_locked(self, agent_id: str) -> dict:
         return self._data["agents"].setdefault(agent_id, {
-            "last_seen_at": None, "last_token_id": None,
-            "token_last_used": {}, "counters": {}})
+            "last_seen_at": None, "counters": {}})
 
     def touch(self, identity: Identity) -> None:
         """Record a real authenticated request. Persist throttled;
@@ -999,10 +726,6 @@ class PresenceStore:
             self._ensure_loaded(for_write=True)
             row = self._row_locked(identity.agent_id)
             row["last_seen_at"] = now
-            if identity.token_id:
-                row["last_token_id"] = identity.token_id
-                row.setdefault("token_last_used", {})[
-                    identity.token_id] = now
             if time.monotonic() - self._last_persist > 10:
                 self._save_locked()
 
@@ -1048,9 +771,6 @@ class PresenceStore:
                 "last_seen_age_seconds": (
                     round(max(0.0, _now() - last), 1) if last
                     else None),
-                "token_last_used": {
-                    k: _iso(v) for k, v in
-                    (row.get("token_last_used") or {}).items()},
                 "counters": dict(row.get("counters") or {}),
             }
 
@@ -1065,7 +785,7 @@ class GuiLease:
     association for display, finishing a task releases nothing,
     and an explicit Task grants no renewal privilege. Another
     agent — or another instance of the same agent — gets an
-    immediate 409 with holder facts. Legacy clients without an
+    immediate 409 with holder facts. Clients without an
     instance_id refresh the same agent's lease (compat)."""
 
     def __init__(self, idle_seconds: float = LEASE_IDLE_SECONDS,
@@ -1291,8 +1011,8 @@ def agent_summaries(store: AgentStore | None = None,
                     presence: PresenceStore | None = None,
                     tasks: list[dict] | None = None,
                     lease: dict | None = None) -> dict:
-    """Panel/API view: registry + presence facts + current task +
-    lease + legacy state. No hashes, no plaintext, no online flag."""
+    """Panel/API view: registry + presence facts + current
+    task + lease. No secrets, no fake online flag."""
     store = store or agent_store
     presence = presence or presence_store
     if lease is None:
@@ -1310,19 +1030,8 @@ def agent_summaries(store: AgentStore | None = None,
     for agent in store.list_agents():
         row = dict(agent)
         row.update(presence.agent_presence(agent["agent_id"]))
-        for tok in row["tokens"]:
-            tok["last_used_at"] = row["token_last_used"].get(
-                tok["token_id"])
         row["current_task"] = open_by_agent.get(agent["agent_id"])
         row["holds_gui_lease"] = bool(
             lease and lease["holder_agent_id"] == agent["agent_id"])
         agents.append(row)
-    legacy_presence = presence.agent_presence(LEGACY_ID)
-    return {
-        "agents": agents,
-        "legacy": {**store.legacy_status(), **legacy_presence,
-                   "current_task": open_by_agent.get(LEGACY_ID),
-                   "holds_gui_lease": bool(
-                       lease and lease["holder_agent_id"] == LEGACY_ID)},
-        "gui_lease": lease,
-    }
+    return {"agents": agents, "gui_lease": lease}

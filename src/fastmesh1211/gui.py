@@ -25,7 +25,7 @@ from .core import logger
 from .lifecycle import deduped_response, fencing_still_valid, gui_serial, run_idempotent
 from .lifecycle import registry as gui_ops
 from .screenshot import _monitors
-from .security import redact_args, require_token
+from .security import redact_args, require_auth
 from .windows import (
     activate_window,
     dpi_scale,
@@ -35,13 +35,13 @@ from .windows import (
 )
 
 router = APIRouter()
-AUTH = [Depends(require_token)]
+AUTH = [Depends(require_auth)]
 # GUI-mutating routes: auth first, then the user-takeover lock gate.
 # Serial scheduler between auth and the takeover gate: one GUI
 # mutation at a time (others queue, then 409 GUI_BUSY), and the
 # takeover check runs after queueing so a request that waited while
 # the user grabbed the mouse still gets its 423.
-GATED = [Depends(require_token), Depends(gui_serial),
+GATED = [Depends(require_auth), Depends(gui_serial),
          Depends(require_agent_control)]
 
 
@@ -1005,8 +1005,7 @@ def act(req: ActRequest):
                               expected_epoch=req.expected_epoch,
                               after=req.after, wait_ms=req.wait_ms))
     if a in ("element_click", "element_focus"):
-        from .uia import ElementAction, gui_element_click, \
-            gui_element_focus
+        from .uia import ElementAction, gui_element_click, gui_element_focus
         ea = ElementAction(
             element_ref=req.element_ref, name=req.name,
             automation_id=req.automation_id,

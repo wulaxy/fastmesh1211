@@ -30,7 +30,7 @@ from .activity import manager as activity
 from .core import logger
 from .events import bus
 from .gui import fresh_state
-from .security import require_token
+from .security import require_auth
 from .windows import enum_windows
 
 router = APIRouter()
@@ -151,7 +151,7 @@ def wait_for(cond: dict, timeout: float) -> dict:
         time.sleep(min(_POLL_SECONDS, remaining))
 
 
-@router.post("/wait", dependencies=[Depends(require_token)])
+@router.post("/wait", dependencies=[Depends(require_auth)])
 def wait_condition(req: WaitRequest):
     """Long-poll a desktop condition instead of polling round trips.
 

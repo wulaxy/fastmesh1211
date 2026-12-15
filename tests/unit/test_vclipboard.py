@@ -2,12 +2,11 @@
 capability gate, size limit, persistence, panel preview/clear,
 copy_reply stores virtual + restores owner."""
 import pytest
-from fastapi.testclient import TestClient
+from test_multi_agent import AgentRouter, _bind
 
 from fastmesh1211 import agents as agents_mod
 from fastmesh1211 import vclipboard as vc_mod
 from fastmesh1211.agents import AgentStore, capability_for_route
-from fastmesh1211.app import create_app
 from fastmesh1211.core import settings
 from fastmesh1211.vclipboard import MAX_CHARS, VirtualClipboardStore
 
@@ -17,8 +16,8 @@ def http_env(tmp_path, monkeypatch):
     store = AgentStore(data_dir=tmp_path)
     store.create_agent("agent-a", "Muse", "operate")
     store.create_agent("muse-1", "大肥鱼", "operate")
-    _, tok_x = store.issue_token("agent-a")
-    _, tok_m = store.issue_token("muse-1")
+    _bind(store, "agent-a", "muse-1")
+    tok_x, tok_m = "agent-a", "muse-1"
     for mod_store in (agents_mod.agent_store,
                       agents_mod.presence_store):
         monkeypatch.setattr(mod_store, "_dir", tmp_path)
@@ -29,11 +28,14 @@ def http_env(tmp_path, monkeypatch):
     monkeypatch.setattr(vc_mod.store, "_dir", tmp_path)
     monkeypatch.setattr(vc_mod.store, "_loaded", False)
     monkeypatch.setattr(vc_mod.store, "_slots", {})
-    yield TestClient(create_app()), tok_x, tok_m, tmp_path
+    client = AgentRouter()
+    client.register("agent-a")
+    client.register("muse-1")
+    yield client, tok_x, tok_m, tmp_path
 
 
-def _h(token):
-    return {"X-FastMesh-Token": token}
+def _h(agent_id):
+    return {"_agent": agent_id}
 
 
 def test_isolation_own_only(http_env):

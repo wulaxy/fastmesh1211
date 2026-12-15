@@ -90,4 +90,5 @@ def test_examples_are_valid():
     mcp = json.loads((ROOT / "examples/mcp.json").read_text())
     assert mcp["mcpServers"]["fastmesh1211"]["command"] == "fastmesh1211-mcp"
     env = (ROOT / "examples/.env.example").read_text()
-    assert "FASTMESH1211_URL" in env and "FASTMESH1211_TOKEN" in env
+    assert "FASTMESH1211_URL" in env and "FASTMESH1211_AGENT_ID" in env
+    assert "FASTMESH1211_TOKEN" not in env

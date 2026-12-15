@@ -61,8 +61,8 @@ _RECOVERY = {
                        "task belongs to another agent; read-only "
                        "for you — ask its owner or delegate"),
     "unauthorized": (False, False,
-                     "token/allowlist problem; stop and tell "
-                     "the owner, never guess tokens"),
+                     "device not bound or not allowlisted; "
+                     "stop and tell the owner"),
     "forbidden": (False, False,
                   "not permitted; ask the owner — do not bypass"),
     "rate_limited": (True, False,

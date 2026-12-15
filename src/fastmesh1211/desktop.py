@@ -106,8 +106,7 @@ def _acquire_gui_singleton() -> bool:
 
 
 class PanelApi:
-    """JS bridge. Token reaches JS only as the one-time
-    create/reset dialog value; copy is clipboard-only."""
+    """JS bridge (local panel only; no HTTP route exposes it)."""
 
     def __init__(self, app: DesktopApp):
         self._app = app
@@ -152,12 +151,6 @@ class PanelApi:
             "resume_request": settings.resume_request,
             "auto_update_check": settings.auto_update_check,
             "admission_mode": settings.admission_mode,
-            "token_masked": control.mask_token(settings.token)
-            if settings.token else (
-                "已吊销" if settings.legacy_token_mode == "revoked"
-                else "已哈希存储" if settings.legacy_token_mode
-                == "hashed" else "（未生成）"),
-            "legacy_token_mode": settings.legacy_token_mode,
             "allowed_ips": sorted(settings.allowed_ips),
         }
 
@@ -200,90 +193,6 @@ class PanelApi:
             return {"ok": True, "autostart": bool(enabled)}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
-
-    def _copy_secret(self, plaintext: str | None) -> dict:
-        # clipboard.copy_text declares pointer-sized ctypes types
-        # and reads back; a private copy here truncated the 64-bit
-        # handle, emptied the clipboard and always failed (0.10.33).
-        # The plaintext goes straight to the clipboard in this
-        # process; it is never returned to JS or logged.
-        if not plaintext:
-            return {"ok": False, "reason": "need_reset"}
-        try:
-            ok = clipboard.copy_text(plaintext)
-        except Exception:
-            ok = False
-        return {"ok": bool(ok),
-                **({} if ok else {"reason": "clipboard"})}
-
-    def copy_agent_token(self, agent_id: str) -> dict:
-        """复制 Token: copy the agent's CURRENT token (DPAPI-sealed
-        copy unsealed here, panel-only). Pre-0.10.41 tokens have
-        no sealed copy: reason=need_reset, UI says 先重置一次."""
-        from .agents import AgentStore
-        store = AgentStore(data_dir=settings.data_dir)
-        return self._copy_secret(store.reveal_token(str(agent_id)))
-
-    def reset_agent_token(self, agent_id: str) -> dict:
-        """重置 Token: old token dies immediately; the new one is
-        returned once for the auto-copy selectable dialog."""
-        from .agents import AgentStore
-        store = AgentStore(data_dir=settings.data_dir)
-        try:
-            _meta, token = store.rotate_token(str(agent_id))
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-        return {"ok": True, "token_once": token,
-                **self.get_agents()}
-
-    # Back-compat name for older panel builds.
-    rotate_agent = reset_agent_token
-
-    def copy_legacy_token(self) -> dict:
-        """复制旧 Token: sealed copy if present; a surviving
-        plaintext config token is sealed on first copy and the
-        plaintext removed, so copy keeps working without
-        plaintext at rest."""
-        from .agents import AgentStore
-        store = AgentStore(data_dir=settings.data_dir)
-        plain = store.reveal_legacy_token()
-        if plain:
-            return self._copy_secret(plain)
-        if settings.token:
-            result = self._copy_secret(settings.token)
-            if result["ok"] and store.seal_legacy(settings.token):
-                settings.token = ""
-                settings.legacy_token_mode = "hashed"
-                control.save_config(settings, {
-                    "token": "", "legacy_token_mode": "hashed"})
-                try:
-                    if settings.token_file \
-                            and settings.token_file.is_file():
-                        settings.token_file.unlink()
-                except OSError:
-                    pass
-            return result
-        return {"ok": False, "reason": "need_reset"}
-
-    def reset_legacy_token(self) -> dict:
-        """重置旧 Token: old shared token dies immediately."""
-        from .agents import AgentStore
-        store = AgentStore(data_dir=settings.data_dir)
-        token = store.reset_legacy_token()
-        settings.token = ""
-        settings.legacy_token_mode = "hashed"
-        control.save_config(settings, {
-            "token": "", "legacy_token_mode": "hashed"})
-        try:
-            if settings.token_file and settings.token_file.is_file():
-                settings.token_file.unlink()
-        except OSError:
-            pass
-        return {"ok": True, "token_once": token,
-                **self.get_agents()}
-
-    def copy_token(self) -> dict:
-        return self.copy_legacy_token()
 
     def save_host(self, host: str) -> dict:
         host = (host or "").strip()
@@ -374,18 +283,6 @@ class PanelApi:
                 "holds_gui_lease": row.get("holds_gui_lease"),
                 "activity": act,
             })
-        legacy = summary["legacy"]
-        if not legacy.get("revoked"):
-            doing.append({
-                "agent_id": "legacy",
-                "display_name": "旧 Token（共用）",
-                "color": "#b45309", "enabled": True,
-                "last_seen_age_seconds":
-                    legacy.get("last_seen_age_seconds"),
-                "current_task": legacy.get("current_task"),
-                "holds_gui_lease": legacy.get("holds_gui_lease"),
-                "activity": protocol.derived_activity("legacy"),
-            })
         confirmations = ConfirmationStore(
             data_dir=settings.data_dir).list_pending()
         ops = protocol.list_operations(200)
@@ -435,7 +332,7 @@ class PanelApi:
                             approve: bool) -> dict:
         """Owner-only L3 decision. This local panel bridge is the
         ONLY approval path — there is no HTTP approve route, so
-        the token holder cannot approve its own high-risk action.
+        an agent cannot approve its own high-risk action.
         Confirmation is bound to the exact params hash shown."""
         from .intent import ConfirmationStore
         store = ConfirmationStore(data_dir=settings.data_dir)
@@ -452,10 +349,7 @@ class PanelApi:
 
     # ------------------------------------------------ multi-agent
     def get_agents(self) -> dict:
-        """Agent registry + presence facts for the panel page.
-        Hashes/sealed blobs never cross this bridge; plaintext
-        only as the one-time create/reset dialog value, copy goes
-        straight to the clipboard in this process."""
+        """Agent registry + presence facts for the panel page."""
         from .agents import AgentStore, PresenceStore, agent_summaries
         from .protocol import ProtocolStore
         store = AgentStore(data_dir=settings.data_dir)
@@ -472,27 +366,12 @@ class PanelApi:
             row["stats"] = stats.get(row["agent_id"], {})
             row["derived_activity"] = protocol.derived_activity(
                 row["agent_id"])
-        summary["legacy"]["stats"] = stats.get("legacy", {})
-        summary["legacy"]["derived_activity"] = \
-            protocol.derived_activity("legacy")
-        summary["legacy"]["plaintext_present"] = bool(settings.token)
-        # Copy availability per row (sealed copy or surviving
-        # plaintext); the token itself never crosses this bridge
-        # except the one-time reset/create dialog value.
-        for row in summary["agents"]:
-            row["token_copyable"] = any(
-                t.get("copyable") for t in row.get("tokens", []))
-            row["has_active_token"] = any(
-                t.get("active") for t in row.get("tokens", []))
-        summary["legacy"]["token_copyable"] = bool(
-            summary["legacy"].get("copyable") or settings.token)
         # Virtual clipboard: redacted preview only, full text
         # never crosses this bridge.
         from .vclipboard import VirtualClipboardStore
         vc = VirtualClipboardStore(data_dir=settings.data_dir)
         for row in summary["agents"]:
             row["virtual_clipboard"] = vc.preview(row["agent_id"])
-        summary["legacy"]["virtual_clipboard"] = vc.preview("legacy")
         # Device binding (0.10.46): pending requests (service-
         # written file, read-only here), bindings, rejections.
         from .device import DevicePendingStore
@@ -505,8 +384,7 @@ class PanelApi:
     def approve_device(self, ip: str, agent_id: str,
                        device_name: str = "") -> dict:
         """Owner approval: bind this overlay device to an existing
-        agent; its identity-card capabilities govern from now on,
-        no token needed from that device."""
+        agent; its identity-card capabilities govern from now on."""
         from .agents import AgentStore
         store = AgentStore(data_dir=settings.data_dir)
         try:
@@ -521,8 +399,8 @@ class PanelApi:
                            capabilities: dict | None = None,
                            device_name: str = "") -> dict:
         """Approve + create the identity in one owner action
-        (capabilities ticked here); no token is issued — the
-        device itself is the credential."""
+        (capabilities ticked here); the bound device itself is
+        the credential."""
         from .agents import AgentStore
         store = AgentStore(data_dir=settings.data_dir)
         try:
@@ -548,8 +426,8 @@ class PanelApi:
         return {"ok": True, **self.get_agents()}
 
     def unbind_device(self, ip: str) -> dict:
-        """Revoke one device binding; that device needs a token
-        (or a fresh approved request) from now on."""
+        """Revoke one device binding; that device has no access
+        until a fresh request is approved."""
         from .agents import AgentStore
         store = AgentStore(data_dir=settings.data_dir)
         if not store.unbind_device(str(ip)):
@@ -572,22 +450,18 @@ class PanelApi:
     def create_agent(self, agent_id: str, display_name: str,
                      tier: str = "operate",
                      capabilities: dict | None = None) -> dict:
-        """接入向导 step 1+2: identity + capability checkboxes in
-        one owner action; step 3 issues the token (returned once
-        for the auto-copy dialog, sealed copy kept for 复制)."""
+        """接入向导: identity + capability checkboxes in one owner
+        action. The agent connects once its device binding is
+        approved above — nothing secret is issued or delivered."""
         from .agents import AgentStore
         store = AgentStore(data_dir=settings.data_dir)
         try:
             agent = store.create_agent(
                 agent_id, display_name, tier,
                 capabilities=capabilities or None)
-            _meta, token = store.issue_token(agent["agent_id"])
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
-        # Shown once here; afterwards 复制 Token re-copies the
-        # DPAPI-sealed copy, 重置 Token replaces it.
-        return {"ok": True, "agent": agent, "token_once": token,
-                **self.get_agents()}
+        return {"ok": True, "agent": agent, **self.get_agents()}
 
     def revoke_agent(self, agent_id: str) -> dict:
         from .agents import AgentStore
@@ -608,23 +482,6 @@ class PanelApi:
 
     def force_release_lease(self, agent_id: str = "") -> dict:
         self._force_release_lease(str(agent_id) or None)
-        return {"ok": True, **self.get_agents()}
-
-    def revoke_legacy(self) -> dict:
-        """Revoke the shared legacy token: registry flag (service
-        rejects immediately), plaintext removed from config and
-        token file, no regeneration."""
-        from .agents import AgentStore
-        AgentStore(data_dir=settings.data_dir).revoke_legacy()
-        settings.token = ""
-        settings.legacy_token_mode = "revoked"
-        control.save_config(settings, {
-            "token": "", "legacy_token_mode": "revoked"})
-        try:
-            if settings.token_file and settings.token_file.is_file():
-                settings.token_file.unlink()
-        except OSError:
-            pass
         return {"ok": True, **self.get_agents()}
 
     def update_agent_card(self, agent_id: str, display_name: str,
@@ -747,10 +604,9 @@ class PanelApi:
 
     def export_agentkit(self) -> dict:
         """Write FastMesh-AgentKit.zip to the Desktop for drag-and-drop
-        into another agent. Token-free by design (0.10.36): skills/docs/
-        install only, no token, no connection config, no real IP. The
-        owner issues a per-agent token in the panel (capability scope
-        on the identity card) and delivers it separately."""
+        into another agent: skills/docs/install only, no secrets,
+        no connection config, no real IP. The agent then requests
+        device binding and the owner approves it in this panel."""
         import zipfile
         roots = []
         meipass = getattr(sys, "_MEIPASS", None)
@@ -947,10 +803,8 @@ class DesktopApp:
             if mtime == self._config_mtime:
                 return
             self._config_mtime = mtime
-            fresh = load_settings(generate_token=False)
+            fresh = load_settings()
             settings.host, settings.port = fresh.host, fresh.port
-            if fresh.token:
-                settings.token = fresh.token
             settings.allowed_ips = fresh.allowed_ips
             settings.overlay_glow = fresh.overlay_glow
             settings.overlay_badge = fresh.overlay_badge
@@ -1500,10 +1354,6 @@ div.log .empty{color:var(--faint);padding:8px 6px}
  max-width:92vw;box-shadow:0 12px 40px rgba(15,23,42,.25)}
 .dialog h2{font-size:16px;margin-bottom:10px}
 .dialog p{color:#475569;line-height:1.6;margin-bottom:20px}
-.dialog p.token-once{font-family:Consolas,monospace;font-size:13px;
- background:#f1f5f9;border:1px solid #e2e8f0;border-radius:9px;
- padding:11px 13px;word-break:break-all;user-select:text;
- -webkit-user-select:text;cursor:text}
 .dialog .btns{justify-content:flex-end;margin-top:0}
 </style></head><body>
 <aside>
@@ -1569,16 +1419,16 @@ div.log .empty{color:var(--faint);padding:8px 6px}
  <section class="page" id="page-agents">
   <h1>Agent 与接入</h1>
   <div class="sect" id="device-sect" hidden>
-   <div class="sect-head"><h2>设备绑定（免 Token）</h2>
+   <div class="sect-head"><h2>设备绑定</h2>
     <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
    <div id="device-list"></div>
-   <p class="hint">内网设备申请绑定后出现在这里。你批准后，那台设备不用 Token 直接以所选 Agent 身份连接，能力按身份卡勾选；不批准它没有任何权限。绑定随时可解除。</p>
+   <p class="hint">内网设备申请绑定后出现在这里。你批准后，那台设备直接以所选 Agent 身份连接，能力按身份卡勾选；不批准它没有任何权限。绑定随时可解除。</p>
   </div>
   <div class="sect">
    <div class="sect-head"><h2>已登记 Agent</h2>
     <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
    <div id="agent-list"><div class="empty">加载中…</div></div>
-   <p class="hint">「复制 Token」复制当前正在用的那一份，不影响连接；「重置 Token」换一份新的，旧的立即失效。Token 在本机用 Windows 加密保管，只有这个面板能复制，Agent 自己拿不到。</p>
+   <p class="hint">Agent 靠已绑定的设备连接，没有要保管或转发的密钥。停用在身份卡的危险区，重新批准绑定即可恢复。</p>
   </div>
   <div class="sect"><h2>接入新 Agent</h2>
    <div class="step"><div class="step-n">1</div><div class="step-body">
@@ -1601,11 +1451,11 @@ div.log .empty{color:var(--faint);padding:8px 6px}
     <div class="caps" id="wizard-caps"></div>
    </div></div>
    <div class="step"><div class="step-n">3</div><div class="step-body">
-    <div class="t">导出接入包 + 发 Token</div>
-    <p class="sub" style="margin-bottom:12px">接入包是技能和文档，不含 Token，可以放心转发。对方在内网里的话更省事：让它申请设备绑定，你在上方批准，就不用发 Token；不在内网再单独发 Token。</p>
+    <div class="t">导出接入包 + 申请绑定</div>
+    <p class="sub" style="margin-bottom:12px">接入包是技能和文档，不含任何密钥，可以放心转发。对方加入内网后申请设备绑定，你在上方批准即可连接；不在内网的设备无法接入。</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
      <button class="btn" onclick="exportKit()">__ICON_folder__导出接入包到桌面</button>
-     <button class="btn primary" onclick="createAgent()">创建身份并发 Token</button>
+     <button class="btn primary" onclick="createAgent()">创建身份</button>
     </div>
    </div></div>
   </div>
@@ -1703,7 +1553,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
     <textarea id="ips" class="text-input" spellcheck="false"></textarea></div>
    <div class="btns" style="justify-content:flex-end">
     <button class="btn primary" onclick="saveNetwork()">保存网络设置</button></div>
-   <p class="hint">Agent 的 Token 和能力在「Agent 与接入」页管理。</p>
+   <p class="hint">Agent 的设备绑定和能力在「Agent 与接入」页管理。</p>
   </div>
   <div class="sect"><h2>关于</h2>
    <div class="row"><div class="row-main"><div class="label">FastMesh <span id="about-ver" style="color:var(--muted);font-weight:500">版本 —</span></div>
@@ -1714,7 +1564,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div class="layer"><b>组网</b><span>Overlay VPN 点对点加密内网，服务只监听内网地址</span></div>
    <div class="layer"><b>执行</b><span>命令、文件、截图与 GUI 操作的结构化接口</span></div>
    <div class="layer"><b>兜底</b><span>SSH 保留为服务不可用时的恢复通道</span></div>
-   <div class="layer"><b>安全</b><span>设备绑定或每 Agent 一份 Token、IP 白名单、高风险操作面板批准</span></div>
+   <div class="layer"><b>安全</b><span>设备绑定（主人批准）、IP 白名单、高风险操作面板批准</span></div>
    <button class="link" onclick="api().open_url('repo')">GitHub 仓库__ICON_external__</button>
    <button class="link" onclick="api().open_url('docs')">API 文档__ICON_external__</button>
    <p class="hint">开源软件 · MIT License · © wulaxy</p>
@@ -2001,54 +1851,29 @@ function wizardTier(){
  const on=CAP_DEFAULTS[tier]||[];
  const caps={};Object.keys(CAP_LABELS).forEach(k=>caps[k]=on.includes(k));
  document.getElementById('wizard-caps').innerHTML=capBoxes('wiz',caps);}
-function agentButtons(a,isLegacy){
- if(isLegacy&&a.revoked)return'';
- const id=isLegacy?'legacy':a.agent_id;
- const copyFn=isLegacy?'copyLegacyToken()':'copyAgentToken(\''+id+'\')';
- const resetFn=isLegacy?'askResetLegacy()'
-  :'askResetAgent(\''+id+'\',\''+esc(a.display_name)+'\')';
- return '<button class="btn small" onclick="'+copyFn+'">__ICON_copy__复制 Token</button>'+
-  '<button class="btn small" onclick="'+resetFn+'">重置 Token</button>';}
-function agentRow(a,isLegacy){
- const name=isLegacy?'旧 Token（共用）':a.display_name;
- const tierChip=isLegacy?'<span class="chip warn">身份未验证</span>'
-  :a.enabled?'<span class="chip '+(a.tier==='readonly'?'':'blue')+'">'+
+function agentRow(a){
+ const tierChip=a.enabled?'<span class="chip '+(a.tier==='readonly'?'':'blue')+'">'+
     (a.tier==='readonly'?'只读':'可操作')+'</span>'
-  :'<span class="chip bad">已吊销</span>';
+  :'<span class="chip bad">已停用</span>';
  const act=a.derived_activity;
  const doing=a.current_task?'任务：'+a.current_task.title
   :act&&act.state==='running'?'正在'+(act.intent||act.title||'操作')
   :act&&act.state==='recent'?'最近：'+(act.intent||act.title||'操作'):'';
- const toks=isLegacy?'':(a.tokens||[]).filter(t=>t.active)
-  .map(t=>esc(t.prefix)).join('、');
- const line2=[isLegacy?'迁移期共用':a.agent_id,
-  agoText(a.last_seen_age_seconds),
-  a.holds_gui_lease?'正在用桌面':'',doing,
-  toks?'Token '+toks:''].filter(Boolean).join(' · ');
- const needReset=!a.revoked&&a.enabled!==false&&!a.token_copyable&&
-  (isLegacy||a.has_active_token);
- const binds=isLegacy?[]:(a.device_bindings||[]);
- const bindLine=binds.length?'<div class="agent-line2">已绑定设备（免 Token）：'+
-  binds.map(b=>esc(b.device_name||b.ip)+'（'+esc(b.ip)+'）').join('、')+'</div>':'';
+ const line2=[a.agent_id,agoText(a.last_seen_age_seconds),
+  a.holds_gui_lease?'正在用桌面':'',doing].filter(Boolean).join(' · ');
+ const binds=a.device_bindings||[];
+ const bindLine=binds.length?'<div class="agent-line2">已绑定设备：'+
+  binds.map(b=>esc(b.device_name||b.ip)+'（'+esc(b.ip)+'）').join('、')+'</div>'
+  :'<div class="agent-line2"><span class="warn">还没有绑定设备：对方申请后在上方批准。</span></div>';
  const vc=a.virtual_clipboard||{};
  const vcLine=vc.chars?'<div class="agent-line2">虚拟剪贴板 '+vc.chars+' 字：'+esc(vc.preview||'')+(vc.preview_truncated?'…':'')+
-  ' <button class="btn ghost small" onclick="clearVClip(\''+(isLegacy?'legacy':a.agent_id)+'\')">清空</button></div>':'';
- const warn=needReset
-  ?'<div class="agent-line2"><span class="warn">这份 Token 还不能复制：先重置一次，之后可复制。</span></div>':'';
+  ' <button class="btn ghost small" onclick="clearVClip(\''+a.agent_id+'\')">清空</button></div>':'';
  return '<div class="agent"><div class="agent-line1">'+
-  '<span class="adot" style="background:'+
-  esc(isLegacy?'#b45309':(a.color||'#64748b'))+'"></span>'+
-  '<span class="name">'+esc(name)+'</span>'+tierChip+
-  '<span class="spacer"></span>'+agentButtons(a,isLegacy)+'</div>'+
-  '<div class="agent-line2">'+esc(line2)+'</div>'+bindLine+vcLine+warn+
-  (isLegacy?legacyCard(a):identityCard(a))+'</div>';}
-function legacyCard(a){
- if(a.revoked)return'<div class="agent-line2">已吊销，不再接受旧 Token。</div>';
- return '<details class="fold"><summary>危险操作</summary>'+
-  '<div class="danger-zone"><div class="dz-t">__ICON_alert__危险区</div>'+
-  '<div class="sub" style="margin-bottom:10px">两个 Agent 都换上自己的 Token 后再吊销旧的；吊销后用旧 Token 的请求直接被拒，无法恢复。</div>'+
-  '<button class="btn danger small" onclick="askRevokeLegacy()">吊销旧 Token</button>'+
-  '</div></details>';}
+  '<span class="adot" style="background:'+esc(a.color||'#64748b')+'"></span>'+
+  '<span class="name">'+esc(a.display_name)+'</span>'+tierChip+
+  '<span class="spacer"></span></div>'+
+  '<div class="agent-line2">'+esc(line2)+'</div>'+bindLine+vcLine+
+  identityCard(a)+'</div>';}
 function identityCard(a){
  const caps=a.capabilities||{};
  const expiry=a.expires_at?a.expires_at.slice(0,16):'';
@@ -2072,7 +1897,7 @@ function identityCard(a){
   '</div><p class="hint">能力没勾的服务端执行前直接拒绝；身份卡只能在这里改，Agent 自己改不了。</p>'+
   '<div class="danger-zone"><div class="dz-t">__ICON_alert__危险区</div>'+
   '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
-  (a.enabled?'<button class="btn danger small" onclick="askRevokeAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">吊销（停用）</button>':'')+
+  (a.enabled?'<button class="btn danger small" onclick="askRevokeAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">停用</button>':'')+
   '<button class="btn danger small" onclick="askDeleteAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">删除 Agent</button>'+
   '</div></div></details>';}
 let devicePending=[];
@@ -2091,7 +1916,7 @@ function deviceRow(d,i,agents){
   (opts?'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">'+
    '<select id="dev-agent-'+i+'" class="text-input" style="max-width:260px">'+opts+'</select>'+
    '<button class="btn primary small" onclick="approveDevice('+i+')">绑定到这个 Agent</button></div>':'')+
-  '<details class="fold"><summary>新建身份并绑定（勾能力，不发 Token）</summary>'+
+  '<details class="fold"><summary>新建身份并绑定（勾能力）</summary>'+
   '<div class="form-grid" style="margin-top:8px">'+
   '<div><label class="sub" style="display:block;margin-bottom:5px">ID（英文小写）</label>'+
   '<input id="dev-new-id-'+i+'" class="text-input" spellcheck="false" value="'+esc(d.claimed_agent_id||'')+'"></div>'+
@@ -2125,7 +1950,7 @@ function renderDevices(r){
    '<span class="chip blue">已绑定 · '+esc(nameOf(b.agent_id))+'</span>'+
    '<span class="spacer"></span>'+
    '<button class="btn ghost small" onclick="askUnbind(\''+esc(b.ip)+'\')">解除绑定</button></div>'+
-   '<div class="agent-line2">'+esc(b.ip)+' · 这台设备不用 Token 直接连接</div></div>').join('')
+   '<div class="agent-line2">'+esc(b.ip)+' · 这台设备已绑定</div></div>').join('')
   +rej.map(d=>'<div class="agent"><div class="agent-line1">'+
    '<span class="name">'+esc(d.device_name||d.ip)+'</span>'+
    '<span class="chip bad">已拒绝</span><span class="spacer"></span>'+
@@ -2135,7 +1960,7 @@ async function approveDevice(i){
  const d=devicePending[i];if(!d)return;
  const agentId=document.getElementById('dev-agent-'+i).value;
  const r=await api().approve_device(d.ip,agentId,d.device_name||'');
- if(r.ok){renderAgents(r);loadOverview();toast('已绑定，这台设备不用 Token 了');}
+ if(r.ok){renderAgents(r);loadOverview();toast('已绑定');}
  else toast('绑定失败：'+(r.error||''),true);}
 async function approveDeviceNew(i){
  const d=devicePending[i];if(!d)return;
@@ -2145,7 +1970,7 @@ async function approveDeviceNew(i){
  const r=await api().approve_device_new(d.ip,id,name||id,
   document.getElementById('dev-new-tier-'+i).value,
   readCaps('devcap'+i),d.device_name||'');
- if(r.ok){renderAgents(r);loadOverview();toast('已新建并绑定，不用 Token');}
+ if(r.ok){renderAgents(r);loadOverview();toast('已新建并绑定');}
  else toast('绑定失败：'+(r.error||''),true);}
 async function rejectDevice(i){
  const d=devicePending[i];if(!d)return;
@@ -2153,7 +1978,7 @@ async function rejectDevice(i){
  if(r.ok){renderAgents(r);loadOverview();toast('已拒绝');}
  else toast('操作失败：'+(r.error||''),true);}
 function askUnbind(ip){
- ask('解除设备绑定','解除后这台设备不能再免 Token 连接，要用 Token 或重新申请绑定。',async()=>{
+ ask('解除设备绑定','解除后这台设备没有任何权限，要重新申请绑定并经你批准。',async()=>{
   const r=await api().unbind_device(ip);
   if(r.ok){renderAgents(r);toast('已解除绑定');}
   else toast('操作失败：'+(r.error||''),true);});
@@ -2165,74 +1990,31 @@ async function clearRejection(ip){
 function renderAgents(r){
  const el=document.getElementById('agent-list');
  if(!el||!r)return;
- el.innerHTML=(r.agents||[]).map(a=>agentRow(a,false)).join('')
-  +agentRow(r.legacy||{},true);
+ el.innerHTML=(r.agents||[]).map(a=>agentRow(a)).join('')
+  ||'<div class="empty">还没有 Agent，在下方接入新 Agent。</div>';
  renderDevices(r);}
 async function clearVClip(id){
  const r=await api().clear_virtual_clipboard(id);
  if(r.ok){renderAgents(r);toast('虚拟剪贴板已清空');}}
 async function loadAgents(){
  try{renderAgents(await api().get_agents());}catch(e){}}
-async function showTokenOnce(token){
- ask('新 Token',token,async()=>{
-  const r=await api().copy_text(token);
-  toast(r.ok?'Token 已复制':'复制失败，请选中上面的文字手动复制',!r.ok);});
- document.getElementById('m-text').className='token-once';
- document.getElementById('m-ok').textContent='再次复制';
- document.getElementById('m-cancel').textContent='关闭';
- const r=await api().copy_text(token);
- toast(r.ok?'新 Token 已自动复制到剪贴板':'自动复制失败，请选中文字手动复制',!r.ok);}
-async function copyAgentToken(id){
- const r=await api().copy_agent_token(id);
- if(r.ok)toast('Token 已复制');
- else if(r.reason==='need_reset')
-  toast('这份 Token 还不能复制：先重置一次，之后可复制',true);
- else toast('复制失败',true);}
-async function copyLegacyToken(){
- const r=await api().copy_legacy_token();
- if(r.ok)toast('旧 Token 已复制');
- else if(r.reason==='need_reset')
-  toast('这份 Token 还不能复制：先重置一次，之后可复制',true);
- else toast('复制失败',true);}
-function askResetAgent(id,name){
- ask('重置 '+name+' 的 Token',
-  '重置后旧 Token 立即失效，这个 Agent 要换上新 Token 才能继续连接。新 Token 会自动复制，也可以之后随时在这一行「复制 Token」。',
-  async()=>{
-   const r=await api().reset_agent_token(id);
-   if(r.ok){renderAgents(r);showTokenOnce(r.token_once);}
-   else toast('重置失败：'+(r.error||''),true);});
- document.getElementById('m-ok').textContent='重置 Token';}
-function askResetLegacy(){
- ask('重置旧 Token',
-  '重置后旧的共用 Token 立即失效，还在用它的 Agent 要换上新 Token。新 Token 会自动复制，也可以之后随时复制。',
-  async()=>{
-   const r=await api().reset_legacy_token();
-   if(r.ok){renderAgents(r);showTokenOnce(r.token_once);}
-   else toast('重置失败：'+(r.error||''),true);});
- document.getElementById('m-ok').textContent='重置 Token';}
 async function createAgent(){
  const id=document.getElementById('new-agent-id').value.trim();
  const name=document.getElementById('new-agent-name').value.trim();
  const tier=document.getElementById('new-agent-tier').value;
  if(!id){toast('先填 Agent ID',true);return;}
  const r=await api().create_agent(id,name||id,tier,readCaps('wiz'));
- if(r.ok){renderAgents(r);showTokenOnce(r.token_once);}
+ if(r.ok){renderAgents(r);toast('身份已创建，让对方申请设备绑定后在上方批准');}
  else toast('创建失败：'+(r.error||''),true);}
 function askRevokeAgent(id,name){
- ask('吊销 '+name,'该 Agent 的 Token 立即失效、桌面租约释放。之后可用「重置 Token」重新发一份。',async()=>{
+ ask('停用 '+name,'该 Agent 立即停用、设备绑定解除、桌面租约释放。之后重新批准它的设备绑定即可恢复。',async()=>{
   const r=await api().revoke_agent(id);
-  if(r.ok){renderAgents(r);toast('已吊销');}
-  else toast('吊销失败',true);});
+  if(r.ok){renderAgents(r);toast('已停用');}
+  else toast('停用失败',true);});
  document.getElementById('m-ok').className='btn danger-solid';}
 async function forceRelease(id){
  const r=await api().force_release_lease(id);
  if(r.ok){renderAgents(r);toast('租约已释放');}}
-function askRevokeLegacy(){
- ask('吊销旧 Token','吊销后用旧共用 Token 的请求将直接被拒绝，无法恢复。确认两个 Agent 都已换上自己的 Token 再吊销。',async()=>{
-  const r=await api().revoke_legacy();
-  if(r.ok){renderAgents(r);refresh();toast('旧 Token 已吊销');}
-  else toast('吊销失败',true);});
- document.getElementById('m-ok').className='btn danger-solid';}
 async function saveAgentCard(id){
  const expiry=document.getElementById('expiry-'+id).value;
  const r=await api().update_agent_card(id,
@@ -2243,7 +2025,7 @@ async function saveAgentCard(id){
  if(r.ok){renderAgents(r);toast('身份卡已保存');}
  else toast('保存失败：'+(r.error||''),true);}
 function askDeleteAgent(id,name){
- ask('删除 '+name,'注册表里这一行和它的 Token 全部删除，无法恢复。一般停用用「吊销」就够，删除只用于测试/临时 Agent。',async()=>{
+ ask('删除 '+name,'注册表里这一行和它的设备绑定全部删除，无法恢复。一般停用就够，删除只用于测试/临时 Agent。',async()=>{
   const r=await api().delete_agent(id);
   if(r.ok){renderAgents(r);toast('已删除');}
   else toast('删除失败',true);});

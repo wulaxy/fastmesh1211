@@ -7,12 +7,11 @@ directory, and exposed to the Agent through query + long-poll
 endpoints so it can wait for completion instead of polling
 screenshots.
 
-Ingest uses its own token (``ingest-token.txt`` in the data
-directory), never the main control token: a hook script only needs
-permission to report an event, not to operate the machine. The
-ingest route is exempt from the IP allowlist because hooks run on
-this same machine and may source from the bind address itself; the
-ingest token plus rate limiting guard it instead.
+Ingest is local-only: hook scripts run on this same machine, so
+the route only accepts loopback / bind-address sources (plus
+rate limiting) and is exempt from the IP allowlist. Reporting
+an event grants no ability to operate the machine; every other
+route requires an owner-bound device.
 
 Delivery fallback: if a hook cannot reach the HTTP ingest endpoint
 (for example it runs inside the host app's sandbox), it appends one
@@ -24,7 +23,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import secrets
 import threading
 import time
 from collections import deque
@@ -51,25 +49,6 @@ def events_path(data_dir: Path | None = None) -> Path:
 def inbox_path(data_dir: Path | None = None) -> Path:
     return (data_dir or settings.data_dir) / "events-inbox.jsonl"
 
-
-def ingest_token_path(data_dir: Path | None = None) -> Path:
-    return (data_dir or settings.data_dir) / "ingest-token.txt"
-
-
-def get_or_create_ingest_token(data_dir: Path | None = None) -> str:
-    path = ingest_token_path(data_dir)
-    if path.is_file():
-        token = path.read_text(encoding="utf-8").strip()
-        if token:
-            return token
-    path.parent.mkdir(parents=True, exist_ok=True)
-    token = secrets.token_urlsafe(32)
-    path.write_text(token + "\n", encoding="utf-8")
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
-    return token
 
 
 class EventBus:
@@ -300,33 +279,31 @@ def _ingest_rate_limited(ip: str, now: float) -> bool:
 
 def make_router():
     """FastAPI router (service process only; see module import note)."""
-    from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+    from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-    from .security import require_token
+    from .security import is_loopback_ip, require_auth
 
-    async def require_ingest_token(
-        request: Request,
-        x_ingest_token: str | None = Header(
-            default=None, alias="X-FastMesh-Ingest-Token"),
-    ) -> None:
+    async def require_local_ingest(request: Request) -> None:
+        # Hook scripts run on this machine: source is loopback
+        # (bind 0.0.0.0/loopback) or the bind address itself
+        # (connecting to the overlay address from the same host).
+        # An overlay peer cannot forge either over TCP.
         ip = request.client.host if request.client else ""
         if _ingest_rate_limited(ip, time.monotonic()):
             raise HTTPException(status_code=429,
                                 detail="event ingest rate limit exceeded")
-        expected = get_or_create_ingest_token()
-        if (not x_ingest_token
-                or not secrets.compare_digest(x_ingest_token, expected)):
-            raise HTTPException(status_code=401, detail="unauthorized")
+        if not (is_loopback_ip(ip) or ip == settings.host):
+            raise HTTPException(status_code=403, detail="forbidden")
 
     # Nested functions + postponed annotations: FastAPI resolves
     # `Request` from module globals, where it deliberately does not
     # exist (no FastAPI at import time).  Pin the real class.
-    require_ingest_token.__annotations__["request"] = Request
+    require_local_ingest.__annotations__["request"] = Request
 
     router = APIRouter()
 
     @router.post("/events/ingest",
-                 dependencies=[Depends(require_ingest_token)])
+                 dependencies=[Depends(require_local_ingest)])
     async def ingest_event(request: Request):
         body = await request.body()
         if len(body) > MAX_PAYLOAD_BYTES:
@@ -359,7 +336,7 @@ def make_router():
 
     ingest_event.__annotations__["request"] = Request
 
-    @router.get("/events", dependencies=[Depends(require_token)])
+    @router.get("/events", dependencies=[Depends(require_auth)])
     def list_events(since: int = Query(default=0, ge=0),
                     source: str | None = None,
                     type: str | None = None,
@@ -368,7 +345,7 @@ def make_router():
                            limit=limit)
         return {"events": events, **bus.cursor_state(since)}
 
-    @router.get("/events/wait", dependencies=[Depends(require_token)])
+    @router.get("/events/wait", dependencies=[Depends(require_auth)])
     async def wait_events(since: int = Query(default=0, ge=0),
                           source: str | None = None,
                           type: str | None = None,

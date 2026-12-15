@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from fastmesh1211.app import create_app
 from fastmesh1211.uia import element_info, matches, walk_elements
 
-client = TestClient(create_app())
-AUTH = {"X-FastMesh-Token": "unit-test-token"}
+client = TestClient(create_app(), client=("127.0.0.1", 50000))
+AUTH = {"X-FastMesh-Agent-Id": "unit-test"}
 
 
 # --------------------------------------------------------------- UIA logic
@@ -73,7 +73,9 @@ def test_elements_endpoint_platform_guard():
     resp = client.get("/gui/elements", params={"hwnd": 1}, headers=AUTH)
     if sys.platform != "win32":
         assert resp.status_code == 501
-    assert client.get("/gui/elements").status_code == 401
+    stranger = TestClient(create_app(),
+                          client=("100.99.9.9", 50000))
+    assert stranger.get("/gui/elements").status_code in (401, 403)
 
 
 # --------------------------------------------------------------- streaming

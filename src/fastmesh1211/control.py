@@ -2,7 +2,7 @@
 
 Everything the GUI needs that does not require a display lives here so
 it can be unit-tested on any platform: service state file, health
-probe, start/stop, config edits (token / allowed IPs), autostart
+probe, start/stop, config edits (host / allowed IPs), autostart
 (scheduled task) commands, log tailing and small formatting helpers.
 
 The GUI process and the service process are separate: the shell
@@ -433,7 +433,8 @@ def _config_file(settings: Settings) -> Path:
 
 def save_config(settings: Settings, updates: dict) -> Path:
     """Merge updates into the JSON config file atomically, keeping
-    unknown keys intact."""
+    unknown keys intact (removed credential keys are dropped so
+    old installs migrate clean on the next panel save)."""
     path = _config_file(settings)
     raw: dict = {}
     if path.is_file():
@@ -443,6 +444,8 @@ def save_config(settings: Settings, updates: dict) -> Path:
                 raw = loaded
         except ValueError:
             raw = {}
+    for key in ("token", "token_file", "legacy_token_mode"):
+        raw.pop(key, None)
     raw.update(updates)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -452,27 +455,6 @@ def save_config(settings: Settings, updates: dict) -> Path:
     settings.config_path = path
     return path
 
-
-def regenerate_token(settings: Settings) -> str:
-    """Create a fresh token, persist it to config + token file.
-
-    The old token stops working as soon as the service restarts;
-    agents holding a copy must be updated.
-    """
-    import secrets
-
-    token = secrets.token_urlsafe(32)
-    settings.ensure_dirs()
-    if settings.token_file:
-        settings.token_file.parent.mkdir(parents=True, exist_ok=True)
-        settings.token_file.write_text(token + "\n", encoding="utf-8")
-        try:
-            settings.token_file.chmod(0o600)
-        except OSError:
-            pass
-    save_config(settings, {"token": token})
-    settings.token = token
-    return token
 
 
 def validate_allowed_ips(text: str) -> list[str]:
@@ -573,13 +555,6 @@ def set_autostart(settings: Settings, enabled: bool) -> None:
 
 
 # ---------------------------------------------------------------------- misc
-
-def mask_token(token: str) -> str:
-    if not token:
-        return "（未生成）"
-    if len(token) <= 8:
-        return "••••••••"
-    return f"{token[:4]}••••••••{token[-4:]}"
 
 
 def format_uptime(seconds: float | None) -> str:

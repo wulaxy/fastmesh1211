@@ -26,7 +26,7 @@ from starlette.background import BackgroundTask
 from .activity import manager as activity
 from .core import logger, settings
 from .lifecycle import run_idempotent
-from .security import require_token
+from .security import require_auth
 
 router = APIRouter()
 
@@ -44,7 +44,7 @@ def _show_progress(request: Request, action: str, name: str,
     label = f"Agent 操作文件 · {action} {name} {pct}%".strip()
     activity.update_label(op, label)
 
-@router.post("/files/upload-raw", dependencies=[Depends(require_token)])
+@router.post("/files/upload-raw", dependencies=[Depends(require_auth)])
 async def upload_raw(request: Request, path: str = Query(...), gzip: int = Query(default=0)):
     """Raw body upload (no multipart). Body is file bytes, optionally gzip."""
     if request.headers.get("content-encoding","").lower() == "gzip":
@@ -68,7 +68,7 @@ async def upload_raw(request: Request, path: str = Query(...), gzip: int = Query
     return {"path": str(dest), "size": size, "wire_size": wire, "gzip": bool(gzip)}
 
 
-@router.post("/files/upload-archive", dependencies=[Depends(require_token)])
+@router.post("/files/upload-archive", dependencies=[Depends(require_auth)])
 async def upload_archive(request: Request, path: str = Query(...)):
     """Upload a zip (raw body) and extract it under path. Zip-slip safe."""
     dest_dir = Path(path).resolve()
@@ -108,7 +108,7 @@ async def upload_archive(request: Request, path: str = Query(...)):
             except OSError: pass
 
 
-@router.get("/files/download-archive", dependencies=[Depends(require_token)])
+@router.get("/files/download-archive", dependencies=[Depends(require_auth)])
 def download_archive(path: str = Query(...)):
     """Download a directory as a deflated zip (built to a temp file)."""
     src = Path(path)
@@ -163,7 +163,7 @@ def _parse_range(header: str, size: int) -> tuple[int, int]:
     return start, min(end, size - 1)
 
 
-@router.get("/files/download", dependencies=[Depends(require_token)])
+@router.get("/files/download", dependencies=[Depends(require_auth)])
 def download_file(request: Request, path: str = Query(...),
                   gzip: int = Query(default=0)):
     """Download a file. Without gzip, a single HTTP Range is honoured
@@ -217,7 +217,7 @@ def download_file(request: Request, path: str = Query(...),
                  "Content-Disposition": f'attachment; filename="{p.name}"'})
 
 
-@router.get("/files/list", dependencies=[Depends(require_token)])
+@router.get("/files/list", dependencies=[Depends(require_auth)])
 def list_files(path: str = Query(...)):
     p = Path(path)
     if not p.is_dir():
@@ -337,7 +337,7 @@ def _cleanup_expired_sessions() -> None:
             continue
 
 
-@router.post("/files/upload-session/init", dependencies=[Depends(require_token)])
+@router.post("/files/upload-session/init", dependencies=[Depends(require_auth)])
 def upload_session_init(req: UploadInit):
     sha = req.sha256.strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", sha):
@@ -374,13 +374,13 @@ def upload_session_init(req: UploadInit):
 
 
 @router.get("/files/upload-session/{session_id}",
-            dependencies=[Depends(require_token)])
+            dependencies=[Depends(require_auth)])
 def upload_session_status(session_id: str):
     return _session_status(_load_meta(session_id))
 
 
 @router.post("/files/upload-session/{session_id}/chunks/{index}",
-             dependencies=[Depends(require_token)])
+             dependencies=[Depends(require_auth)])
 async def upload_session_chunk(session_id: str, index: int, request: Request):
     meta = _load_meta(session_id)
     _show_progress(request, "上传", Path(meta["path"]).name,
@@ -411,7 +411,7 @@ async def upload_session_chunk(session_id: str, index: int, request: Request):
 
 
 @router.post("/files/upload-session/{session_id}/complete",
-             dependencies=[Depends(require_token)])
+             dependencies=[Depends(require_auth)])
 def upload_session_complete(session_id: str):
     meta = _load_meta(session_id)
     received = _received_chunks(meta)
@@ -454,7 +454,7 @@ def upload_session_complete(session_id: str):
 
 
 @router.delete("/files/upload-session/{session_id}",
-               dependencies=[Depends(require_token)])
+               dependencies=[Depends(require_auth)])
 def upload_session_delete(session_id: str):
     _load_meta(session_id)  # 404 if unknown
     shutil.rmtree(_session_dir(session_id), ignore_errors=True)
@@ -462,7 +462,7 @@ def upload_session_delete(session_id: str):
     return {"session_id": session_id, "deleted": True}
 
 
-@router.get("/files/stat", dependencies=[Depends(require_token)])
+@router.get("/files/stat", dependencies=[Depends(require_auth)])
 def file_stat(path: str = Query(...), sha256: int = Query(default=0)):
     p = Path(path)
     if not p.exists():
@@ -491,7 +491,7 @@ class TextWrite(BaseModel):
     request_id: str | None = None
 
 
-@router.get("/files/text-read", dependencies=[Depends(require_token)])
+@router.get("/files/text-read", dependencies=[Depends(require_auth)])
 def text_read(path: str = Query(...),
               max_bytes: int = Query(default=TEXT_MAX_BYTES)):
     """Read a UTF-8 text file (capped); returns text + sha256."""
@@ -506,7 +506,7 @@ def text_read(path: str = Query(...),
             "sha256": hashlib.sha256(data).hexdigest()}
 
 
-@router.post("/files/text-write", dependencies=[Depends(require_token)])
+@router.post("/files/text-write", dependencies=[Depends(require_auth)])
 def text_write(req: TextWrite):
     return run_idempotent(
         "text-write", req.request_id,

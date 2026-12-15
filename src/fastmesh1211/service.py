@@ -114,7 +114,7 @@ def _start_activity_runtime():
                 mtime = path.stat().st_mtime if path else 0.0
                 if mtime != config_mtime:
                     config_mtime = mtime
-                    fresh = load_settings(generate_token=False)
+                    fresh = load_settings()
                     settings.overlay_glow = fresh.overlay_glow
                     settings.overlay_badge = fresh.overlay_badge
                     settings.takeover_pause = fresh.takeover_pause

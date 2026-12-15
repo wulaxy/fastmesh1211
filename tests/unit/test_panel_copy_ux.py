@@ -1,30 +1,17 @@
-"""Panel human redesign (0.10.41): 复制 Token and 重置 Token are
-separate actions; pre-sealing tokens say 先重置一次，之后可复制;
-nav is 7 pages with badges; overview answers 需要你处理/谁在做什么."""
+"""Panel human redesign: device binding is the only access
+path (no credential copy/reset UI); nav is 7 pages with badges;
+overview answers 需要你处理/谁在做什么."""
 from fastmesh1211.desktop import PANEL_HTML, dedupe_events, human_event
 
 
-def test_copy_and_reset_are_separate():
-    assert "复制 Token" in PANEL_HTML
-    assert "重置 Token" in PANEL_HTML
-    assert "copyAgentToken" in PANEL_HTML
-    assert "askResetAgent" in PANEL_HTML
-    assert "copyLegacyToken" in PANEL_HTML
-    assert "askResetLegacy" in PANEL_HTML
-    # The old merged reissue-and-copy wording is gone.
-    assert "发新 Token 并复制" not in PANEL_HTML
-    assert "现有 Token 的原文无法查看或复制" not in PANEL_HTML
-
-
-def test_pre_sealing_token_says_reset_once():
-    assert "先重置一次，之后可复制" in PANEL_HTML
-
-
-def test_reset_confirm_and_new_token_dialog():
-    assert "重置后旧 Token 立即失效" in PANEL_HTML
-    assert "新 Token 已自动复制到剪贴板" in PANEL_HTML
-    assert "token-once" in PANEL_HTML
-    assert "user-select:text" in PANEL_HTML
+def test_no_credential_ui_device_binding_only():
+    for gone in ("复制 Token", "重置 Token", "copyAgentToken",
+                 "askResetAgent", "copyLegacyToken",
+                 "askResetLegacy", "token-once", "旧 Token"):
+        assert gone not in PANEL_HTML
+    for text in ("设备绑定", "已绑定设备", "解除绑定",
+                 "还没有绑定设备"):
+        assert text in PANEL_HTML
 
 
 def test_nav_seven_pages_with_badges():
@@ -47,7 +34,7 @@ def test_overview_one_screen_sections():
 
 def test_wizard_three_steps():
     for text in ("接入新 Agent", "建身份", "勾能力",
-                 "导出接入包 + 发 Token", "创建身份并发 Token"):
+                 "导出接入包 + 申请绑定", "创建身份"):
         assert text in PANEL_HTML
 
 

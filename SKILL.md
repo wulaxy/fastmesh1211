@@ -15,18 +15,16 @@ recovery only. Details on demand:
 ## Connect / identity rules
 
 Config from env only, never hard-code or echo:
-`FASTMESH1211_URL` + `FASTMESH1211_AGENT_ID`, plus ONE credential:
-**device binding** (0.10.46, overlay devices: `POST
-/device/register {device_name, agent_id}` / SDK
-`register_device()`, owner approves in the panel, then token-free;
-`GET /device/status` = bound/pending/rejected/unknown; rejected =
-stop, ask owner) or YOUR OWN per-agent `FASTMESH1211_TOKEN`
-(`fm_<agent-id>_…`). **The token is full control of the machine**:
-header `X-FastMesh-Token` to `FASTMESH1211_URL` only — never
-print/log/URL/send elsewhere, never borrow another agent's
-(mismatch = 403, device binding included). Same overlay network
-required; reuse one keep-alive connection, never tight-loop
-retry (tunnel requests take seconds).
+`FASTMESH1211_URL` + `FASTMESH1211_AGENT_ID`. **No credential
+exists**: authentication is **device binding only** — your
+overlay device `POST /device/register {device_name, agent_id}`
+/ SDK `register_device()`, owner approves in the panel, then
+you are that agent (`auth_method=device`); `GET /device/status`
+= bound/pending/rejected/unknown; unknown/pending = zero access
+except register/status, rejected = stop, ask owner. Never claim
+another agent's id (mismatch with your binding = 403). Same
+overlay network required; reuse one keep-alive connection,
+never tight-loop retry (tunnel requests take seconds).
 **No health+snapshot chain**: a successful `GET /snapshot`
 implies health. `/health` is only for connectivity diagnosis;
 `GET /agents/me` confirms identity when needed.
@@ -110,8 +108,8 @@ changed (focus, test windows, clipboard). Large files never
 through the tunnel in parallel: resumable client transfer or
 owner-approved link; PC downloads internet files itself.
 Service down + SSH: wake via `schtasks /run /tn FastMesh1211`,
-re-probe; no watchdogs/firewall unless asked. 401/403 =
-token/allowlist: stop, tell user, never guess tokens/scan.
+re-probe; no watchdogs/firewall unless asked. 401/403 = not bound/allowlist: register once, wait for
+panel approval; stop, tell user, never scan or guess.
 Locked/elevated foreground refusing input: ask user to
 unlock/minimise. Details: docs/agent-details.md.
 
@@ -125,4 +123,4 @@ executed/effect+envelope — no re-observe. Stale ref: re-observe,
 never old coordinates. Errors carry retryable/reobserve/recovery.
 
 0.10.45: observe(since=snapshot_id) delta or full+reset; act_sequence homogeneous steps, depends_on_ui needs prev after guard, fail-stop never replay; MCP core verbs observe/act/act_sequence/intent/wait_for/exec/file/mail.
-0.10.46: device binding token-free overlay auth (register -> owner panel approve -> bound; reject cooldown/unbind; auth_method=device).
+0.10.47: device binding is the ONLY auth (register -> owner panel approve -> bound; reject cooldown/unbind; auth_method=device).

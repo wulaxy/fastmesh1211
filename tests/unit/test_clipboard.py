@@ -1,8 +1,5 @@
-"""0.10.33 copy fix: panel token copy truncated the 64-bit
-clipboard handle (undeclared ctypes signatures), emptied the
-clipboard and always reported failure. These tests pin the shared
-clipboard path: build-before-empty, open retry, verified copy,
-no paste on unverified clipboard, scan codes on chords."""
+"""Clipboard copy fix: verified copy (pointer-sized ctypes
+types + read-back); panel copy_text uses the same path."""
 import ctypes
 from types import SimpleNamespace
 
@@ -125,24 +122,16 @@ def test_type_via_clipboard_refuses_unverified_paste(monkeypatch):
     assert restored == ["previous"]
 
 
-def test_panel_copy_token_uses_verified_clipboard(monkeypatch,
-                                                   tmp_path):
-    # 0.10.41: copy goes through the sealed-copy path; a surviving
-    # plaintext legacy token still copies via verified clipboard.
+def test_panel_copy_text_uses_verified_clipboard(monkeypatch):
     seen = []
     monkeypatch.setattr(desktop.clipboard, "copy_text",
                         lambda t: seen.append(t) or True)
-    monkeypatch.setattr(desktop, "settings", SimpleNamespace(
-        token="tok-123", data_dir=tmp_path,
-        legacy_token_mode="", token_file=None,
-        config_path=tmp_path / "config.json"))
     api = desktop.PanelApi.__new__(desktop.PanelApi)
-    assert api.copy_token() == {"ok": True}
-    assert seen == ["tok-123"]
+    assert api.copy_text("hello") == {"ok": True}
+    assert seen == ["hello"]
     monkeypatch.setattr(desktop.clipboard, "copy_text",
                         lambda t: False)
-    result = api.copy_token()
-    assert result["ok"] is False
+    assert api.copy_text("hello")["ok"] is False
 
 
 def test_restore_clipboard_reports_set_failure():

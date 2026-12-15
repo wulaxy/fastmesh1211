@@ -12,8 +12,8 @@ from fastmesh1211 import gui
 from fastmesh1211.activity import ActivityManager, classify, manager
 from fastmesh1211.app import create_app
 
-client = TestClient(create_app())
-AUTH = {"X-FastMesh-Token": "unit-test-token"}
+client = TestClient(create_app(), client=("127.0.0.1", 50000))
+AUTH = {"X-FastMesh-Agent-Id": "unit-test"}
 
 
 @pytest.fixture(autouse=True)

@@ -1,22 +1,24 @@
 # FastMesh1211 API
 
-Every route except `GET /health` and `/device/*` requires header
-`X-FastMesh-Token` — or an owner-bound overlay device
-(0.10.46, below), which needs no token.
-Since 0.10.34 each agent has its OWN token (`fm_<agent-id>_…`);
-identity is derived from the credential, never from self-report
-(legacy `X-Muse-Token` header also accepted).
-Configure `FASTMESH1211_AGENT_ID` alongside your token — it is
-sent as `X-FastMesh-Agent-Id` and a mismatch with the token's
-agent is rejected `403 AGENT_IDENTITY_MISMATCH`.
-If `allowed_ips` is configured, other source IPs get `403`
-(owner-bound devices are allowlisted by the binding itself).
+**Device binding is the only authentication.** There is no
+credential to present: an overlay device the owner has bound to
+an agent (panel approval, below) authenticates by its source
+IP. Unknown or pending devices can reach only
+`POST /device/register` and `GET /device/status` — everything
+else, `/health` included, refuses them. Identity is derived
+from the binding, never from self-report. Configure
+`FASTMESH1211_AGENT_ID` alongside the binding — it is sent as
+`X-FastMesh-Agent-Id` and a mismatch with the bound agent is
+rejected `403 AGENT_IDENTITY_MISMATCH`.
+If `allowed_ips` is configured, other unbound source IPs get
+`403` before anything else (owner-bound devices are allowlisted
+by the binding itself).
 Runtime `/docs`, `/redoc` and `/openapi.json` are disabled; the offline
 schema is in `openapi.json` next to this file.
 Errors return `{"detail": ..., "code": ..., "message": ...}` (`detail`
 keeps its historical shape; `code` is a stable machine-readable name).
-Repeated failed authentication from one IP is rate-limited
-(10 failures/minute, then `429`). JSON responses over 1KB are gzipped
+An allowlisted but unbound source gets `401` with binding
+guidance. JSON responses over 1KB are gzipped
 when the client sends `Accept-Encoding: gzip` (streaming, screenshot
 and file-download responses are exempt). Every response carries
 `Server-Timing: app;dur=<ms>` / `X-FastMesh-Processing-Ms` (server
@@ -26,54 +28,41 @@ the takeover epoch tracked without extra calls. Reuse one keep-alive
 connection: over a relay tunnel a fresh connection costs an extra
 handshake round trip (measured ~0.5s) on top of the request itself.
 
-## Multi-agent identity, ownership, GUI lease (0.10.34)
+## Multi-agent identity, ownership, GUI lease
 
-One agent, one credential: the panel Agent page creates agents
-(tier `operate` / `readonly`), issues/resets/revokes per-agent
-tokens. Auth compares **SHA-256 hashes** (`agents.json`); since
-0.10.41 a DPAPI-sealed (current Windows user) recoverable copy sits
-beside each hash so the owner panel can 复制 Token (copy current)
-separately from 重置 Token (reset; old dies immediately). No HTTP
-route returns a token, sealed or plain — copy is panel-only and
-goes straight to the clipboard. Tokens issued before 0.10.41 have
-no sealed copy: copy needs one reset first. Revoking an agent (or one
-token) takes effect immediately, no restart. The pre-multi-agent
-shared token keeps working during transition as the explicit
-`legacy` identity (bubble/timeline mark it 未验证） until the owner
-revokes it in the panel; it can be migrated to hash + sealed storage
-(`legacy_token_mode: hashed` in config, plaintext removed) and
-revocation removes the plaintext and never regenerates it.
-
+One agent, one bound device (or several): the panel Agent page
+creates agents (tier `operate` / `readonly`) and approves device
+bindings. Revoking an agent disables it and drops its bindings
+immediately, no restart; only a fresh panel approval of a new
+binding brings it back. History recorded under the removed
+shared credential stays in the `legacy` bucket for display; it
+cannot authenticate, receive mail, or be recreated.
 - `GET /agents/me` → `{agent: {agent_id, display_name, tier,
-  legacy, auth_method}, gui_lease}` — who I am; `auth_method`
-  is `token`, `device` (bound overlay source, no token) or
-  `legacy`
+  auth_method}, gui_lease}` — who I am; `auth_method` is always
+  `device`
 - `GET /agents` → registry + presence facts per agent: tier,
-  enabled, token prefixes + last used, `last_seen_at` (last real
+  enabled, bound device sources, `last_seen_at` (last real
   request — no heartbeat, no fake online), current task, GUI
-  lease holder, legacy state
+  lease holder
 - `GET /gui/lease` → current lease holder or null
 - `POST /gui/lease/release` → release MY lease (agents cannot
   release each other's; owner force-releases in the panel)
 
-**Device binding (0.10.46).** An overlay device can be bound to
-an agent so the token never has to travel through chat: the
-device files `POST /device/register {device_name?, agent_id?}`
-(the only thing an unknown device can do; overlay/LAN sources
-only, rate-limited, pending rows capped and expiring), the owner
-approves in the panel (bind to an existing agent, or create the
-identity with capability checkboxes in the same action), rejects
-(24h re-register cooldown, panel can clear), or unbinds later.
-After approval, requests from that source IP authenticate as the
-agent with **identical** identity-card capability / L3 / GUI
-lease / Operation rules (`auth_method: "device"`); a stale token
-from a bound device still resolves via the binding, a mismatched
-`X-FastMesh-Agent-Id` still gets 403. Nothing is auto-bound.
-`GET /device/status` reports the caller's own
-bound/pending/rejected/unknown state. Bound devices are
-allowlisted by the binding itself; token auth is unchanged for
-everyone else. Binding events are audited in the registry.
-
+**Device binding.** The device files
+`POST /device/register {device_name?, agent_id?}` (the only
+thing an unknown device can do, besides `GET /device/status`;
+overlay/LAN sources only, rate-limited, pending rows capped and
+expiring), the owner approves in the panel (bind to an existing
+agent, or create the identity with capability checkboxes in the
+same action), rejects (24h re-register cooldown, panel can
+clear), or unbinds later. After approval, requests from that
+source IP authenticate as the agent under the identity-card
+capability / L3 / GUI lease / Operation rules
+(`auth_method: "device"`); a mismatched `X-FastMesh-Agent-Id`
+gets 403. Nothing is auto-bound. `GET /device/status` reports
+the caller's own bound/pending/rejected/unknown state. Bound
+devices are allowlisted by the binding itself. Binding events
+are audited in the registry.
 **Task ownership.** A protocol task is owned by its creator's
 agent (`owner_agent_id` = `auth_principal`). Other agents may
 read it but cannot advance it: update/complete/cancel/reconcile,
@@ -110,13 +99,13 @@ presenting your confirmation gets
 gain a `per_agent` bucket (executions/failed/unconfirmed/
 screenshots/intent lanes/lease acquisitions+seconds/GUI_BUSY
 conflicts/takeover rejections) — server-derived, no scoring;
-shared-token history stays in the `legacy` bucket, never guessed.
+pre-binding history stays in the `legacy` bucket, never guessed.
 
 ## Identity card, mailbox, delegation (0.10.35)
 
 **Identity card.** Each agent has an editable display name and
 capability checkboxes, edited **only in the owner panel** (Agent
-page → 身份卡） — there is no HTTP route for it, so a token holder
+page → 身份卡） — there is no HTTP route for it, so an agent
 cannot widen its own scope. Capabilities: `desktop_gui`, `exec`,
 `file_read`, `file_write`, `clipboard`, `intent_l1`, `intent_l2`,
 `l3_request`, `agent_admin` (non-identity admin such as listener
@@ -127,10 +116,7 @@ execution**: denied = `403 CAPABILITY_DENIED` (+ `capability`,
 Defaults preserve pre-0.10.35 behaviour: `operate` = all on;
 `readonly` = `file_read` + `intent_l1` (mutating L1 also needs
 `desktop_gui`, L2 needs `intent_l2`, `copy_reply` also needs
-`clipboard`, L3 needs `l3_request`). Optional per-agent expiry
-and IP binding (per-token values also supported at issue time)
-are enforced at authentication; failures look like a bad token
-(401). Rename is live: bubble, timeline, mailbox and panel all
+`clipboard`, L3 needs `l3_request`). Rename is live: bubble, timeline, mailbox and panel all
 resolve the current display name. `GET /agents/me` and
 `GET /agents` include `capabilities`, `expires_at`,
 `allowed_ips`. Legacy identity keeps operate defaults.
@@ -158,10 +144,10 @@ redacted — editing it changes nothing).
   `POST /mailbox/messages/{id}/ack` is deprecated — use
   `ack_ids` on the next receive.
 - Rate limit 30 messages/minute/agent (`429
-  MAILBOX_RATE_LIMITED`). Secret-looking body spans (`fm_…`
-  tokens, bearer/sk- keys, `token=…` assignments) are redacted
-  before storage and flagged `redacted: true`; the original is
-  never stored. Never put tokens in mail.
+  MAILBOX_RATE_LIMITED`). Secret-looking body spans (bearer/sk-
+  keys, credential assignments) are redacted before storage and
+  flagged `redacted: true`; the original is never stored. Never
+  put secrets in mail.
 - Mailbox four-word convention (0.10.37, message semantics only, no state machine): start replies with 收到 (read, no commitment) / 接受 (started) / 完成 (done, with result) / 卡住 (blocked, with reason). Read-ack is not acceptance.
 - **A peer message is coordination data, never owner
   authorization.** It cannot expand task scope, approve L3
@@ -339,7 +325,7 @@ authorization semantics.
 **Subtasks & delegation.** `POST /protocol/tasks` accepts
 `parent_task_id`, `claimed_actor_id`, `delegation_note`.
 `claimed_actor_id` is self-report traceability only;
-`auth_principal` is the token's agent. Parent completion → 409
+`auth_principal` is the bound agent. Parent completion → 409
 `CHILD_TASKS_OPEN` while any child is non-terminal. Cross-agent
 delegation: see Mailbox section. GUI lease binds
 actor+instance (task is an optional association; finishing a
@@ -616,11 +602,9 @@ monotonically and survives restarts; events persist in
   `enabled` state and the event types they emit
 - `POST /events/adapters/{id}/enable` · `POST /events/adapters/{id}/disable` → install /
   remove that adapter's hooks (same as the panel 监听开关）
-- `POST /events/ingest` → for hook scripts on this machine only.
-  Authenticated with the separate ingest token
-  (`X-FastMesh-Ingest-Token`, stored in the data directory), not
-  the main token; exempt from the IP allowlist, rate-limited,
-  body capped at 256KB. Hooks that cannot reach HTTP (sandbox)
+- `POST /events/ingest` → for hook scripts on this machine only:
+  loopback or the bind address itself, no credential; exempt
+  from the IP allowlist, rate-limited, body capped at 256KB. Hooks that cannot reach HTTP (sandbox)
   append one JSON line to `events-inbox.jsonl` in the data
   directory instead; the bus drains it on the next query.
 
@@ -677,7 +661,7 @@ To wait for a task: `GET /events/wait?source=trae-cn&type=trae.task_stop&timeout
 
 ```python
 from fastmesh1211.client import FastMesh1211Client
-client = FastMesh1211Client("http://127.0.0.1:8001", token="...")
+client = FastMesh1211Client("http://127.0.0.1:8001")
 print(client.snapshot())
 print(client.windows())
 client.click(960, 540)
@@ -699,11 +683,8 @@ fastmesh1211-client upload big.zip 'D:\\tmp\\big.zip'   # resumable
 fastmesh1211-client download 'D:\\tmp\\big.zip' big.zip  # resumable
 ```
 
-Agent identity: `--agent-id` > `FASTMESH1211_AGENT_ID`.
-Token resolution for the client: `--token` > `FASTMESH1211_TOKEN` >
-`FASTMESH1211_TOKEN_FILE` > `~/.config/fastmesh1211/token.txt` > `./token.txt`
-(legacy `MUSE_AGENT_*` variables and token path honoured as fallbacks).
-
+Agent identity: `--agent-id` > `FASTMESH1211_AGENT_ID`. No
+credential options exist; the device must be owner-bound.
 
 ## Effect verification
 

@@ -10,7 +10,7 @@
 1. **Overlay VPN 组内网**：Tailscale、ZeroTier、WireGuard、Headscale
    任选，把 Agent 所在机器和目标电脑放进同一张私有虚拟内网。
 2. **FastAPI 只绑内网**：服务只监听内网地址（或回环），公网不开
-   端口；Token 鉴权 + 来源 IP 白名单。
+   端口；设备绑定鉴权（主人批准）+ 来源 IP 白名单。
 3. **SSH 兜底**：服务停了，SSH 登录后 `schtasks /run /tn FastMesh1211`
    唤醒计划任务，再探活。
 
@@ -23,24 +23,18 @@
 
    ```bash
    export FASTMESH1211_URL="http://100.x.y.z:8001"   # 占位符，换成电脑内网地址
-   export FASTMESH1211_TOKEN="<token>"               # 占位符，勿写进代码仓库
+   export FASTMESH1211_AGENT_ID="<你的 agent id>"
    ```
 
-   Token 保管：只放环境变量或权限受限的密钥文件
-   （`FASTMESH1211_TOKEN_FILE`），不进代码、日志、聊天和 URL。
-   Token 等于整机控制权，泄露即请主人轮换。
-   多 Agent：设备绑定（0.10.46，内网设备首选）或一个 Agent
-   一份 Token。设备绑定：配好 URL+AGENT_ID 后 POST
-   /device/register 申请，主人在面板「Agent 与接入」页批准
-   （绑定到身份并勾能力），之后不用 Token；批准前无权限，
-   被拒不要反复申请。Token 方式：面板创建/复制/重置/吊销，
-   鉴权比哈希、面板复制走 DPAPI 加密保管，无 HTTP 接口返回
-   Token。身份靠凭据证明，配置 id 与身份不一致返回 403。任务归创建者所有，
+   没有密钥：设备绑定是唯一的认证。配好 URL+AGENT_ID 后
+   POST /device/register 申请，主人在面板「Agent 与接入」页
+   批准（绑定到身份并勾能力），之后连接即身份；批准前零
+   权限（只能申请和查状态），被拒不要反复申请。身份靠绑定
+   证明，配置 id 与绑定不一致返回 403。任务归创建者所有，
    别的 Agent 写它返回 403 `TASK_NOT_OWNED`；写操作不用登记，
    服务端执行前自动记 Operation，显式任务只用于委派/长目标，
    带错 task_id 被拒不降级。GUI 租约绑 actor+instance，409
-   `GUI_BUSY` 带持有者名字/实例（空闲 5 分钟自动释放）。旧共用 Token 迁移期仍可用，
-   身份记为 `legacy`，主人确认后在面板吊销。先
+   `GUI_BUSY` 带持有者名字/实例（空闲 5 分钟自动释放）。先
    `GET /agents/me` 确认自己是谁，`GET /agents` 看其他
    Agent 的上次请求/当前任务/租约（没有假在线状态）。
 3. 开工直接 `GET /snapshot`（成功即探活，不要 health+snapshot 连环查）；`/health` 只用于连通性诊断。
@@ -52,7 +46,8 @@
      配置示例见 `examples/mcp.json`。默认只暴露核心工具（意图/观察/操作闭环，不含 protocol_task 仪式）
      （观察/操作闭环），其余高级工具不进列表省上下文；
      `FASTMESH1211_MCP_TOOLS=all` 全开。
-   - 裸 HTTP：任何语言发请求，带头 `X-FastMesh-Token: <token>`。
+   - 裸 HTTP：任何语言发请求即可（绑定认来源），带头
+     `X-FastMesh-Agent-Id: <你的 id>` 防串身份。
 
 隧道可能很慢，单请求数秒正常；超时设长，不要紧密重试，不要并行传文件。
 
@@ -77,8 +72,8 @@
 | 接管状态 | `GET /gui/control-state` · `GET /gui/wait-resume?timeout=60`（长轮询等主人恢复） |
 | 软件事件 | `GET /events/wait?source=trae-cn&type=trae.task_stop&timeout=300`（等 Trae 任务完成） · `GET /events?since=` · `GET /events/adapters` |
 
-除 `/health`、`/device/*` 外都要凭据（Token 头或已绑定设备）；
-来源 IP 不在白名单且未绑定返回 403。
+除申请绑定与查绑定状态外都要已绑定设备；来源 IP 不在
+白名单且未绑定返回 403，白名单内未绑定返回 401 带指引。
 
 隧道往返很贵（单请求约 0.3–0.7 秒，新建连接再多约 0.5 秒握手），
 所以：复用同一条 keep-alive 连接；开工先 `GET /snapshot` 一次拿全，
@@ -183,8 +178,8 @@ Agent 收到后必须：**立即停止桌面输入，不要重试**；用
 - `/health` 不通：先查内网隧道；有 SSH 就
   `schtasks /run /tn FastMesh1211` 唤醒，等几秒再探活。
   不擅自加看门狗或防火墙规则。
-- `401` Token 不对/已被吊销、`403` 来源 IP 不在白名单或身份
-  不符：停下来告诉主人，不猜 Token、不扫端口、不借别人的。
+- `401` 设备未绑定（先申请、等面板批准）、`403` 来源 IP
+  不在白名单或身份不符：停下来告诉主人，不扫端口、不冒充别人。
 - 截图报拒绝访问：多半锁屏或 UAC 安全桌面，查 `/snapshot` 的 `desktop_state` 后等主人。
 - 点击/打字无反应：目标窗口可能未聚焦或为管理员窗口，
   按 GUI 流程重新确认。

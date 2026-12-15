@@ -99,28 +99,23 @@ class _TaskScope:
 class FastMesh1211Client:
     """Client for a FastMesh1211 service.
 
-    Identity (0.10.34): each agent has its OWN token; the server
-    derives who you are from the token. Configure
-    FASTMESH1211_AGENT_ID (or agent_id=) alongside your token —
-    it is sent as X-FastMesh-Agent-Id and the server rejects a
-    mismatched pairing instead of letting you act as another agent.
-    Device binding (0.10.46): on an overlay device the owner has
-    bound in the panel, no token is needed at all — call
-    register_device() once, wait for panel approval, then use the
-    client token-free (agent_id still sent and checked).
-    Token resolution: explicit argument > FASTMESH1211_TOKEN >
-    FASTMESH1211_TOKEN_FILE > ~/.config/fastmesh1211/token.txt.
-    Legacy MUSE_AGENT_* variables and the pre-rename token path are
-    honoured as fallbacks. A proxy (HTTP CONNECT) can be supplied for
-    tunnelled setups; proxy="" disables proxying, proxy=None honours
-    the environment. timeout is the default per-request ceiling;
-    individual methods use shorter/longer tiers where appropriate.
+    Identity is the owner-bound overlay device: this machine's
+    overlay source IP must be bound to your agent in the owner
+    panel. First run on a new device: call register_device(),
+    wait for panel approval, then use the client normally —
+    there is no secret to configure. Configure
+    FASTMESH1211_AGENT_ID (or agent_id=) so the server can
+    reject a mismatched pairing instead of letting you act as
+    another agent. A proxy (HTTP CONNECT) can be supplied for
+    tunnelled setups; proxy="" disables proxying, proxy=None
+    honours the environment. timeout is the default per-request
+    ceiling; individual methods use shorter/longer tiers where
+    appropriate.
     """
 
     def __init__(
         self,
         base_url: str | None = None,
-        token: str | None = None,
         *,
         proxy: str | None = None,
         timeout: float = 60,
@@ -132,22 +127,6 @@ class FastMesh1211Client:
                          or os.environ.get("FASTMESH1211_URL")
                          or os.environ.get("MUSE_AGENT_URL")
                          or "http://127.0.0.1:8001").rstrip("/")
-        if token is None:
-            token = (os.environ.get("FASTMESH1211_TOKEN")
-                     or os.environ.get("MUSE_AGENT_TOKEN"))
-        if not token:
-            token_file = (os.environ.get("FASTMESH1211_TOKEN_FILE")
-                          or os.environ.get("MUSE_AGENT_TOKEN_FILE"))
-            candidates = [Path(token_file)] if token_file else [
-                Path.home() / ".config" / "fastmesh1211" / "token.txt",
-                Path.home() / ".config" / "muse-agent" / "token.txt",
-                Path.cwd() / "token.txt",
-            ]
-            for candidate in candidates:
-                if candidate.is_file():
-                    token = candidate.read_text(encoding="utf-8").strip()
-                    break
-        self.token = token or ""
         self.agent_id = (agent_id
                          or os.environ.get("FASTMESH1211_AGENT_ID")
                          or "")
@@ -180,10 +159,9 @@ class FastMesh1211Client:
         self.connections_opened = 0
 
     def _auth_headers(self) -> dict:
-        # Token-free on an owner-bound device: omit the header
-        # entirely rather than sending an empty token.
-        headers = ({"X-FastMesh-Token": self.token}
-                   if self.token else {})
+        # No credential header exists: the bound overlay source
+        # IP is the identity. Agent id is a consistency check.
+        headers = {}
         if getattr(self, "agent_id", ""):
             headers["X-FastMesh-Agent-Id"] = self.agent_id
         if getattr(self, "instance_id", ""):
@@ -882,9 +860,9 @@ class FastMesh1211Client:
             "GET", f"/protocol/stats?detail={int(detail)}")
 
     def register_device(self, device_name: str = ""):
-        """Ask the owner to bind this overlay device (0.10.46).
+        """Ask the owner to bind this overlay device.
         No access until the owner approves in the panel; after
-        approval this client works without a token. Returns
+        approval this client works as your agent. Returns
         status pending/bound; raises on rejection/cooldown."""
         return self.request(
             "POST", "/device/register",
@@ -897,8 +875,8 @@ class FastMesh1211Client:
         return self.request("GET", "/device/status")
 
     def agent_me(self):
-        """Who I am (server-derived identity; auth_method says
-        token or device)."""
+        """Who I am (server-derived identity from the device
+        binding; auth_method is always "device")."""
         return self.request("GET", "/agents/me")
 
     def agents(self):

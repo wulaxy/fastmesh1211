@@ -1,4 +1,4 @@
-"""0.8.1 optimisation-round tests: error shape, auth rate limit,
+"""0.8.1 optimisation-round tests: error shape,
 native key map, screenshot defaults, docs/OpenAPI/MCP consistency."""
 import inspect
 import json
@@ -7,21 +7,27 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from fastmesh1211 import security, win_input
+from fastmesh1211 import win_input
 from fastmesh1211.app import create_app
+from fastmesh1211.core import settings
 from fastmesh1211.mcp_server import TOOL_DESCRIPTIONS, tool_functions
 from fastmesh1211.screenshot import screenshot
 
 ROOT = Path(__file__).resolve().parents[2]
-client = TestClient(create_app())
-AUTH = {"X-FastMesh-Token": "unit-test-token"}
+client = TestClient(create_app(), client=("127.0.0.1", 50000))
+AUTH = {"X-FastMesh-Agent-Id": "unit-test"}
 
 
-def test_error_shape_is_unified():
-    resp = client.get("/gui/windows")
+def test_error_shape_is_unified(monkeypatch):
+    # Allowlisted but unbound: reaches auth, gets 401 guidance.
+    monkeypatch.setattr(settings, "allowed_ips",
+                        {"127.0.0.1", "100.64.9.9"})
+    stranger = TestClient(create_app(),
+                          client=("100.64.9.9", 50000))
+    resp = stranger.get("/gui/windows")
     assert resp.status_code == 401
     body = resp.json()
-    # 0.10.46: structured 401 with device-binding guidance.
+    # Structured 401 with device-binding guidance.
     assert body["code"] == "UNAUTHORIZED"
     assert body["message"] == "unauthorized"
     assert "/device/register" in body["instruction"]
@@ -35,29 +41,6 @@ def test_error_shape_is_unified():
     body = resp.json()
     assert body["code"] == "validation_error"
     assert body["errors"]
-
-
-def test_auth_failure_rate_limit():
-    security._clear_auth_failures("testclient")
-    try:
-        for _ in range(security.AUTH_FAIL_LIMIT):
-            resp = client.get("/gui/windows",
-                              headers={"X-FastMesh-Token": "wrong"})
-            assert resp.status_code == 401
-        resp = client.get("/gui/windows",
-                          headers={"X-FastMesh-Token": "wrong"})
-        assert resp.status_code == 429
-        assert resp.json()["code"] == "rate_limited"
-        # Even the right token is refused during the window.
-        resp = client.get("/gui/windows", headers=AUTH)
-        assert resp.status_code == 429
-    finally:
-        security._clear_auth_failures("testclient")
-    # Cleared counter: normal service resumes.
-    resp = client.post("/gui/click",
-                       json={"x": 0, "y": 0, "button": "bad"},
-                       headers=AUTH)
-    assert resp.status_code == 400
 
 
 def test_gzip_applied_to_large_json():

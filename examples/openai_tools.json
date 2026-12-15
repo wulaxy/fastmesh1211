@@ -1,5 +1,5 @@
 {
-  "_comment": "OpenAI-style tool definitions for FastMesh1211. Your agent runtime maps each call to the HTTP API (docs/API.md) or the MCP adapter (fastmesh1211-mcp). Token stays server-side in FASTMESH1211_TOKEN, never in tool arguments.",
+  "_comment": "OpenAI-style tool definitions for FastMesh1211. Your agent runtime maps each call to the HTTP API (docs/API.md) or the MCP adapter (fastmesh1211-mcp). No credential exists: device binding is the only auth.",
   "tools": [
     {
       "type": "function",
@@ -957,7 +957,7 @@
       "type": "function",
       "function": {
         "name": "fastmesh1211_agent_me",
-        "description": "Who your token belongs to (agent id, display name, tier, identity-card capabilities, expiry, IP binding) + current GUI lease holder. Capability checkboxes are owner-panel only; denied capability = 403 CAPABILITY_DENIED before execution, do not work around it.",
+        "description": "Your bound identity (agent id, display name, tier, identity-card capabilities) + current GUI lease holder. Capability checkboxes are owner-panel only; denied capability = 403 CAPABILITY_DENIED before execution, do not work around it.",
         "parameters": {
           "type": "object",
           "properties": {},

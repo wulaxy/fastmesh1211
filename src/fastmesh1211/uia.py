@@ -22,7 +22,7 @@ from .activity import manager as activity
 from .activity import require_agent_control
 from .core import logger
 from .lifecycle import gui_serial
-from .security import require_token
+from .security import require_auth
 from .windows import enum_windows, window_info
 
 router = APIRouter()
@@ -245,7 +245,7 @@ def _root_control(auto, window: dict):
     return control
 
 
-@router.get("/gui/elements", dependencies=[Depends(require_token)])
+@router.get("/gui/elements", dependencies=[Depends(require_auth)])
 def gui_elements(
     hwnd: int | None = Query(default=None),
     title_contains: str | None = Query(default=None),
@@ -409,7 +409,7 @@ def _try_patterns(control, names: tuple[str, ...]) -> str | None:
 
 
 @router.post("/gui/element/click",
-             dependencies=[Depends(require_token), Depends(gui_serial),
+             dependencies=[Depends(require_auth), Depends(gui_serial),
                            Depends(require_agent_control)])
 def gui_element_click(req: ElementAction):
     activity.check_epoch(req.expected_epoch)
@@ -469,7 +469,7 @@ def gui_element_click(req: ElementAction):
 
 
 @router.post("/gui/element/focus",
-             dependencies=[Depends(require_token), Depends(gui_serial),
+             dependencies=[Depends(require_auth), Depends(gui_serial),
                            Depends(require_agent_control)])
 def gui_element_focus(req: ElementAction):
     activity.check_epoch(req.expected_epoch)

@@ -17,7 +17,7 @@ from fastmesh1211.client import FastMesh1211Error
 from fastmesh1211.mcp_server import tool_functions
 from fastmesh1211.win_input import absolute_mouse_coords
 
-AUTH = {"X-FastMesh-Token": "unit-test-token"}
+AUTH = {"X-FastMesh-Agent-Id": "unit-test"}
 
 
 @pytest.fixture(autouse=True)
@@ -311,11 +311,14 @@ def _lock_global_manager():
 
 
 def test_api_gate_423_and_control_endpoints(tmp_path):
-    client = TestClient(create_app())
+    client = TestClient(create_app(), client=("127.0.0.1", 50000))
     _lock_global_manager()
 
-    # Unauthenticated still gets 401, never lock details.
-    assert client.post("/gui/click", json={"x": 1, "y": 1}).status_code == 401
+    # Unknown device still gets 401/403, never lock details.
+    stranger = TestClient(create_app(),
+                          client=("100.99.9.9", 50000))
+    assert stranger.post("/gui/click",
+                         json={"x": 1, "y": 1}).status_code in (401, 403)
 
     resp = client.post("/gui/click", json={"x": 1, "y": 1}, headers=AUTH)
     assert resp.status_code == 423
@@ -361,7 +364,7 @@ def test_api_gate_423_and_control_endpoints(tmp_path):
 
 
 def test_health_does_not_change_display():
-    client = TestClient(create_app())
+    client = TestClient(create_app(), client=("127.0.0.1", 50000))
     assert client.get("/health").status_code == 200
     assert manager.display().text == "Agent 等待操作"
 
@@ -655,9 +658,12 @@ def test_dialog_hit_test():
 
 
 def test_api_request_resume_endpoint(tmp_path):
-    client = TestClient(create_app())
-    # Not locked: clear no-op; unauthenticated: 401.
-    assert client.post("/gui/request-resume", json={}).status_code == 401
+    client = TestClient(create_app(), client=("127.0.0.1", 50000))
+    # Not locked: clear no-op; unknown device: 401/403.
+    stranger = TestClient(create_app(),
+                          client=("100.99.9.9", 50000))
+    assert stranger.post("/gui/request-resume",
+                         json={}).status_code in (401, 403)
     ok = client.post("/gui/request-resume", json={"reason": "hi"},
                      headers=AUTH)
     assert ok.status_code == 200 and ok.json()["status"] == "not_locked"
