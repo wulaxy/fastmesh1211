@@ -7,13 +7,14 @@ plus resolved context — the agent cannot downgrade itself:
 
 - L1 small, reversible, semantically explicit intents
   (open_app_and_wait / focus_window / wait_for / observe_readonly):
-  no task ceremony. Explicit task management, implicit operation
-  registration: every L1 call still lands on the timeline as an
-  Operation execution record with auto-verify + structured diff.
+  semantic macros with auto-verify + structured diff.
 - L2 normal writes (fill_form without submit, copy_reply,
-  activate_element): registered task required, same as generic
-  writes. Generic click/type are NEVER L1 — a click's meaning
-  depends on context (tab switch vs submit payment).
+  activate_element). Since 0.10.38 NO lane needs a registered
+  Task: the server auto-creates the Operation before execution
+  (task optional, wrong task_id rejected never downgraded).
+  Lanes now classify risk/verification only, not ceremony.
+  Generic click/type are NEVER L1 — a click's meaning depends
+  on context (tab switch vs submit payment).
 - L3 high-risk semantics (submit/pay/delete/send keywords in the
   resolved element/field names or stated label — a backstop, the
   real boundary is that only registered capabilities enter L1):
@@ -23,8 +24,8 @@ plus resolved context — the agent cannot downgrade itself:
   the token holder must not approve its own high-risk action).
   Changed params, expiry, denial or reuse all reject.
 
-Unknown intents are denied by default (upgrade to a registered
-task + generic ops). Capability registry ships with the service
+Unknown intents are denied by default (use a registered
+capability or generic ops). Capability registry ships with the service
 version; no separate governance platform for a single-owner tool.
 """
 from __future__ import annotations
@@ -49,7 +50,7 @@ from .activity import manager as activity
 from .activity import user_takeover_error
 from .core import logger, settings
 from .lifecycle import gui_serial
-from .protocol import sanitize_text, task_not_owned_error
+from .protocol import intent_from_headers, sanitize_text
 from .protocol import store as protocol_store
 from .security import identity_from_request, require_token
 from .windows import enum_windows
@@ -1071,6 +1072,8 @@ class IntentRequest(BaseModel):
     params: dict = Field(default_factory=dict)
     confirmation_id: str | None = None
     request_id: str | None = None
+    # Optional intent statement for the bubble (display only).
+    intent_text: str = ""
 
 
 class ConfirmationCreate(BaseModel):
@@ -1088,21 +1091,61 @@ _instance_ctx: contextvars.ContextVar = contextvars.ContextVar(
     "fastmesh_intent_instance", default="")
 
 
+_intent_text_ctx: contextvars.ContextVar = contextvars.ContextVar(
+    "fastmesh_intent_text", default="")
+
+
+def _op_meta(cap_id, lane, implicit):
+    return {"capability": cap_id, "lane": lane,
+            "implicit": implicit}
+
+
 def _record(task_id, cap_id, lane, outcome, started, evidence=None,
             implicit=False, request_id=None, recon=True,
-            summary_suffix="", agent_id=None):
-    operation_id = uuid.uuid4().hex[:16]
+            summary_suffix="", agent_id=None, params=None):
+    """One-shot rejected/failed record (begin+finish)."""
     ex = protocol_store.record_execution(
         task_id, kind="intent",
         summary=f"intent {cap_id} [{lane}] -> {outcome}"
                 f"{summary_suffix}",
-        outcome=outcome, started_at=started,
+        outcome=outcome, started_at=started, method="POST",
+        path="/intent",
         request_id=request_id, evidence=evidence,
-        operation={"id": operation_id, "capability": cap_id,
-                   "lane": lane, "implicit": implicit},
+        operation=_op_meta(cap_id, lane, implicit),
         recon=recon, agent_id=agent_id,
-        instance_id=_instance_ctx.get())
-    return operation_id, ex
+        instance_id=_instance_ctx.get(),
+        intent=_intent_text_ctx.get(),
+        fingerprint=params_hash(cap_id, params or {}))
+    return ex["id"], ex
+
+
+def _begin(task_id, cap_id, lane, started, implicit, request_id,
+           agent_id, params):
+    """Operation persisted BEFORE the intent executes."""
+    return protocol_store.begin_operation(
+        task_id, kind="intent",
+        summary=f"intent {cap_id} [{lane}]",
+        method="POST", path="/intent", agent_id=agent_id,
+        instance_id=_instance_ctx.get(),
+        intent=_intent_text_ctx.get(),
+        request_id=request_id,
+        fingerprint=params_hash(cap_id, params or {}),
+        started_at=started,
+        operation=_op_meta(cap_id, lane, implicit),
+        title=f"意图 · {cap_id}")
+
+
+def _finish(op, cap_id, lane, outcome, evidence=None,
+            recon=True, summary_suffix=""):
+    ex = protocol_store.finish_operation(
+        op["id"], outcome=outcome, evidence=evidence,
+        summary=f"intent {cap_id} [{lane}] -> {outcome}"
+                f"{summary_suffix}",
+        recon=recon,
+        operation={**_op_meta(cap_id, lane,
+                              not op.get("task_id")),
+                   "id": op["id"]})
+    return ex["id"], ex
 
 
 def _confirmation_gate(cap_id: str, params: dict,
@@ -1133,8 +1176,7 @@ def _confirmation_gate(cap_id: str, params: dict,
             "instruction": "L3 批准只绑定申请的 Agent+任务+参数，"
                            "不能借用别的 Agent 的批准；自己重新"
                            "建确认请求。"})
-    if task_id and item.get("task_id") and \
-            item["task_id"] != task_id:
+    if item.get("task_id") and item["task_id"] != task_id:
         raise HTTPException(409, detail={
             "ok": False, "code": "CONFIRMATION_TASK_MISMATCH",
             "message": "confirmation bound to another task",
@@ -1202,13 +1244,9 @@ def create_confirmation(req: ConfirmationCreate,
             "instruction": "你的身份卡没有勾选「请求 L3 确认」，"
                            "不能请求 L3。需要请主人在面板勾选。"})
     task_id = _task_id(request)
-    if not protocol_store.valid_task(task_id):
-        raise HTTPException(428, detail={
-            "ok": False, "code": "TASK_NOT_REGISTERED",
-            "message": "confirmation requests need a registered task",
-            "instruction": "先 POST /protocol/tasks 登记任务，"
-                           "写操作带 X-FastMesh-Task。"})
-    protocol_store.owned_task(task_id, identity)
+    # Task optional (0.10.38); an explicit wrong id is rejected,
+    # never downgraded to a taskless confirmation.
+    protocol_store.validate_task_for_write(task_id, identity)
     lane, reasons = classify(req.intent, req.params)
     item = confirmations.create(
         req.intent, req.params, task_id=task_id,
@@ -1233,33 +1271,49 @@ def get_confirmation(confirmation_id: str):
 
 @router.post("/intent", dependencies=AUTH)
 def run_intent(req: IntentRequest, request: Request):
-    """Run one semantic intent in its server-classified lane."""
+    """Run one semantic intent in its server-classified lane.
+    No Task required in any lane (0.10.38); the Operation is
+    persisted before execution. L3 still needs owner panel
+    approval bound to exact params."""
     started = time.time()
     cap_id = req.intent
     params = req.params or {}
     task_id = _task_id(request)
-    valid_task = protocol_store.valid_task(task_id)
     identity = identity_from_request(request)
     agent_id = identity.agent_id if identity else None
     from .protocol import _instance_id as _inst_of
     _instance_ctx.set(_inst_of(request))
+    _intent_text_ctx.set(sanitize_text(
+        req.intent_text or intent_from_headers(
+            {k.lower(): v for k, v in request.headers.items()}),
+        200))
     if cap_id not in CAPABILITIES:
-        _record(task_id if valid_task else None, cap_id, "denied",
-                "rejected", started, implicit=not valid_task,
-                request_id=req.request_id, recon=False,
-                summary_suffix=" (unknown intent)", agent_id=agent_id)
+        _record(None, cap_id, "denied", "rejected", started,
+                implicit=True, request_id=req.request_id,
+                recon=False, summary_suffix=" (unknown intent)",
+                agent_id=agent_id, params=params)
         raise HTTPException(400, detail={
             "ok": False, "code": "UNKNOWN_INTENT",
             "message": f"unknown intent {cap_id!r}; unknown "
                        f"intents are denied by default",
             "capabilities": sorted(CAPABILITIES),
-            "instruction": "用注册过的意图能力，或登记任务后走"
-                           "通用接口。通用 click/type 永远不是 L1。"})
+            "instruction": "用注册过的意图能力，或走通用接口。"
+                           "通用 click/type 永远不是 L1。"})
     cap = CAPABILITIES[cap_id]
     lane, reasons = classify(cap_id, params)
-    # Identity-card capabilities (0.10.35), authoritative:
-    # lane checkbox + desktop_gui for mutating intents +
-    # clipboard for copy_reply + l3_request for L3.
+    # Optional task: explicit wrong id rejected, never downgraded.
+    try:
+        task = protocol_store.validate_task_for_write(
+            task_id, identity)
+    except HTTPException as exc:
+        _record(None, cap_id, lane, "rejected", started,
+                implicit=True, request_id=req.request_id,
+                recon=False, summary_suffix=" (invalid task_id)",
+                agent_id=agent_id, params=params)
+        raise exc
+    task_id = task["id"] if task else None
+    valid_task = task is not None
+    # Identity-card capabilities, authoritative.
     needed = [f"intent_{lane.lower()}"] if lane in ("L1", "L2") \
         else ["l3_request", "intent_l2"]
     if cap["mutating"]:
@@ -1273,7 +1327,7 @@ def run_intent(req: IntentRequest, request: Request):
                 implicit=True, request_id=req.request_id,
                 recon=False,
                 summary_suffix=f" (capability {missing[0]} denied)",
-                agent_id=agent_id)
+                agent_id=agent_id, params=params)
         raise HTTPException(403, detail={
             "ok": False,
             "code": "READONLY_AGENT" if identity.readonly
@@ -1284,56 +1338,61 @@ def run_intent(req: IntentRequest, request: Request):
             "instruction": "你的身份卡没有勾选这项能力（"
                            f"{missing[0]}），已在执行前拒绝。"
                            "需要请主人在面板 Agent 页勾选。"})
-    if valid_task and identity is not None and \
-            protocol_store.task_owner_id(task_id) != agent_id:
-        if cap["mutating"]:
+    # Pending-reconciliation replay block (this operation only).
+    if cap["mutating"] and agent_id:
+        pending = protocol_store.pending_replay(
+            agent_id, req.request_id,
+            params_hash(cap_id, params))
+        if pending is not None:
             _record(None, cap_id, lane, "rejected", started,
                     implicit=True, request_id=req.request_id,
                     recon=False,
-                    summary_suffix=" (task owned by another agent)",
-                    agent_id=agent_id)
-            raise task_not_owned_error(
-                protocol_store.get_task(task_id) or {"id": task_id},
-                identity)
-        # Read-only observation of another agent's desktop is
-        # allowed, but never recorded onto their task.
-        valid_task = False
-        task_id = None
-    if lane in ("L2", "L3") and not valid_task:
-        _record(None, cap_id, lane, "rejected", started,
-                implicit=True, request_id=req.request_id,
-                recon=False, summary_suffix=" (no registered task)", agent_id=agent_id)
-        raise HTTPException(428, detail={
-            "ok": False, "code": "TASK_NOT_REGISTERED",
-            "message": f"{lane} intent needs a registered task",
-            "lane": lane,
-            "instruction": "先 POST /protocol/tasks 登记任务，带 "
-                           "X-FastMesh-Task 重试。L1 小操作"
-                           "（open_app_and_wait/focus_window/"
-                           "wait_for/observe_readonly）免登记。"})
-    ctx = {"task_id": task_id if valid_task else None,
-           "confirmation_approved": False}
+                    summary_suffix=" (replay blocked)",
+                    agent_id=agent_id, params=params)
+            raise HTTPException(409, detail={
+                "ok": False, "code": "RECONCILIATION_REQUIRED",
+                "message": "identical intent pending "
+                           "reconciliation; replay blocked",
+                "operation_id": pending["id"],
+                "pending_operation_id": pending["id"],
+                "do_not_retry": True,
+                "instruction": "上一次相同意图结果未确认，先核对"
+                    "真实状态，再 POST /protocol/operations/"
+                    f"{pending['id']}/reconcile "
+                    "{action: confirm|void}；其他操作不受影响。"})
+    ctx = {"task_id": task_id, "confirmation_approved": False}
     confirmation = None
     if req.confirmation_id or lane == "L3":
         try:
             confirmation = _confirmation_gate(
                 cap_id, params, req.confirmation_id, reasons,
-                identity=identity,
-                task_id=task_id if valid_task else None)
+                identity=identity, task_id=task_id)
         except HTTPException as exc:
-            _record(task_id if valid_task else None, cap_id, lane,
-                    "rejected", started, implicit=not valid_task,
+            _record(task_id, cap_id, lane, "rejected", started,
+                    implicit=not valid_task,
                     request_id=req.request_id, recon=False,
-                    summary_suffix=" (confirmation gate)", agent_id=agent_id)
+                    summary_suffix=" (confirmation gate)",
+                    agent_id=agent_id, params=params)
             raise exc
         ctx["confirmation_approved"] = True
     implicit = not valid_task
+    # Operation first: persist before execution; failure = no run.
+    try:
+        op = _begin(task_id, cap_id, lane, started, implicit,
+                    req.request_id, agent_id, params)
+    except Exception as exc:
+        raise HTTPException(500, detail={
+            "ok": False, "code": "OPERATION_RECORD_FAILED",
+            "message": "could not persist operation record; "
+                       "intent not executed"}) from exc
     try:
         if cap["mutating"]:
             if activity.is_locked():
                 raise user_takeover_error()
             fake_req = SimpleNamespace(
-                headers={"x-fastmesh-task": task_id or ""},
+                headers={"x-fastmesh-task": task_id or "",
+                         "x-fastmesh-instance-id":
+                             _instance_ctx.get()},
                 state=SimpleNamespace(fastmesh_identity=identity))
             with contextlib.contextmanager(gui_serial)(fake_req):
                 if activity.is_locked():
@@ -1342,50 +1401,49 @@ def run_intent(req: IntentRequest, request: Request):
                 result, evidence = _execute(cap_id, params, cap, ctx)
         else:
             result, evidence = _execute(cap_id, params, cap, ctx)
-    except _ConfirmationNeeded as needed:
-        _record(task_id, cap_id, "L3", "rejected", started,
-                request_id=req.request_id, recon=False,
-                summary_suffix=" (escalated, confirmation needed)",
-                agent_id=agent_id)
+    except _ConfirmationNeeded as needed_exc:
+        _finish(op, cap_id, "L3", "rejected", recon=False,
+                summary_suffix=" (escalated, confirmation needed)")
         raise HTTPException(409, detail={
             "ok": False, "code": "CONFIRMATION_REQUIRED",
             "message": "resolved context escalates to L3",
-            "reasons": needed.reasons,
+            "reasons": needed_exc.reasons,
             "instruction": "先 POST /intent/confirmations "
                            "{intent, params}，主人在面板批准后带 "
                            "confirmation_id + 相同 params 重试。"}) from None
     except HTTPException as exc:
         outcome = "rejected" if exc.status_code in (
-            400, 403, 404, 409, 413, 422, 423, 428, 429) \
-            else "failed"
-        _record(task_id if valid_task else None, cap_id, lane,
-                outcome, started, implicit=implicit,
-                request_id=req.request_id, recon=False,
-                summary_suffix=f" ({exc.status_code})", agent_id=agent_id)
+            400, 403, 404, 409, 413, 422, 423, 429) else "failed"
+        _finish(op, cap_id, lane, outcome, recon=False,
+                summary_suffix=f" ({exc.status_code})")
         raise
     except Exception as exc:
-        _record(task_id if valid_task else None, cap_id, lane,
-                "failed", started, implicit=implicit,
-                request_id=req.request_id, recon=False,
-                agent_id=agent_id)
+        _finish(op, cap_id, lane, "failed", recon=False)
         raise HTTPException(500, detail={
             "ok": False, "code": "INTENT_FAILED",
             "message": str(exc)[:300]}) from exc
     if confirmation is not None:
         confirmations.consume(confirmation["id"])
-    operation_id, ex = _record(
-        task_id if valid_task else None, cap_id, lane, "done",
-        started, evidence=evidence, implicit=implicit,
-        request_id=req.request_id, recon=bool(cap["mutating"]),
-        agent_id=agent_id)
+    if not evidence or evidence.get("effect_status") in (
+            None, "not_requested"):
+        evidence = {"effect_status": "insufficient",
+                    "template": cap.get("verify_contract", ""),
+                    "source": "intent-capability"}
+    operation_id, ex = _finish(
+        op, cap_id, lane, "done", evidence=evidence,
+        recon=bool(cap["mutating"]))
     return {
         "ok": True, "intent": cap_id, "lane": lane,
         "capability_version": cap["version"],
         "operation": {"id": operation_id, "capability": cap_id,
-                      "lane": lane, "implicit": implicit},
+                      "lane": lane, "implicit": implicit,
+                      "session_id": ex.get("session_id"),
+                      "verification_category":
+                          ex.get("verification_category")},
+        "operation_id": operation_id,
         "result": result, "evidence": evidence,
         "agent": identity.public() if identity else None,
-        "protocol_task_id": ex["task_id"],
+        "protocol_task_id": ex.get("task_id"),
         "execution_id": ex["id"],
         "result_dimensions": ex["result"],
         "state": _fresh_state(),

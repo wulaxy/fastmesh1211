@@ -27,7 +27,7 @@ def clean_manager():
     manager.set_takeover_enabled(True)
     from fastmesh1211.protocol import store as _pstore
     with _pstore._lock:
-        _pstore._ensure_loaded(); _pstore._tasks.clear()
+        _pstore._ensure_loaded(); _pstore._tasks.clear(); _pstore._operations.clear()
         _pstore._save_locked()
     yield
     manager.reset()
@@ -35,7 +35,7 @@ def clean_manager():
     manager.set_takeover_enabled(True)
     from fastmesh1211.protocol import store as _pstore
     with _pstore._lock:
-        _pstore._ensure_loaded(); _pstore._tasks.clear()
+        _pstore._ensure_loaded(); _pstore._tasks.clear(); _pstore._operations.clear()
         _pstore._save_locked()
 
 

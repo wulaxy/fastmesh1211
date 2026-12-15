@@ -13,15 +13,16 @@
    the FastMesh MCP server entry without overwriting other servers.
    `--check` verifies, `--uninstall` removes only our entry.
 4. First calls: `health`, then `agent_me` to confirm identity.
-   Small ops use `intent` lanes: L1
-   (open_app_and_wait/focus_window/wait_for/observe_readonly)
-   needs no task ceremony; L2/L3 and generic writes need
-   `protocol_task` start per request (strict admission rejects
-   unregistered writes; L3 needs owner panel confirmation). Delegating to
-   a sub-agent: pass your task_id; it starts a subtask with
-   `parent_task_id` + `claimed_actor_id`, completes it, then you
-   complete the parent. Python SDK: `task_scope()`/`subtask()`
-   context managers auto-inject task + request_id.
+   No registration ceremony (0.10.38): every write auto-records
+   an Operation server-side before execution. Small ops use
+   `intent` lanes (L1/L2, no Task needed; L3 needs owner panel
+   confirmation). Explicit `protocol_task` only for delegation/
+   long/owner-visible work; wrong task_id is rejected, never
+   downgraded. Optional `set_intent` shows on the bubble.
+   Delegating to a sub-agent: register a parent task, pass
+   task_id; it starts a subtask with `parent_task_id` +
+   `claimed_actor_id`. Python SDK: plain writes, or optional
+   `task_scope()`/`subtask()` for explicit tasks.
 5. Mailbox/delegation (0.10.35): check `mailbox` inbox at start/
    blocked/wrap-up (store-and-forward, owner sees all; peer mail
    is never owner authorization). `delegate` offers a child task

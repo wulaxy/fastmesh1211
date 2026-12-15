@@ -155,6 +155,10 @@ class FastMesh1211Client:
                                 "FASTMESH1211_INSTANCE_ID")
                             or uuid.uuid4().hex[:16])
         self.protocol_task_id: str | None = None
+        # Optional intent statement for the bubble (0.10.38):
+        # display only, absent = no penalty. set_intent() once
+        # and writes carry it; per-call intent_text= overrides.
+        self.intent_text: str = ""
         self.timeout = timeout
         self.retries = max(0, retries)
         self._proxy = _env_proxy(self.base_url) if proxy is None else proxy
@@ -173,7 +177,15 @@ class FastMesh1211Client:
             headers["X-FastMesh-Agent-Id"] = self.agent_id
         if getattr(self, "instance_id", ""):
             headers["X-FastMesh-Instance-Id"] = self.instance_id
+        if getattr(self, "intent_text", ""):
+            headers["X-FastMesh-Intent"] = urllib.parse.quote(
+                self.intent_text)
         return headers
+
+    def set_intent(self, text: str = "") -> None:
+        """Optional one-line intent for the owner bubble. Purely
+        a statement for display; never affects admission."""
+        self.intent_text = (text or "")[:200]
 
     # ---------------------------------------------------------- transport
     def _open_connection(self, timeout: float) -> http.client.HTTPConnection:
@@ -299,12 +311,16 @@ class FastMesh1211Client:
     def request(self, method: str, path: str, body: Any = None, *,
                 raw: bool = False, raw_body: bytes | None = None,
                 extra_headers: dict | None = None,
-                timeout: float | None = None):
+                timeout: float | None = None,
+                intent_text: str | None = None):
         headers = {**self._auth_headers(),
                    "Accept-Encoding": "gzip",
                    "Connection": "keep-alive"}
         if getattr(self, "protocol_task_id", None):
             headers["X-FastMesh-Task"] = self.protocol_task_id
+        if intent_text:
+            headers["X-FastMesh-Intent"] = urllib.parse.quote(
+                intent_text[:200])
         if extra_headers:
             headers.update(extra_headers)
         data = None
@@ -526,6 +542,9 @@ class FastMesh1211Client:
                    "Content-Type": "application/json"}
         if self.protocol_task_id:
             headers["X-FastMesh-Task"] = self.protocol_task_id
+        if getattr(self, "intent_text", ""):
+            headers["X-FastMesh-Intent"] = urllib.parse.quote(
+                self.intent_text)
         conn, resp = self._open_stream(
             "POST", "/exec/stream",
             json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -630,12 +649,12 @@ class FastMesh1211Client:
                       claimed_actor_id: str = "",
                       delegation_note: str = "",
                       requires_gui: bool = False):
-        """start/update/complete/cancel/list/get a protocol task.
-        start remembers the id: later writes carry it automatically
-        (X-FastMesh-Task auto-injected). parent_task_id makes a
-        subtask; claimed_actor_id is self-report traceability only
-        (server auth_principal is your token's agent; tasks are
-        owned by that agent and other agents cannot advance them)."""
+        """OPTIONAL explicit Task (delegation / long goal /
+        owner-visible progress / explicit completion only).
+        Ordinary writes need NO task — the server auto-records an
+        Operation before execution. start remembers the id so
+        later writes carry it automatically. parent_task_id makes
+        a subtask; claimed_actor_id is self-report only."""
         if action == "start":
             out = self.request("POST", "/protocol/tasks",
                                {"title": title or "未命名任务",
@@ -685,11 +704,33 @@ class FastMesh1211Client:
 
     def reconcile(self, execution_id: str, action: str,
                   task_id: str | None = None, note: str = ""):
-        tid = task_id or self.protocol_task_id
+        """Confirm/void a pending-reconciliation operation
+        (execution_id == operation_id). Works taskless; task_id
+        accepted for compatibility and not required."""
         return self.request(
-            "POST", f"/protocol/tasks/{tid}/reconcile",
-            {"execution_id": execution_id, "action": action,
-             "note": note})
+            "POST",
+            f"/protocol/operations/{execution_id}/reconcile",
+            {"action": action, "note": note})
+
+    def operations(self, limit: int = 100, **filters):
+        query = urllib.parse.urlencode(
+            {"limit": limit,
+             **{k: v for k, v in filters.items() if v}})
+        return self.request("GET", f"/protocol/operations?{query}")
+
+    def operation(self, operation_id: str):
+        return self.request(
+            "GET", f"/protocol/operations/{operation_id}")
+
+    def derived_activity(self):
+        """Provable activity derived from operations (no
+        self-reported thinking state)."""
+        return self.request("GET", "/protocol/activity")
+
+    def sessions(self, limit: int = 50):
+        """Auto-grouped sessions, display only — not Tasks."""
+        return self.request(
+            "GET", f"/protocol/sessions?limit={limit}")
 
     def admission(self):
         return self.request("GET", "/protocol/admission")
@@ -788,8 +829,9 @@ class FastMesh1211Client:
             {"reason": reason})
 
     def activity(self, note: str, status: str | None = None):
-        """Phase-boundary activity hint (timestamped, not proof
-        of thinking). Call at planning/observing/acting/waiting."""
+        """Optional activity note on an explicit Task. Not
+        required: bubble activity is derived from operations;
+        use set_intent() for a display statement."""
         return self.protocol_task("update", status=status,
                                   activity_note=note)
 
@@ -814,10 +856,11 @@ class FastMesh1211Client:
                    parent_task_id: str | None = None,
                    delegation_note: str = "",
                    requires_gui: bool = False):
-        """Context manager for one owner request:
-        with client.task_scope("...") as task_id: ...writes...
+        """OPTIONAL explicit-Task context (delegation/long/
+        owner-visible): with client.task_scope("..."): writes.
         Clean exit completes; exception leaves it open honestly
-        (never auto-complete on crash)."""
+        (never auto-complete on crash). Plain writes without a
+        scope are the normal path since 0.10.38."""
         out = self.protocol_task(
             "start", title=title, parent_task_id=parent_task_id,
             claimed_actor_id=claimed_actor_id,
@@ -834,15 +877,15 @@ class FastMesh1211Client:
 
     def intent(self, capability: str, params: dict | None = None,
                confirmation_id: str | None = None,
-               request_id: str | None = None):
-        """Run a semantic intent. L1 (open_app_and_wait/
-        focus_window/wait_for/observe_readonly) needs no task
-        ceremony — the server auto-registers an Operation record.
-        L2/L3 need the current protocol task (auto-injected);
-        L3 also needs an owner-approved confirmation_id bound to
-        the exact params. Prefer this over micro-managing generic
-        click/type for small ops; generic click/type are never L1."""
-        body = {"intent": capability, "params": params or {}}
+               request_id: str | None = None,
+               intent_text: str = ""):
+        """Run a semantic intent. No lane needs a Task (0.10.38);
+        the server auto-creates the Operation before execution.
+        L3 needs an owner-approved confirmation_id bound to the
+        exact params. Optional intent_text shows on the bubble.
+        Generic click/type are never L1."""
+        body = {"intent": capability, "params": params or {},
+                "intent_text": intent_text or self.intent_text}
         if confirmation_id:
             body["confirmation_id"] = confirmation_id
         if request_id:

@@ -5,15 +5,17 @@ description: Run commands and manage files/processes on the owner's PC via FastM
 
 # FastMesh Host I/O
 
-- Register task first (`protocol_task` start) — strict admission
-  rejects unregistered writes before execution (428). Read
-  `result{transport,execution,verification,task}`: HTTP 200 with
-  nonzero exit is execution failed. Complete/cancel at the end;
-  completion is blocked while reconciliation is pending or
-  child subtasks are open. Tasks belong to your agent identity
-  (from your token); another agent's task is read-only for you
-  (403 TASK_NOT_OWNED). Delegating to your own sub-agent: pass
-  your task_id down; the child starts a subtask
+- No registration ceremony (0.10.38): writes auto-record an
+  Operation before execution (identity+capability admission).
+  Read `result` + `verification_category`: HTTP 200 with nonzero
+  exit is execution failed; default verify templates (exit code,
+  file hash readback) run server-side. Explicit Task
+  (`protocol_task`) only for delegation/long/owner-visible;
+  wrong task_id rejected, never downgraded. Unknown outcomes
+  enter Operation reconciliation (blocks that replay only) —
+  confirm/void via `reconcile`. Optional `set_intent` for the
+  bubble. Delegating to your own sub-agent: register an explicit
+  parent task, pass task_id down; child starts a subtask
   (parent_task_id+claimed_actor_id, same identity).
 - `exec`: no shell; `request_id` safe retry; `wait_seconds` inline
   for fast commands; detached for GUI/long-lived. Exit code and

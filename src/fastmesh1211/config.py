@@ -90,10 +90,10 @@ class Settings:
     # Panel checks GitHub Releases for a newer version on open
     # (throttled, silent on failure); never auto-downloads.
     auto_update_check: bool = True
-    # Write admission (0.10.30): "strict" rejects writes without a
-    # registered protocol task before execution; "audit" allows
-    # them and records would_reject (deprecation path for existing
-    # installs; removed in a future major version).
+    # Legacy write-admission config (0.10.30 strict/audit). Since
+    # 0.10.38 admission is identity+capability based and Operation
+    # recording is automatic; this value is parsed for config
+    # compatibility only and no longer gates writes.
     admission_mode: str = "strict"
     # Legacy shared token state (0.10.34): "" = plaintext in config
     # (pre-multi-agent installs), "hashed" = only its SHA-256 lives

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.10.38 - 2026-12-15
+
+- 协议仪式削减三阶段（设计 §15，主人批准）：Operation 一等化——
+  每个受控写操作执行前服务端自动建 Operation（落盘失败拒绝
+  执行），不再自动建临时任务；Task 可选化（委派/长目标/主人
+  看进度才显式建），带错 task_id 404/403/409 拒绝、绝不降级
+  为无任务操作；428 不再表示缺登记，准入改身份+身份卡能力，
+  strict/audit 配置只作兼容保留。验证拆操作成功与目标成功，
+  四态加「成功但验证不足」独立类，默认验证模板服务端自动跑
+  （文件哈希回读/退出码/进程消失/剪贴板哈希等）；未知结果进
+  Operation 层待核对，只拦该操作重放、不冻结其他工作；空闲
+  只标 stale、永不自动完成。GUI 租约改绑 actor+instance（不绑
+  任务，完成任务不释放，显式任务无续租特权），409 带持有者
+  实例与最近活动。
+- SDK/MCP/skills/文档去仪式：普通写直接做，可选 intent 一句话
+  上气泡（不带不罚），MCP 核心工具去掉 protocol_task，新增
+  operations/derived_activity/set_intent/reconcile 工具。
+- 主人可见性：气泡/面板显示 Agent 名+推导活动（正在执行/最近
+  执行/等待核对/状态陈旧）+可选 intent；session 自动分组只作
+  展示检索，明确不是任务。向后兼容：显式任务、跨 Agent 委派、
+  L3 面板批准、GUI fencing、身份卡能力、信箱四词、
+  requires_gui、instance_id 全部保留；旧共用 Token 不动。
+
 ## 0.10.37 - 2026-12-15
 
 - Anti-conflict minimal set (design §14.1): GUI lease fencing

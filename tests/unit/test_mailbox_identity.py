@@ -263,11 +263,13 @@ def test_http_delegation_accept_parent_blocked(http_env):
     r = client.post(f"/mailbox/delegations/{child['id']}/accept",
                     json={}, headers=_h(tok_x))
     assert r.status_code == 403
-    # offered child not writable yet (strict admission)
+    # offered child not writable yet (0.10.38: explicit task
+    # validation, 409 not 428; never downgraded to taskless)
     r = client.post("/files/text-write",
                     json={"path": "C:/tmp/x.txt", "text": "hi"},
                     headers=_h(tok_m, task=child["id"]))
-    assert r.status_code == 428
+    assert r.status_code == 409
+    assert r.json()["code"] == "DELEGATION_NOT_ACCEPTED"
     r = client.post(f"/mailbox/delegations/{child['id']}/accept",
                     json={}, headers=_h(tok_m))
     assert r.status_code == 200

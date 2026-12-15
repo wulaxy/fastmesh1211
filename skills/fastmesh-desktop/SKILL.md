@@ -5,26 +5,26 @@ description: Observe and operate the owner's Windows desktop via FastMesh. Use f
 
 # FastMesh Desktop
 
-Small ops: use `intent` lanes first — L1 open_app_and_wait /
-focus_window / wait_for / observe_readonly need no task ceremony
-(server auto-records Operation + verify + diff); L2 fill_form
-(never submits) / copy_reply (clipboard sequence guard) /
-activate_element need a task; submit/pay/delete/send semantics
-escalate L3 (owner panel confirmation, exact-params bound).
-Generic click/type are never L1.
-Loop for the rest: register task (`protocol_task` start) → observe structured
-first (`snapshot` include=elements; screenshot is fallback, it is
-the slowest step) → act with a postcondition (`verify={kind:...}`)
-→ read `evidence.effect_status` → adjust or stop and report.
-`not_confirmed`/`violated`/`unknown` is not success and enters
-needs_reconciliation: do NOT blindly retry (the action may have
-landed) — observe structured state, then confirm/void the
-execution; task completion is blocked until resolved. Strict
-admission rejects unregistered writes (428) before execution.
+No registration ceremony (0.10.38): every write auto-records an
+Operation server-side before execution. Small ops: `intent`
+lanes first — L1 open_app_and_wait/focus_window/wait_for/
+observe_readonly, L2 fill_form (never submits)/copy_reply
+(clipboard guard)/activate_element, no lane needs a Task;
+submit/pay/delete/send escalates L3 (owner panel confirmation,
+exact-params bound). Generic click/type are never L1. Explicit
+Task only for delegation/long/owner-visible work; wrong task_id
+is rejected, never downgraded. Optional `set_intent` for bubble.
+Loop: observe structured first (`snapshot` include=elements;
+screenshot fallback) → act (add `verify={kind:...}` for semantic
+postconditions; default templates already run) → read
+`verification_category` → adjust or stop and report. Unknown
+enters Operation needs_reconciliation and blocks replay of that
+operation only: observe, then confirm/void via `reconcile`,
+never blindly retry.
 click/type accept `request_id` for safe retries (24h, SDK
 auto-generates). 423 USER_TAKEOVER = owner holds desktop (wait
-for resume, lease revoked); 409 GUI_BUSY = another AGENT holds
-the GUI lease (response names holder agent+task; lease idle
+for resume, lease revoked); 409 GUI_BUSY = another agent/instance holds
+the GUI lease (names holder agent+instance; lease idle
 5 min auto-releases; `release_gui_lease` frees your own) — do
 non-GUI work or wait + re-observe snapshot. do_not_retry both,
 never retry-loop. Tasks are owned by their creator agent:

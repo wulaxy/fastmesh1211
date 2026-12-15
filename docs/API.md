@@ -141,7 +141,7 @@ to_agent_id, title, body, needs_gui}` (or send a message with a
 `delegation` block) creates a child task under your parent,
 owned by the recipient, status `offered`, plus a mailbox notice.
 The recipient must `POST /mailbox/delegations/{task_id}/accept`
-before it is writable (offered tasks fail strict admission), or
+before it is writable (writes under an offered task get 409 DELEGATION_NOT_ACCEPTED, never downgraded), or
 `POST /mailbox/delegations/{task_id}/decline {reason}` — decline cancels the child and messages you
 back. Parent completion stays blocked until the child finishes.
 Depth limit 3; delegating to an agent already in the ancestor
@@ -170,9 +170,10 @@ at every exploratory step; no extra ceremony.
   extend the lease (idle 5 min still releases).
 - **instance_id.** SDK auto-generates per client process
   (`FASTMESH1211_INSTANCE_ID` overrides), sent as
-  `X-FastMesh-Instance-Id`, recorded on executions/timeline and
-  listed in per-agent stats. Log/traceability only, never
-  authorization, no concurrency limit.
+  `X-FastMesh-Instance-Id`, recorded on operations/timeline.
+  Since 0.10.38 the GUI lease binds actor+instance: another
+  instance of the same agent conflicts (409 with holder
+  instance); legacy clients without one refresh as before.
 - **requires_gui.** `POST /protocol/tasks {requires_gui: true}`
   (SDK `protocol_task(..., requires_gui=True)` /
   `task_scope(..., requires_gui=True)`) declares desktop intent:
@@ -208,145 +209,140 @@ at every exploratory step; no extra ceremony.
   Returns `{met, timed_out, waited_ms, window|element|events|control,
   state}`; timeout ≤120s.
 
-## Operation protocol (Task / Execution / Evidence)
+## Operation protocol (Operation / Task / Evidence) — 0.10.38
 
-No Session, no heartbeat: state shown is only what the host can
-prove. Register a task first, pass its id as `X-FastMesh-Task`
-header (or `?task_id=`) on write calls.
+Ceremony reduction (design §15): **Operation automation, Task
+on-demand explicit, completion needs evidence.** No Session, no
+heartbeat: state shown is only what the host can prove.
 
-**Admission (0.10.30).** `admission_mode` config / panel switch:
-`strict` rejects a write without a valid registered, non-terminal
-task **before execution** with `428 TASK_NOT_REGISTERED` + how to
-register; `audit` allows it, records `would_reject: true` and a
-one-shot "未登记操作" temp task (deprecation path; audit will be
-removed in a future major version). New installs default strict;
-existing configs without the key default audit. Read-only calls,
-`/screenshot`, `/wait`, `/protocol/*` task management and
-`/events/ingest` (hook scripts, own ingest token, cannot act on
-the machine) are exempt. There is **no emergency bypass** — a
-token holder registers a task like any agent; the token alone is
-not an owner bypass. `GET /protocol/admission` reports the mode.
+**Admission.** Identity + identity-card capability. Every
+controlled write auto-creates a first-class **Operation** record
+(own id/status/reconciliation entry) persisted **before**
+execution — if recording fails the write is refused (500
+`OPERATION_RECORD_FAILED`), never executed unrecorded. A Task is
+**optional** (delegation / long goal / owner-visible progress /
+explicit completion condition) and is never auto-created; no
+temp tasks. `428` no longer means missing registration; the
+legacy `admission_mode` config is parsed for compatibility and
+does not gate writes. An explicit `X-FastMesh-Task` (or
+`task_id`) is validated and **never downgraded**: nonexistent →
+404 `TASK_NOT_FOUND`, another agent's → 403 `TASK_NOT_OWNED`,
+terminal → 409 `TASK_TERMINAL`, offered delegation → 409
+`DELEGATION_NOT_ACCEPTED`. Optional `X-FastMesh-Intent`
+(percent-encoded statement, SDK `set_intent()`) shows on the
+bubble; absent = no penalty, never affects admission.
+`GET /protocol/admission` reports this model.
 
-**Four-dimension results.** Write responses and timeline
-executions carry `result: {transport, execution, verification,
-task}` — never one ambiguous done. HTTP 200 only proves
-transport: an exec with nonzero exit is `execution: "failed"`;
-gate refusals (400/403/404/409/423…) are `execution:
-"rejected"`; verification is the evidence `effect_status`;
-task is the protocol task state after the call.
+**Results.** Write responses carry `operation_id` (+
+`execution_id`, same id), `protocol_task_id` (null when
+taskless) and `result: {transport, execution, verification,
+verification_category, goal, task, operation}`. HTTP 200 only
+proves transport; nonzero exec exit is `execution: "failed"`.
+Verification splits **operation success** from **goal success**
+(`goal: "not_assessed"` until an explicit Task completion):
+category is `success` / `failed` / `unknown` /
+`success_insufficient_verification` / `rejected`. Server default
+verify templates run without agent declaration (file hash/size
+readback, exec exit code, process gone, clipboard hash readback,
+focus/launch state); a click with no semantic postcondition is
+insufficient-verification — honest, not a confirmation, and not
+reconciliation.
 
-**Reconciliation.** `not_confirmed`/`violated`/`unknown`
-verification and `unknown`/`interrupted` executions enter
-`needs_reconciliation` (bubble: 结果未确认). The task cannot
-complete (409 `RECONCILIATION_REQUIRED`) until each pending
-execution is resolved after checking reality — do not blindly
-retry the original action. Restart converts running executions
-to unknown + needs_reconciliation.
+**Reconciliation (Operation layer).** `unknown` category
+(not_confirmed/violated/unknown effect, unknown/interrupted
+execution, running-at-restart) enters `needs_reconciliation` on
+the Operation and blocks **replay of that operation only**
+(identical fingerprint → 409 `RECONCILIATION_REQUIRED` with the
+pending operation id; same-`request_id` replay on dedupe routes
+returns the original outcome without re-executing). Other work
+proceeds. Resolve via `POST /protocol/operations/{id}/reconcile
+{action: confirm|void}` after checking reality. A linked Task
+cannot complete until its pending operations resolve. Idle only
+marks `stale` — nothing is ever auto-completed.
 
-**Idempotency.** `request_id` on exec/stream, sequence, launch,
-click, type and text-write: same id + same payload returns the
-original outcome (`deduplicated: true`, never re-executes) for
-24h; same id + different payload → 409 `REQUEST_ID_CONFLICT`.
+**Activity & sessions (display only).** Bubble/panel show agent
+name + derived activity （正在执行/最近执行/等待核对/状态陈旧/
+最近操作失败） + optional intent. Operations auto-group into
+sessions (same agent+instance, 30 min idle gap) for timeline
+display/search — explicitly **not Tasks**, no lifecycle or
+authorization semantics.
 
-Agent activity notes are timestamped hints, not authoritative
-state; a task with no activity for the stale threshold (default
-120s) becomes `stale` — not offline, control is not released.
-Write responses gain `protocol_task_id` + `execution_id`.
-
-- `POST /protocol/tasks` `{title, activity_note?}` → task
-- `GET /protocol/tasks?limit=` → recent tasks
-- `GET /protocol/tasks/{task_id}` → task with executions+evidence
+- `GET /protocol/operations?limit=&agent_id=&status=&session_id=`
+- `GET /protocol/operations/{id}`
+- `POST /protocol/operations/{id}/reconcile` `{action, note?}`
+- `GET /protocol/activity` → derived activity (current + per agent)
+- `GET /protocol/sessions?limit=` → auto-grouped sessions
+- `POST /protocol/tasks` `{title, activity_note?, requires_gui?}`
+  → explicit Task (optional)
+- `GET /protocol/tasks?limit=` / `GET /protocol/tasks/{id}`
 - `PATCH /protocol/tasks/{task_id}` `{status?, activity_note?, title?}`
 - `POST /protocol/tasks/{task_id}/update` same as PATCH
-- `POST /protocol/tasks/{task_id}/complete` → completed (409 if
-  reconciliation pending)
-- `POST /protocol/tasks/{task_id}/cancel` → status cancelled
-- `POST /protocol/tasks/{task_id}/reconcile`
-  `{execution_id, action: confirm|void, note?}`
-- `GET /protocol/admission` → `{admission_mode, register}`
-- `GET /timeline?limit=` → recent executions + server stats
+- `POST /protocol/tasks/{task_id}/complete` (409 if children
+  open or reconciliation pending)
+- `POST /protocol/tasks/{task_id}/cancel`
+- `POST /protocol/tasks/{task_id}/reconcile` (compat, task-scoped)
+- `GET /timeline?limit=` → operations + sessions + activity + stats
 - `GET /protocol/tree?limit=` → task tree (nested children)
 - `GET /protocol/stats` → trusted server-derived counts
+  (operations, taskless operations, failed, unconfirmed,
+  pending reconciliation, insufficient verification; no
+  self-reported metrics, no scoring)
 
-**Subtasks & delegation (0.10.31).** `POST /protocol/tasks`
-accepts `parent_task_id`, `claimed_actor_id`, `delegation_note`.
-Parent must exist, be non-terminal and belong to the same agent.
-`claimed_actor_id` is agent self-report for traceability only;
-`auth_principal`/`owner_agent_id` is the token's agent (or
-`legacy` for the shared token) — never conflated, claimed
-identity grants nothing.
-Parent completion → 409 `CHILD_TASKS_OPEN` while any child is
-non-terminal (incl. needs_reconciliation). Timeline rows carry
-`depth`/`parent_task_id`; panel indents subtasks.
+**Subtasks & delegation.** `POST /protocol/tasks` accepts
+`parent_task_id`, `claimed_actor_id`, `delegation_note`.
+`claimed_actor_id` is self-report traceability only;
+`auth_principal` is the token's agent. Parent completion → 409
+`CHILD_TASKS_OPEN` while any child is non-terminal. Cross-agent
+delegation: see Mailbox section. GUI lease binds
+actor+instance (task is an optional association; finishing a
+task releases nothing; explicit Task grants no renewal
+privilege). 409 `GUI_BUSY` carries holder agent/instance/task
+title/last activity, `do_not_retry` — wait, re-observe via
+`/snapshot`, never retry-loop; after losing the lease re-observe
+and re-locate, never reuse old coordinates. 423
+`USER_TAKEOVER` is the owner, different from 409.
 
-**Conflict hint.** Desktop conflicts say who holds it:
-423 `USER_TAKEOVER` = `conflict_kind: user_takeover`,
-`holder: owner`, `do_not_retry: true`, epoch + wait/request
-endpoints — only the owner resuming helps. 409 `GUI_BUSY` =
-`conflict_kind: other_agent` + GUI lease holder agent/task facts
-(see Multi-agent section), `do_not_retry: true` — wait,
-re-observe via `/snapshot`, never retry-loop.
-
-**Trusted stats.** `GET /protocol/stats` counts are derived
-server-side from recorded executions only: rejected
-unregistered, would_reject, failed, unconfirmed, pending
-reconciliation, screenshots (per task, per agent + totals;
-screenshots carrying your own valid task are recorded, still
-admission-exempt). No agent self-reported metrics, no scoring.
-
-**SDK (0.10.31).** Python client auto-injects `X-FastMesh-Task`
-and generates `request_id` defaults (click/type/sequence/launch/
-exec/stream/text-write). `client.task_scope(title)` /
-`client.subtask(title, claimed_actor_id=...)` context managers
-register on enter and complete only on clean exit — exception/
-crash never fakes completion. `client.activity(note)` updates
-the phase hint; `client.stats()` / `client.task_tree()` read
-the above. MCP uses the same client.
+**SDK.** Writes need no ceremony: just call them; optional
+`client.set_intent("...")`, per-call `intent_text=`.
+`client.task_scope(title)` / `client.subtask(...)` remain for
+explicit Tasks (complete only on clean exit, never fake-complete
+on crash). `client.operations()/derived_activity()/sessions()/
+reconcile(operation_id, action)` read/resolve the above. MCP
+core no longer includes `protocol_task` (advanced group).
 
 (`/tasks/{id}` remains the exec-job route; protocol tasks live
 under `/protocol/` to avoid the clash.)
 
-## Intent lanes (0.10.32)
+## Intent lanes (0.10.32, lanes de-ceremonied 0.10.38)
 
 Semantic capabilities with server-side risk lanes — state the
-intent, the PC does the deterministic local work (no micro-managing
-tiny steps over the tunnel). Classification is server-side from
-the capability registry + resolved context; the agent cannot
-downgrade itself, unknown intents are denied by default.
+intent, the PC does the deterministic local work. Classification
+is server-side; the agent cannot downgrade itself, unknown
+intents are denied by default. **No lane needs a Task**; every
+call auto-creates its Operation before execution. Lanes classify
+risk/verification only.
 
-- **L1** small reversible intents, **no task ceremony**:
-  `open_app_and_wait` (installed app by name — shortcut/App Paths,
-  no args, no arbitrary paths), `focus_window`, `wait_for`,
-  `observe_readonly`. Explicit task management, implicit operation
-  registration: each call auto-records an Operation execution on
-  the timeline with auto-verify evidence + structured diff
-  (foreground/windows before-after). Generic click/type are
-  **never** L1 — a click's meaning depends on context.
-- **L2** registered task required: `fill_form` (fields by
-  accessible name/automation_id, values read back verified,
+- **L1** small reversible intents: `open_app_and_wait`,
+  `focus_window`, `wait_for`, `observe_readonly` — auto-verify
+  evidence + structured diff. Generic click/type are **never**
+  L1 — a click's meaning depends on context.
+- **L2** normal writes: `fill_form` (values read back verified,
   ambiguity stops before any write, **never submits**),
-  `copy_reply` (clicks the copy button, returns full text;
-  clipboard sequence guard — previous clipboard restored only if
-  unchanged since the copy, otherwise refuse to overwrite),
-  `activate_element` (semantic invoke of a named element).
-- **L3** high-risk semantics (submit/pay/delete/send keywords in
-  params or in resolved element/field names) escalate: owner
-  confirmation bound to the exact params hash, expiring,
-  single-use. `POST /intent/confirmations {intent, params}` →
-  owner approves/denies **only in the local panel timeline**
-  (no HTTP approve route — the token holder cannot self-approve);
-  then `POST /intent` with `confirmation_id` + identical params.
-  Changed params → 409 `CONFIRMATION_PARAMS_CHANGED`; pending/
-  denied/expired/consumed → 409 with machine-readable code.
+  `copy_reply` (clipboard sequence guard), `activate_element`.
+- **L3** high-risk semantics (submit/pay/delete/send) escalate:
+  owner confirmation bound to exact params hash + agent (+ task
+  when one was bound), expiring, single-use, **panel approval
+  only** (no HTTP approve route). `POST /intent/confirmations
+  {intent, params}` needs no Task; wrong explicit task_id → 404.
 
-- `GET /intent/capabilities` → registry (id/version/lane/
-  side_effects/timeout/verify_contract; ships with the version)
-- `POST /intent` `{intent, params, confirmation_id?}` →
-  `{lane, operation, result, evidence, result_dimensions}`
+- `GET /intent/capabilities` → registry
+- `POST /intent` `{intent, params, confirmation_id?,
+  intent_text?}` → `{lane, operation, operation_id, result,
+  evidence, result_dimensions, protocol_task_id}`
 - `POST /intent/confirmations` / `GET /intent/confirmations/{id}`
 
 Prefer intent lanes for small ops; fall back to generic ops
-(registered task) when no capability fits.
+when no capability fits — neither needs registration.
 
 ## Command execution
 

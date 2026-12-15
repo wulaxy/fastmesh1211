@@ -952,9 +952,44 @@ class ActivityMiddleware:
 
 
 def _protocol_display() -> DisplayState | None:
-    """Bubble from the operation-protocol task, if any. Phrases are
-    fixed and provable only: no 思考中/卡住 claims. Format:
-    任务标题 · 状态短语 · 最后更新时长."""
+    """Bubble from derived operation activity (0.10.38): agent
+    name + derived phrase + optional intent statement. Only
+    provable facts — never 思考中. Falls back to an explicit
+    Task view when no operation exists yet."""
+    try:
+        from .protocol import store
+        act = store.derived_activity()
+    except Exception:
+        act = None
+    if act and not (act.get("state") == "stale"
+                    and (act.get("age_seconds") or 0) > 1800):
+        age = act.get("age_seconds") or 0
+        age_text = f"{int(age)}秒前" if age < 60 else \
+            f"{int(age // 60)}分钟前"
+        owner = act.get("display_name") or ""
+        if act.get("agent_id") == "legacy":
+            owner = "旧 Token"
+        # Intent is the agent's statement; title is server fact.
+        # Show intent when present, else the operation title.
+        what = (act.get("intent") or act.get("title")
+                or "操作")[:24]
+        phrase = act.get("phrase") or "最近执行"
+        dot = {"running": "blue", "recent": "blue",
+               "needs_reconciliation": "amber",
+               "failed": "red", "rejected": "red",
+               "stale": "grey"}.get(act.get("state"), "blue")
+        text = f"{owner} · {what} · {phrase} · {age_text}" \
+            if owner else f"{what} · {phrase} · {age_text}"
+        if act.get("task_title") and act.get("intent"):
+            text += f" · {act['task_title'][:16]}"
+        if act.get("requires_gui"):
+            text += " · 需要桌面"
+        pending = act.get("pending_reconciliation") or 0
+        if pending and act.get("state") != \
+                "needs_reconciliation":
+            text += f" · {pending} 条待核对"
+        return DisplayState("protocol", text, dot=dot,
+                            idle=(act.get("state") == "stale"))
     try:
         from .protocol import store
         task = store.active_task()
@@ -974,18 +1009,6 @@ def _protocol_display() -> DisplayState | None:
         "failed": ("操作失败", "red"),
         "cancelled": ("已完成", "grey"),
     }.get(status, ("等待 Agent", "blue"))
-    executions = task.get("executions") or []
-    if executions:
-        last = executions[-1]
-        effect = (last.get("evidence") or {}).get("effect_status")
-        if (effect in ("not_confirmed", "violated", "unknown")
-                or (last.get("reconciliation") or {}).get("state")
-                == "needed") and status not in ("completed",
-                                                "failed"):
-            phrase, dot = "结果未确认", "amber"
-        elif last.get("outcome") == "failed" and \
-                status not in ("completed",):
-            phrase, dot = "操作失败", "red"
     title = (task.get("title") or "任务")[:24]
     owner = task.get("owner_display_name") or ""
     if task.get("owner_agent_id") == "legacy":

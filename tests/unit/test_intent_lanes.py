@@ -1,5 +1,6 @@
-"""0.10.32 intent lanes: L1 no-ceremony + Operation auto-record,
-L2 fill_form/copy_reply, L3 owner confirmation bound to params."""
+"""Intent lanes: L1/L2/L3 risk classification, Operation
+auto-record. 0.10.38: no lane needs a Task; L3 owner
+confirmation bound to params remains."""
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -119,19 +120,39 @@ def test_unknown_intent_denied(strict):
     assert r.json()["code"] == "UNKNOWN_INTENT"
 
 
-def test_generic_click_still_428_strict(strict):
+def test_generic_click_taskless_strict(strict, monkeypatch):
+    """0.10.38: generic click needs no task either; it records a
+    taskless Operation with insufficient verification (input
+    sent, no semantic postcondition) — not a fake confirmation."""
+    from fastmesh1211 import gui
+    monkeypatch.setattr(gui, "_screen_size", lambda: (1920, 1080))
+    monkeypatch.setattr(gui.win_input, "click", lambda *a: None)
+    monkeypatch.setattr(gui.win_input, "cursor_pos",
+                        lambda: (10, 10))
     r = client.post("/gui/click", json={"x": 1, "y": 1}, headers=H)
-    assert r.status_code == 428
+    assert r.status_code == 200, r.text
+    assert r.json()["protocol_task_id"] is None
+    assert r.json()["result"]["verification_category"] == \
+        "success_insufficient_verification"
 
 
-def test_l2_intent_needs_task_strict(strict):
+def test_l2_intent_taskless_strict(strict, monkeypatch):
+    """0.10.38: L2 no longer requires registration."""
+    monkeypatch.setattr(
+        intent_mod, "_execute",
+        lambda cap_id, p, cap, ctx: (
+            {"submitted": False},
+            {"effect_status": "confirmed"}))
+    monkeypatch.setattr(intent_mod.activity, "is_locked",
+                        lambda: False)
     r = client.post("/intent", json={
         "intent": "fill_form",
         "params": {"fields": [{"name": "备注", "value": "x"}]}},
         headers=H)
-    assert r.status_code == 428
-    assert r.json()["code"] == "TASK_NOT_REGISTERED"
+    assert r.status_code == 200, r.text
     assert r.json()["lane"] == "L2"
+    assert r.json()["protocol_task_id"] is None
+    assert r.json()["operation_id"]
 
 
 def test_open_app_args_upgrade(strict):
@@ -274,12 +295,20 @@ def test_l3_flow_params_binding(strict, monkeypatch):
     assert r.json()["code"] == "CONFIRMATION_CONSUMED"
 
 
-def test_confirmation_create_needs_task(strict):
+def test_confirmation_create_taskless_and_wrong_task(strict):
+    """0.10.38: L3 confirmation needs no Task (panel approval
+    still required); explicit wrong task_id rejected 404."""
     r = client.post("/intent/confirmations", json={
         "intent": "fill_form",
         "params": {"fields": [{"name": "支付", "value": "1"}]}},
         headers=H)
-    assert r.status_code == 428
+    assert r.status_code == 200, r.text
+    assert r.json()["lane"] == "L3"
+    r = client.post("/intent/confirmations", json={
+        "intent": "fill_form",
+        "params": {"fields": [{"name": "支付", "value": "1"}]}},
+        headers={**H, "X-FastMesh-Task": "nope1234"})
+    assert r.status_code == 404
 
 
 def test_resolve_app_dedupes_same_stem(tmp_path, monkeypatch):

@@ -715,12 +715,14 @@ class GuiLease:
     """Single GUI holder arbitration.
 
     Acquired implicitly on an agent's first GUI write, held across
-    operations until explicit release, task completion, 5 minutes
-    without GUI activity, owner takeover, or owner force-release
-    from the panel. Another agent's GUI write gets an immediate
-    409 with holder facts — never a silent queue across agents.
-    The same agent re-entering (any of its tasks) just refreshes
-    activity; the serial lock still prevents interleaving."""
+    operations until explicit release, 5 minutes without GUI
+    activity, owner takeover, or owner force-release. Bound to
+    actor+instance (0.10.38), NOT to a Task: task_id is an optional
+    association for display, finishing a task releases nothing,
+    and an explicit Task grants no renewal privilege. Another
+    agent — or another instance of the same agent — gets an
+    immediate 409 with holder facts. Legacy clients without an
+    instance_id refresh the same agent's lease (compat)."""
 
     def __init__(self, idle_seconds: float = LEASE_IDLE_SECONDS,
                  clock=time.time, on_change=None, on_stats=None,
@@ -752,6 +754,8 @@ class GuiLease:
             "holder_display_name": h["display_name"],
             "holder_task_id": h.get("task_id"),
             "holder_task_title": h.get("task_title", ""),
+            "holder_instance_id": h.get("instance_id", ""),
+            "last_activity_at": _iso(h["last_activity_at"]),
             "acquired_at": _iso(h["acquired_at"]),
             "held_seconds": round(now - h["acquired_at"], 1),
             "idle_seconds": round(now - h["last_activity_at"], 1),
@@ -812,7 +816,8 @@ class GuiLease:
                                      self._clock())
 
     def acquire(self, identity: Identity, task_id: str | None = None,
-                task_title: str = "") -> tuple[bool, dict | None]:
+                task_title: str = "",
+                instance_id: str = "") -> tuple[bool, dict | None]:
         """(granted, holder_public). On conflict holder_public is
         the OTHER agent's lease facts for the 409 body."""
         self.check_control_file()
@@ -827,6 +832,7 @@ class GuiLease:
                     "display_name": identity.display_name,
                     "task_id": task_id,
                     "task_title": task_title or "",
+                    "instance_id": instance_id or "",
                     "acquired_at": now,
                     "last_activity_at": now,
                 }
@@ -838,8 +844,14 @@ class GuiLease:
                 logger.info("gui lease acquired agent=%s task=%s",
                             identity.agent_id, task_id)
                 return True, self._public_locked(now)
-            if self._holder["agent_id"] == identity.agent_id:
+            if self._holder["agent_id"] == identity.agent_id and (
+                    not instance_id
+                    or not self._holder.get("instance_id")
+                    or self._holder.get("instance_id")
+                    == instance_id):
                 self._holder["last_activity_at"] = now
+                if instance_id:
+                    self._holder["instance_id"] = instance_id
                 if task_id:
                     self._holder["task_id"] = task_id
                     if task_title:
@@ -856,7 +868,8 @@ class GuiLease:
             return self._epoch
 
     def validate(self, agent_id: str | None,
-                 epoch: int | None) -> bool:
+                 epoch: int | None,
+                 instance_id: str = "") -> bool:
         """Fencing check: still the holder, same epoch, not idle-
         expired. Renewal is NOT done here — only real GUI writes
         (acquire in gui_serial / touch after one) renew; reads,
@@ -868,14 +881,23 @@ class GuiLease:
             self._expire_locked(now)
             return bool(self._holder
                         and self._holder["agent_id"] == agent_id
-                        and self._holder.get("epoch") == epoch)
+                        and self._holder.get("epoch") == epoch
+                        and (not instance_id
+                             or not self._holder.get("instance_id")
+                             or self._holder.get("instance_id")
+                             == instance_id))
 
     def touch_activity(self, agent_id: str,
-                       epoch: int | None = None) -> None:
+                       epoch: int | None = None,
+                       instance_id: str = "") -> None:
         with self._lock:
             if self._holder and self._holder["agent_id"] == agent_id \
                     and (epoch is None
-                         or self._holder.get("epoch") == epoch):
+                         or self._holder.get("epoch") == epoch) \
+                    and (not instance_id
+                         or not self._holder.get("instance_id")
+                         or self._holder.get("instance_id")
+                         == instance_id):
                 self._holder["last_activity_at"] = self._clock()
 
     def release(self, agent_id: str | None = None,

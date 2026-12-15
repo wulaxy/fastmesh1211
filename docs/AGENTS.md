@@ -33,9 +33,10 @@
    创建/轮换/吊销，服务端只存哈希），再配
    `FASTMESH1211_AGENT_ID=<你的 id>`；身份靠 Token 证明，
    配置 id 与 Token 所属不一致返回 403。任务归创建者所有，
-   别的 Agent 写它返回 403 `TASK_NOT_OWNED`；GUI 同一时刻
-   只有一个租约持有者，409 `GUI_BUSY` 带持有者名字与任务
-   （空闲 5 分钟自动释放）。旧共用 Token 迁移期仍可用，
+   别的 Agent 写它返回 403 `TASK_NOT_OWNED`；写操作不用登记，
+   服务端执行前自动记 Operation，显式任务只用于委派/长目标，
+   带错 task_id 被拒不降级。GUI 租约绑 actor+instance，409
+   `GUI_BUSY` 带持有者名字/实例（空闲 5 分钟自动释放）。旧共用 Token 迁移期仍可用，
    身份记为 `legacy`，主人确认后在面板吊销。先
    `GET /agents/me` 确认自己是谁，`GET /agents` 看其他
    Agent 的上次请求/当前任务/租约（没有假在线状态）。
@@ -45,7 +46,7 @@
      `fastmesh1211.client.FastMesh1211Client`（自动读上面两个变量）。
    - 命令行：`fastmesh1211-client health|state|windows|...`
    - MCP：`pip install ".[mcp]"` 后启动 `fastmesh1211-mcp`（stdio），
-     配置示例见 `examples/mcp.json`。默认只暴露约 13 个核心工具
+     配置示例见 `examples/mcp.json`。默认只暴露核心工具（意图/观察/操作闭环，不含 protocol_task 仪式）
      （观察/操作闭环），其余高级工具不进列表省上下文；
      `FASTMESH1211_MCP_TOOLS=all` 全开。
    - 裸 HTTP：任何语言发请求，带头 `X-FastMesh-Token: <token>`。
@@ -62,7 +63,8 @@
 | 执行命令 / 查任务 | `POST /exec` · `POST /exec/stream`（NDJSON 实时输出） · `GET /tasks/{task_id}` |
 | 文件 | `POST /files/upload-raw` · `GET /files/download`（支持 Range 续传） · `GET /files/list` · `GET /files/stat` · 分片续传 `/files/upload-session/*` · zip 批量 `upload-archive` / `download-archive` |
 | 截图 | `POST /screenshot?format=jpeg&max_width=1280`（可裁剪、选显示器） |
-| 意图车道（小操作优先） | `POST /intent`（L1 open_app_and_wait/focus_window/wait_for/observe_readonly 免登记仪式，自动记 Operation+验证+diff；L2 fill_form 不提交/copy_reply 剪贴板守卫/activate_element 需任务；提交/支付/删除/发送语义升级 L3 面板确认绑定精确参数）· `GET /intent/capabilities` |
+| 意图车道（小操作优先） | `POST /intent`（L1/L2 都不需任务，自动记 Operation+验证+diff；提交/支付/删除/发送语义升级 L3 面板确认绑定精确参数）· `GET /intent/capabilities` |
+| 操作记录/活动 | `GET /protocol/operations` · `GET /protocol/activity`（推导活动）· `GET /protocol/sessions`（自动分组，非任务）· `POST /protocol/operations/{id}/reconcile`（待核对确认/作废）· 显式任务 `POST /protocol/tasks`（可选，委派/长目标才建） |
 | 窗口 | `GET /gui/windows` · `POST /gui/focus`（桌面状态在 `/snapshot` 的 `desktop_state` 里） |
 | 元素定位 | `GET /gui/elements` · `POST /gui/element/click` · `POST /gui/element/focus`（UI Automation，优先于坐标） |
 | 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` · `POST /gui/sequence`（有序批量，一次往返） |

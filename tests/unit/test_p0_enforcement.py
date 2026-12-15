@@ -1,5 +1,7 @@
-"""0.10.30 P0: four-dimension results, strict/audit admission,
-click/type/text-write idempotency, needs_reconciliation."""
+"""P0 results/idempotency/reconciliation. Admission semantics
+changed in 0.10.38 (ceremony reduction): identity+capability
+admission, Operation auto-created, Task optional, wrong task_id
+rejected never downgraded; strict/audit config is legacy."""
 import sys
 
 import pytest
@@ -48,45 +50,58 @@ def test_admission_defaults(tmp_path):
                            {}, None) == "audit"
 
 
-def test_strict_rejects_unregistered_before_execution(strict,
-                                                      tmp_path):
-    target = tmp_path / "should-not-exist.txt"
+def test_taskless_write_admitted_and_wrong_task_rejected(
+        strict, tmp_path):
+    """0.10.38: no registration ceremony — a write with no task
+    succeeds under legacy strict mode and auto-creates an
+    Operation; an explicit wrong task_id is rejected (404/409),
+    never downgraded to taskless."""
+    target = tmp_path / "taskless.txt"
     r = client.post("/files/text-write",
                     json={"path": str(target), "text": "x"},
                     headers=H)
-    assert r.status_code == 428
+    assert r.status_code == 200, r.text
     body = r.json()
-    assert body["code"] == "TASK_NOT_REGISTERED"
-    assert "POST /protocol/tasks" in body["instruction"]
-    assert body["result"]["execution"] == "rejected"
-    assert not target.exists()  # rejected before execution
-    # Read-only and task registration stay exempt.
-    assert client.get("/system", headers=H).status_code == 200
-    tid = _register()
-    r = client.post("/files/text-write",
-                    json={"path": str(target), "text": "x"},
-                    headers={**H, "X-FastMesh-Task": tid})
-    assert r.status_code == 200 and target.exists()
-    # Completed task no longer admits writes.
-    client.post(f"/protocol/tasks/{tid}/complete", headers=H)
+    assert target.exists()
+    assert body["protocol_task_id"] is None
+    assert body["operation_id"]
+    assert body["result"]["task"] == "none"
+    assert body["result"]["verification"] == "confirmed"
+    op = client.get(f"/protocol/operations/{body['operation_id']}",
+                    headers=H).json()["operation"]
+    assert op["task_id"] is None and op["status"] == "done"
+    # Wrong task_id: rejected before execution, no downgrade.
     r = client.post("/files/text-write",
                     json={"path": str(target), "text": "y"},
+                    headers={**H, "X-FastMesh-Task": "nope1234"})
+    assert r.status_code == 404
+    assert r.json()["code"] == "TASK_NOT_FOUND"
+    assert target.read_text() == "x"
+    # Completed task: 409, still no downgrade.
+    tid = _register()
+    client.post(f"/protocol/tasks/{tid}/complete", headers=H)
+    r = client.post("/files/text-write",
+                    json={"path": str(target), "text": "z"},
                     headers={**H, "X-FastMesh-Task": tid})
-    assert r.status_code == 428
+    assert r.status_code == 409
+    assert r.json()["code"] == "TASK_TERMINAL"
+    assert target.read_text() == "x"
 
 
-def test_audit_allows_and_records_would_reject(tmp_path):
+def test_admission_mode_legacy_value_ignored(tmp_path):
+    """audit/strict no longer gate writes; no temp task, no
+    would_reject — just a taskless Operation."""
     assert settings.admission_mode == "audit"
     target = tmp_path / "audit.txt"
+    before = len(store.list_tasks(200))
     r = client.post("/files/text-write",
                     json={"path": str(target), "text": "x"},
                     headers=H)
     assert r.status_code == 200
-    task = client.get(
-        f"/protocol/tasks/{r.json()['protocol_task_id']}",
-        headers=H).json()["task"]
-    assert task["temporary"] is True
-    assert task["executions"][-1]["would_reject"] is True
+    assert r.json()["protocol_task_id"] is None
+    assert len(store.list_tasks(200)) == before
+    op = store.get_operation(r.json()["operation_id"])
+    assert op["would_reject"] is False
 
 
 def test_exec_nonzero_is_failed_four_dimensions():
@@ -96,9 +111,13 @@ def test_exec_nonzero_is_failed_four_dimensions():
     body = r.json()
     assert body["status"] == "failed"
     assert body["returncode"] == 3
+    # Default verify template: exit code observed server-side.
     assert body["result"] == {
         "transport": "ok", "execution": "failed",
-        "verification": "not_requested", "task": "active"}
+        "verification": "confirmed",
+        "verification_category": "failed",
+        "goal": "not_assessed", "task": "active",
+        "operation": "failed"}
     task = client.get(f"/protocol/tasks/{tid}",
                       headers=H).json()["task"]
     ex = task["executions"][-1]
@@ -173,7 +192,7 @@ def test_reconciliation_blocks_completion():
     assert r.json()["detail"]["code"] == "RECONCILIATION_REQUIRED"
     # Bubble phrase precedence.
     from fastmesh1211.activity import ActivityManager
-    assert "结果未确认" in ActivityManager().display().text
+    assert "等待核对" in ActivityManager().display().text
     r = client.post(f"/protocol/tasks/{tid}/reconcile",
                     json={"execution_id": ex["id"],
                           "action": "confirm",

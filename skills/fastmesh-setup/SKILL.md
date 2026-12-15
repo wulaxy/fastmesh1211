@@ -12,10 +12,9 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
   Identity comes from the token — verify with `agent_me` /
   `GET /agents/me`. Never borrow another agent's token.
 - Same overlay network required. First call `health`, then
-  `protocol_task(action="start", title=...)` per owner request.
-  Strict admission (new-install default) rejects unregistered
-  writes; existing installs default to audit until switched in
-  panel settings （严格任务准入）.
+  `agent_me`. No registration ceremony (0.10.38): writes
+  auto-record an Operation server-side; explicit Task only for
+  delegation/long/owner-visible work.
 - AgentKit: read `START-HERE.md`, run `install.py` (merges MCP
   config, never overwrites, token not in package).
 - Unreachable: check tunnel first, don't tight-loop retry.

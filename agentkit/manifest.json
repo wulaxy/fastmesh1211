@@ -1,7 +1,7 @@
 {
  "name": "FastMesh-AgentKit",
- "version": "0.10.37",
- "min_service_version": "0.10.37",
+ "version": "0.10.38",
+ "min_service_version": "0.10.38",
  "skills": [
   "fastmesh-setup",
   "fastmesh-desktop",

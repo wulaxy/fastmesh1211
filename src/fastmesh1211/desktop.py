@@ -192,11 +192,16 @@ class PanelApi:
     def get_timeline(self, limit: int = 100) -> dict:
         from .intent import ConfirmationStore
         from .protocol import ProtocolStore
-        store = ProtocolStore(data_dir=settings.data_dir)
+        store = ProtocolStore(data_dir=settings.data_dir,
+                              restart_honesty=False)
         confirmations = ConfirmationStore(
             data_dir=settings.data_dir)
         return {"tasks": store.list_tasks(30),
                 "executions": store.timeline(limit),
+                "operations": store.list_operations(limit),
+                "sessions": store.sessions(20),
+                "activity": store.derived_activity(),
+                "agents_activity": store.activity_list(),
                 "stats": store.stats(),
                 "confirmations": confirmations.list_pending()}
 
@@ -228,7 +233,8 @@ class PanelApi:
         from .protocol import ProtocolStore
         store = AgentStore(data_dir=settings.data_dir)
         presence = PresenceStore(data_dir=settings.data_dir)
-        protocol = ProtocolStore(data_dir=settings.data_dir)
+        protocol = ProtocolStore(data_dir=settings.data_dir,
+                                 restart_honesty=False)
         lease = (presence.snapshot().get("lease"))
         summary = agent_summaries(store, presence,
                                   tasks=protocol.list_tasks(100),
@@ -237,7 +243,11 @@ class PanelApi:
                  for r in protocol.stats().get("per_agent", [])}
         for row in summary["agents"]:
             row["stats"] = stats.get(row["agent_id"], {})
+            row["derived_activity"] = protocol.derived_activity(
+                row["agent_id"])
         summary["legacy"]["stats"] = stats.get("legacy", {})
+        summary["legacy"]["derived_activity"] = \
+            protocol.derived_activity("legacy")
         summary["legacy"]["plaintext_present"] = bool(settings.token)
         return {"ok": True, **summary}
 
@@ -443,15 +453,18 @@ class PanelApi:
 
     def reconcile_execution(self, task_id: str, execution_id: str,
                             action: str) -> dict:
+        """Panel reconcile at the Operation layer (taskless ops
+        included); task_id may be empty for taskless operations."""
         from .protocol import ProtocolStore
-        store = ProtocolStore(data_dir=settings.data_dir)
+        store = ProtocolStore(data_dir=settings.data_dir,
+                              restart_honesty=False)
         try:
-            task = store.reconcile(task_id, execution_id, action,
-                                   note="panel")
+            op = store.reconcile_operation(
+                execution_id, action, note="panel")
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
-        if task is None:
-            return {"ok": False, "error": "task not found"}
+        if op is None:
+            return {"ok": False, "error": "operation not found"}
         return {"ok": True, **self.get_timeline(100)}
 
     def set_auto_update(self, enabled: bool) -> dict:
@@ -1189,10 +1202,8 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
      onchange="setOverlay()"><i></i></label></div>
   </div>
   <div class="sect"><h2>安全</h2>
-   <div class="row"><div class="row-main"><div class="label">严格任务准入</div>
-    <div class="sub">开启后 Agent 没登记任务就不能写操作（执行前拒绝）；关闭为审计模式，只记录不拒绝，将来版本会移除</div></div>
-    <label class="switch"><input type="checkbox" id="admission-strict"
-     onchange="setAdmission(this)"><i></i></label></div>
+   <div class="row"><div class="row-main"><div class="label">写操作准入</div>
+    <div class="sub">按身份与身份卡能力准入；每个写操作执行前自动记录 Operation，任务可选（委派/长目标才显式建）。带错任务 id 会被拒绝，不会降级。</div></div></div>
    <div class="row token-row"><div class="row-main">
     <div class="label">__ICON_key__旧 Token（共用）</div>
     <div class="sub">多 Agent 迁移期双接受；各 Agent 的 Token 在「Agent」页管理。两个 Agent 都换上自己的 Token 后，在这里吊销旧的。</div></div>
@@ -1329,13 +1340,14 @@ function renderListeners(r){
 async function loadListeners(){
  try{renderListeners(await api().get_listeners());}catch(e){}}
 const TL_STATUS={registered:'已登记',active:'进行中',waiting_user:'等待你',stale:'状态未知',needs_reconciliation:'结果未确认',offered:'等待接受委派',completed:'已完成',cancelled:'已取消',failed:'失败'};
-const TL_EFFECT={confirmed:'效果已确认',not_confirmed:'结果未确认',violated:'效果不符',unknown:'效果未知',not_requested:'未验证'};
+const TL_EFFECT={confirmed:'效果已确认',not_confirmed:'结果未确认',violated:'效果不符',unknown:'效果未知',not_requested:'未验证',insufficient:'验证不足'};
+const TL_CAT={success:'操作成功',failed:'操作失败',unknown:'结果未知',success_insufficient_verification:'成功但验证不足',rejected:'已拒绝'};
 async function loadTimeline(){
  try{renderTimeline(await api().get_timeline(100));}catch(e){}}
 function renderTimeline(r){
   const st=r.stats&&r.stats.totals;
   const se=document.getElementById('timeline-stats');
-  if(se&&st)se.textContent='服务端统计：执行 '+st.executions+' · 未登记被拒 '+st.rejected_unregistered+' · 失败 '+st.failed+' · 未确认 '+st.unconfirmed+' · 待核对 '+st.pending_reconciliation+' · 截图 '+st.screenshots+' · 意图操作 '+(st.intent_operations||0)+'（L1 '+(st.intent_l1||0)+'）'+'（电脑记录，非 Agent 自报）';
+  if(se&&st)se.textContent='服务端统计：操作 '+(st.operations||st.executions)+'（无任务 '+(st.taskless_operations||0)+'）· 失败 '+st.failed+' · 未确认 '+st.unconfirmed+' · 待核对 '+st.pending_reconciliation+' · 验证不足 '+(st.success_insufficient_verification||0)+' · 截图 '+st.screenshots+' · 意图操作 '+(st.intent_operations||0)+'（L1 '+(st.intent_l1||0)+'）'+'（电脑记录，非 Agent 自报）';
   const cl=document.getElementById('confirm-list');
   if(cl){const pending=r.confirmations||[];
    cl.innerHTML=pending.length?pending.map(c=>
@@ -1346,19 +1358,24 @@ function renderTimeline(r){
     :'';}
   const el=document.getElementById('timeline-list');
   if(!r.executions.length){el.innerHTML='<div class="ev-empty">暂无执行记录。Agent 操作电脑后会出现在这里。</div>';return;}
+  let lastSession=null;
   el.innerHTML=r.executions.map(e=>{
    const t=e.started_at?new Date(e.started_at*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'';
    const eff=(e.evidence&&e.evidence.effect_status)||'not_requested';
    const recon=e.reconciliation&&e.reconciliation.state==='needed';
-   const btns=recon?' <button class="btn ghost small" onclick="reconcileExec(\''+e.task_id+'\',\''+e.id+'\',\'confirm\')">确认生效</button>'
-    +' <button class="btn ghost small" onclick="reconcileExec(\''+e.task_id+'\',\''+e.id+'\',\'void\')">作废</button>':'';
+   const btns=recon?' <button class="btn ghost small" onclick="reconcileExec(\''+(e.task_id||'')+'\',\''+e.id+'\',\'confirm\')">确认生效</button>'
+    +' <button class="btn ghost small" onclick="reconcileExec(\''+(e.task_id||'')+'\',\''+e.id+'\',\'void\')">作废</button>':'';
    const indent='&nbsp;'.repeat(Math.min(6,(e.depth||0)*3))+(e.depth?'└ ':'');
-   return '<div class="ev"><time>'+esc(t)+'</time><span class="etype">'+indent+
-    esc(e.owner_display_name||'')+' · '+esc(e.task_title||'')+' · '+esc(TL_STATUS[e.task_status]||e.task_status||'')+(e.requires_gui?' · 需要桌面':'')+(e.instance_id?' · 实例 '+esc(String(e.instance_id).slice(0,8)):'')+'</span>'+
+   let head='';
+   if(e.session_id&&e.session_id!==lastSession){lastSession=e.session_id;
+    head='<div class="ev"><span class="etype">自动分组（非任务）· '+esc(e.owner_display_name||'')+(e.intent?' · '+esc(e.intent):'')+'</span></div>';}
+   const what=e.intent||e.title||e.task_title||'';
+   return head+'<div class="ev"><time>'+esc(t)+'</time><span class="etype">'+indent+
+    esc(e.owner_display_name||'')+' · '+esc(what)+(e.task_title&&e.task_title!==what?' · 任务：'+esc(e.task_title):'')+(e.task_status?' · '+esc(TL_STATUS[e.task_status]||e.task_status):' · 无任务')+(e.requires_gui?' · 需要桌面':'')+(e.instance_id?' · 实例 '+esc(String(e.instance_id).slice(0,8)):'')+'</span>'+
     '<span class="ecwd">'+esc(e.summary||'')+' · '+esc(e.outcome||'')+
     ' · '+(e.duration_ms!=null?e.duration_ms+'ms':'')+
-    (e.retries?' · 重试'+e.retries:'')+' · '+esc(TL_EFFECT[eff]||eff)+
-    (e.would_reject?' · 未登记（审计）':'')+(recon?' · 待核对':'')+btns+'</span></div>';
+    (e.retries?' · 重试'+e.retries:'')+' · '+esc(TL_CAT[e.verification_category]||TL_EFFECT[eff]||eff)+
+    (recon?' · 待核对':'')+btns+'</span></div>';
   }).join('');
 }
 function agoText(sec){
@@ -1553,7 +1570,6 @@ function apply(s){
  setChecked('autostart',s.autostart);
  autoUpdate=!!s.auto_update_check;
  setChecked('auto-update',s.auto_update_check);
- setChecked('admission-strict',s.admission_mode==='strict');
  setChecked('ov-glow',s.overlay_glow);
  const host=document.getElementById('host');
  if(document.activeElement!==host&&host.value!==s.host)
@@ -1602,9 +1618,6 @@ async function setOverlay(){await api().set_overlay(
  document.getElementById('ov-resume-req').checked);toast('已保存');}
 async function setAutostart(el){const r=await api().set_autostart(el.checked);
  if(!r.ok){el.checked=!el.checked;toast(r.error||'设置失败');}}
-async function setAdmission(el){const r=await api().set_admission(el.checked);
- if(r.ok)toast(el.checked?'严格准入已开启':'已切到审计模式（只记录不拒绝）');
- else{el.checked=!el.checked;toast('设置失败',true);}}
 async function decideConfirm(id,approve){
  const r=await api().decide_confirmation(id,approve);
  if(r.ok){renderTimeline(r);toast(approve?'已批准，Agent 可执行这一次':'已拒绝');}

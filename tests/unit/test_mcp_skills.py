@@ -16,10 +16,12 @@ def test_core_budget_and_new_tools():
         tool_list_size,
     )
     assert tool_list_size("core") <= CORE_SCHEMA_BUDGET
-    for name in ("protocol_task", "text_read", "text_write",
+    # 0.10.38: protocol_task is optional ceremony, out of core.
+    for name in ("intent", "text_read", "text_write",
                  "window_action"):
         assert name in CORE_TOOLS
-    for name in ("window_close", "processes", "process_kill"):
+    for name in ("protocol_task", "window_close", "processes",
+                 "process_kill", "operations", "reconcile"):
         assert name in TOOL_DESCRIPTIONS and name not in CORE_TOOLS
 
 
@@ -37,7 +39,8 @@ def test_skill_referenced_tools_exist():
                 "not_requested", "window_exists", "window_gone",
                 "window_title", "element_exists",
                 "element_value_contains", "text_present",
-                "file_hash", "process_exists", "create_time", "request_id", "wait_seconds"):
+                "file_hash", "process_exists", "create_time", "request_id", "wait_seconds",
+                    "verification_category"):
             assert name in TOOL_DESCRIPTIONS, name
 
 

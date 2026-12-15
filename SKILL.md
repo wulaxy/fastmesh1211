@@ -47,38 +47,36 @@ Responses carry `X-FastMesh-Processing-Ms` (server time) and
 
 ## Operation protocol (mandatory)
 
-Small ops first: prefer intent lanes (`intent` MCP tool /
-`POST /intent`). L1 (open_app_and_wait, focus_window, wait_for,
-observe_readonly) needs no task ceremony — the server
-auto-registers an Operation record with verify + diff. L2
-(fill_form never submits, copy_reply clipboard-guarded,
-activate_element) needs a task; submit/pay/delete/send semantics
-escalate to L3 owner panel confirmation bound to exact params.
-Generic click/type are never L1. For everything else, register
-one task per owner request first:
-`POST /protocol/tasks {title}` (MCP: `protocol_task` start), pass
-`X-FastMesh-Task: <id>` on writes (client/MCP do it automatically
-after start), complete/cancel at the end. Strict admission
-(default on new installs) rejects writes without a valid task
-before execution (428 TASK_NOT_REGISTERED); audit mode only
-records would_reject. Read the four-dimension
-`result{transport,execution,verification,task}` — HTTP 200 is
-not success (nonzero exec exit = execution failed). Act with
-postconditions (`verify={kind:...}`); not_confirmed/violated/
-unknown enters needs_reconciliation: check reality, confirm or
-void via reconcile, never blindly retry; completion is blocked
-until resolved. click/type/text-write accept `request_id`
-(24h dedupe; SDK auto-generates). Screenshot is the fallback
-observation, not the default. Delegation: parent registers,
-passes task_id; child registers a subtask with
-`parent_task_id`+`claimed_actor_id` (self-report traceability,
-not authorization; server auth_principal is token-holder);
-parent cannot complete while children are open. Conflicts:
-Tasks are owned by their creator agent — writing under another
-agent's task is 403 TASK_NOT_OWNED (read-only for you). GUI is a
-single lease: first GUI write acquires it, another agent gets
-409 GUI_BUSY naming the holder agent+task (idle 5 min
-auto-release; POST /gui/lease/release frees your own).
+Just express intent and act — no registration ceremony
+(0.10.38). Every controlled write auto-creates an Operation
+record server-side BEFORE execution (identity + identity-card
+capability admission; 428 no longer means missing registration).
+Small ops first: intent lanes (`intent` MCP tool / `POST
+/intent`): L1 open_app_and_wait/focus_window/wait_for/
+observe_readonly, L2 fill_form (never submits)/copy_reply
+(clipboard-guarded)/activate_element — no lane needs a Task;
+submit/pay/delete/send escalates to L3 owner panel confirmation
+bound to exact params. Generic click/type are never L1. An
+explicit Task (`protocol_task` start) is optional: delegation,
+long goals, owner-visible progress only; when one exists writes
+carry it automatically, and a wrong task_id is rejected
+(404/403/409), never downgraded. Optional `set_intent` statement
+shows on the bubble, absent = no penalty. Read `result`
+dimensions + `verification_category` — HTTP 200 is not success,
+and success_insufficient_verification is not a confirmation
+(default verify templates run server-side; add
+`verify={kind:...}` for semantic postconditions). Unknown
+outcomes enter needs_reconciliation on the Operation and block
+replay of that operation only: check reality, confirm/void via
+`reconcile`, never blindly retry; other work proceeds.
+click/type/text-write accept `request_id` (24h dedupe).
+Delegation: parent registers an explicit task, passes task_id;
+child subtask with `parent_task_id`+`claimed_actor_id`
+(self-report only); parent cannot complete while children are
+open. Tasks are owned by their creator (other agent = 403).
+GUI lease binds actor+instance (not Task): first GUI write
+acquires, another agent/instance gets 409 GUI_BUSY naming the
+holder (idle 5 min auto-release; release frees your own).
 423=user takeover (wait for owner, lease revoked), 409
 GUI_BUSY=other agent holds the lease
 (wait, re-observe) — never retry-loop either. Trusted stats:

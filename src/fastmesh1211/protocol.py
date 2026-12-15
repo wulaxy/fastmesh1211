@@ -1,4 +1,15 @@
-"""Operation protocol: Task / Execution / Evidence timeline (0.10.31).
+"""Operation protocol: Operation / Task / Evidence timeline (0.10.38).
+
+Ceremony reduction (design doc section 15): every controlled write
+auto-creates a first-class Operation record BEFORE execution; a
+Task is optional (delegation / long / owner-visible goals only)
+and is never auto-created. Strict admission is identity +
+identity-card capability based; 428 no longer means "missing task
+registration". An explicitly supplied wrong task_id is rejected
+(404 nonexistent / 403 another agent's / 409 terminal or offered),
+never silently downgraded to a taskless operation. Unknown
+outcomes enter needs_reconciliation at the Operation layer and
+block replay of that operation only.
 
 P1: subtask tree (parent_task_id + delegation metadata:
 claimed_actor_id is agent self-report, auth_principal is the
@@ -14,23 +25,26 @@ timestamped hint only; the authoritative display never claims
 "thinking" or "stuck".
 
 Routes live under /protocol/* because /tasks/{id} already belongs
-to exec jobs. Write operations accept ``X-FastMesh-Task: <id>``
-header (preferred) or ``task_id`` in JSON body/query. Admission
-(0.10.30): strict mode rejects a write without a valid registered
-task BEFORE execution; audit mode allows it, records would_reject
-and auto-creates a one-shot "未登记操作" temp task (deprecation
-path for existing installs). Read-only calls, protocol task
-management and hook event ingestion (own ingest token) are exempt.
-There is no emergency bypass: a token holder registers a task
-like any agent — the token alone is not an owner bypass.
+to exec jobs. Write operations accept an OPTIONAL
+``X-FastMesh-Task: <id>`` header (or ``task_id`` in JSON
+body/query) plus an optional ``X-FastMesh-Intent`` statement for
+the bubble (absent = no penalty). Read-only calls, protocol task
+management and hook event ingestion (own ingest token) are exempt
+from operation recording. There is no emergency bypass: identity
+and capability checks apply to every token holder.
 
-Results are four separate dimensions, never one ambiguous done:
-transport (HTTP reached the handler), execution (the operation
-itself succeeded — a nonzero exec exit is failed even on HTTP
-200), verification (evidence effect_status), task (protocol task
-state after the call). Unconfirmed/violated/unknown outcomes enter
-needs_reconciliation; the task cannot complete until each pending
-execution is confirmed or voided.
+Results are separate dimensions, never one ambiguous done:
+transport, execution (a nonzero exec exit is failed even on HTTP
+200), verification (operation-level evidence; goal success is a
+separate dimension only an explicit task completion asserts),
+task (or "none" when taskless), operation. Verification category
+is one of success / failed / unknown /
+success_insufficient_verification / rejected: a click that was
+sent but has no semantic postcondition is the insufficient
+category, NOT a claimed confirmation and NOT reconciliation.
+Unconfirmed/violated/unknown outcomes enter
+needs_reconciliation on the Operation; a linked task cannot
+complete until resolved, but other operations proceed.
 
 Persistence: one JSON file in the data dir (same pattern as
 gui-ops.json). Metadata is durable; summaries are sanitized and
@@ -40,6 +54,7 @@ non-terminal tasks become ``stale``.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -69,6 +84,13 @@ EFFECT_STATUSES = ("confirmed", "not_confirmed", "violated",
                    "unknown", "not_requested")
 MAX_TASKS = 300
 MAX_EXECUTIONS_PER_TASK = 500
+MAX_OPERATIONS = 2000
+# Session auto-grouping + intent carry window (display only,
+# never a Task, no authorization/lifecycle semantics).
+SESSION_IDLE_SECONDS = 1800.0
+VERIFICATION_CATEGORIES = ("success", "failed", "unknown",
+                           "success_insufficient_verification",
+                           "rejected")
 
 
 def _now() -> float:
@@ -99,6 +121,61 @@ def _recon_reason(ex: dict) -> str:
     if effect in ("not_confirmed", "violated", "unknown"):
         return f"verification {effect}"
     return f"execution {ex.get('outcome')}"
+
+
+def verification_category(outcome: str, evidence: dict | None) -> str:
+    """Operation-success four-state (+rejected), split from goal
+    success. Unknown effect -> reconciliation; insufficient
+    verification is its own honest category."""
+    effect = (evidence or {}).get("effect_status")
+    if outcome == "rejected":
+        return "rejected"
+    if outcome in ("unknown", "interrupted") or effect in (
+            "not_confirmed", "violated", "unknown"):
+        return "unknown"
+    if outcome in ("failed",):
+        return "failed"
+    if outcome in ("done", "detached", "running"):
+        if effect == "confirmed":
+            return "success"
+        return "success_insufficient_verification"
+    return "unknown"
+
+
+_OP_TITLES = [
+    ("/exec/stream", "执行命令（流式）"), ("/exec", "执行命令"),
+    ("/files/text-write", "写入文本文件"),
+    ("/files/upload-raw", "上传文件"),
+    ("/files/upload-archive", "上传并解压"),
+    ("/files/upload-session", "分片上传"),
+    ("/gui/click", "点击"), ("/gui/type", "输入文字"),
+    ("/gui/key", "按键"), ("/gui/move", "移动鼠标"),
+    ("/gui/scroll", "滚动"), ("/gui/drag", "拖拽"),
+    ("/gui/focus", "聚焦窗口"), ("/gui/launch", "启动程序"),
+    ("/gui/sequence", "桌面输入序列"),
+    ("/gui/window-close", "关闭窗口"),
+    ("/gui/window-action", "窗口操作"),
+    ("/gui/element/click", "点击元素"),
+    ("/gui/element/focus", "聚焦元素"),
+    ("/gui/clipboard", "写剪贴板"),
+    ("/gui/request-resume", "申请恢复操作"),
+    ("/system/process-kill", "结束进程"),
+    ("/events/adapters", "切换事件适配器"),
+    ("/screenshot", "截图"), ("/intent", "意图操作"),
+]
+
+
+def operation_title(kind: str, path: str = "",
+                    summary: str = "") -> str:
+    for prefix, title in _OP_TITLES:
+        if path.startswith(prefix):
+            return title
+    if summary and "intent " in summary:
+        return "意图操作"
+    return {"gui": "桌面操作", "exec": "执行命令",
+            "file": "文件操作", "process": "进程操作",
+            "config": "配置操作", "intent": "意图操作",
+            "screenshot": "截图"}.get(kind, "操作")
 
 
 def _claimed_mismatch(claimed: str, owner_agent_id: str,
@@ -144,11 +221,17 @@ def _pending_recon(task: dict) -> list[dict]:
 
 
 class ProtocolStore:
-    def __init__(self, data_dir=None, stale_seconds: float | None = None):
+    def __init__(self, data_dir=None, stale_seconds: float | None = None,
+                 restart_honesty: bool = True):
         self._dir = data_dir
         self.agent_store = agent_store
         self._lock = threading.RLock()
         self._tasks: dict[str, dict] = {}
+        self._operations: dict[str, dict] = {}
+        # Panel/read-only stores pass False: merely viewing the
+        # timeline must not stale tasks or unknown-ify operations
+        # that the service process is still running.
+        self._restart_honesty = restart_honesty
         self._loaded = False
         self._mtime = None
         self.stale_seconds = stale_seconds if stale_seconds is not None \
@@ -171,19 +254,45 @@ class ProtocolStore:
         self._loaded = True
         self._mtime = mtime
         self._tasks = {}
+        self._operations = {}
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except Exception:
             return
-        tasks = raw.get("tasks") if isinstance(raw, dict) else None
-        if not isinstance(tasks, dict):
+        if not isinstance(raw, dict):
             return
+        tasks = raw.get("tasks")
+        operations = raw.get("operations")
         changed = False
+        if isinstance(operations, dict):
+            for oid, op in operations.items():
+                if not isinstance(op, dict):
+                    continue
+                if self._restart_honesty and \
+                        op.get("status") == "running" and \
+                        op.get("outcome") == "running":
+                    # Service died mid-operation: unknown, needs
+                    # reconciliation at the Operation layer.
+                    op["status"] = op["outcome"] = "unknown"
+                    op["finished_at"] = op.get("finished_at") or _now()
+                    op["verification_category"] = "unknown"
+                    changed = True
+                if _needs_recon(op) and not op.get("reconciliation"):
+                    op["reconciliation"] = {
+                        "state": "needed",
+                        "reason": _recon_reason(op)}
+                    changed = True
+                self._operations[oid] = op
+        if not isinstance(tasks, dict):
+            if changed:
+                self._save_locked()
+            return
         for tid, task in tasks.items():
             if not isinstance(task, dict):
                 continue
             for ex in task.get("executions", []):
-                if ex.get("outcome") == "running":
+                if self._restart_honesty and \
+                        ex.get("outcome") == "running":
                     ex["outcome"] = "unknown"
                     ex["finished_at"] = ex.get("finished_at") or _now()
                     changed = True
@@ -192,44 +301,66 @@ class ProtocolStore:
                         "state": "needed",
                         "reason": _recon_reason(ex)}
                     changed = True
-            if task.get("status") not in TERMINAL \
+            if self._restart_honesty and \
+                    task.get("status") not in TERMINAL \
                     and task.get("status") != "offered":
                 if _pending_recon(task):
                     task["status"] = "needs_reconciliation"
                 else:
-                    # Service restarted: we cannot prove the agent
-                    # is still on it. Stale, not offline/failed.
+                    # Restarted: cannot prove the agent is still
+                    # on it. Stale only — never auto-completed.
                     task["status"] = "stale"
                 changed = True
             self._tasks[tid] = task
         if changed:
             self._save_locked()
 
-    def _save_locked(self) -> None:
+    def _save_locked(self, strict: bool = False) -> None:
+        """Persist tasks+operations. strict=True (operation begin)
+        raises on failure: recording must not degrade into
+        execute-first-record-later."""
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps({"tasks": self._tasks},
-                                      ensure_ascii=False),
-                           encoding="utf-8")
+            tmp.write_text(json.dumps(
+                {"tasks": self._tasks,
+                 "operations": self._operations},
+                ensure_ascii=False), encoding="utf-8")
             tmp.replace(self._path)
             try:
                 self._mtime = self._path.stat().st_mtime
             except Exception:
                 pass
         except Exception:
+            if strict:
+                raise
             logger.exception("protocol: failed to persist")
 
     def _prune_locked(self) -> None:
-        if len(self._tasks) <= MAX_TASKS:
-            return
-        ordered = sorted(self._tasks.values(),
-                         key=lambda t: t.get("updated_at") or 0)
-        for task in ordered:
-            if len(self._tasks) <= MAX_TASKS:
-                break
-            if task.get("status") in TERMINAL or task.get("temporary"):
-                self._tasks.pop(task["id"], None)
+        if len(self._tasks) > MAX_TASKS:
+            ordered = sorted(self._tasks.values(),
+                             key=lambda t: t.get("updated_at") or 0)
+            for task in ordered:
+                if len(self._tasks) <= MAX_TASKS:
+                    break
+                if task.get("status") in TERMINAL or \
+                        task.get("temporary"):
+                    self._tasks.pop(task["id"], None)
+        if len(self._operations) > MAX_OPERATIONS:
+            ordered = sorted(
+                self._operations.values(),
+                key=lambda o: o.get("started_at") or 0)
+            for op in ordered:
+                if len(self._operations) <= MAX_OPERATIONS:
+                    break
+                # Never prune running or pending-reconciliation
+                # operations: they still block replay/completion.
+                if op.get("status") == "running":
+                    continue
+                if (op.get("reconciliation") or {}).get(
+                        "state") == "needed":
+                    continue
+                self._operations.pop(op["id"], None)
 
     # ---------------------------------------------------------- tasks
     def create_task(self, title: str, *, temporary: bool = False,
@@ -345,6 +476,48 @@ class ProtocolStore:
                         and task.get("status") not in TERMINAL
                         and task.get("status") != "offered")
 
+    def validate_task_for_write(self, task_id: str | None,
+                                identity) -> dict | None:
+        """Optional-task admission (0.10.38). No task_id = taskless
+        operation, allowed. An explicit task_id is NEVER downgraded:
+        nonexistent 404, another agent's 403, terminal/offered 409.
+        Returns the raw task or None."""
+        if not task_id:
+            return None
+        with self._lock:
+            self._ensure_loaded()
+            task = self._tasks.get(task_id)
+            if task is None or task.get("temporary"):
+                raise HTTPException(404, detail={
+                    "ok": False, "code": "TASK_NOT_FOUND",
+                    "message": "task_id does not exist",
+                    "task_id": task_id, "do_not_retry": True,
+                    "instruction": "带错了 task_id，服务端不会把它"
+                        "降级成无任务操作。去掉 task_id 直接做"
+                        "（服务端自动记 Operation），或先显式"
+                        "登记任务再带正确的 id。"})
+            if identity is not None and \
+                    task_owner(task) != identity.agent_id:
+                raise task_not_owned_error(task, identity,
+                                           store=self.agent_store)
+            if task.get("status") == "offered":
+                raise HTTPException(409, detail={
+                    "ok": False, "code": "DELEGATION_NOT_ACCEPTED",
+                    "message": "offered delegation not accepted yet",
+                    "task_id": task_id, "do_not_retry": True,
+                    "instruction": "先接受委派再推进这个子任务；"
+                        "不要绕过接受直接写。"})
+            if task.get("status") in TERMINAL:
+                raise HTTPException(409, detail={
+                    "ok": False, "code": "TASK_TERMINAL",
+                    "message": "task already finished",
+                    "task_id": task_id,
+                    "task_status": task.get("status"),
+                    "do_not_retry": True,
+                    "instruction": "任务已收尾，不能再挂操作。"
+                        "去掉 task_id 直接做，或登记新任务。"})
+            return task
+
     def task_owner_id(self, task_id: str | None) -> str | None:
         if not task_id:
             return None
@@ -428,10 +601,69 @@ class ProtocolStore:
             self._save_locked()
             return self._public(task, full=True)
 
+    def reconcile_operation(self, operation_id: str, action: str,
+                            note: str = "",
+                            identity=None) -> dict | None:
+        """Confirm/void one pending operation (taskless or linked).
+        Also resolves legacy task executions by id. Owner agent
+        only when identity is given (panel passes None)."""
+        if action not in ("confirm", "void"):
+            raise HTTPException(400, "action must be confirm or void")
+        with self._lock:
+            self._ensure_loaded()
+            op = self._operations.get(operation_id)
+            if op is not None:
+                if identity is not None and \
+                        op.get("agent_id") != identity.agent_id:
+                    raise HTTPException(403, detail={
+                        "ok": False, "code": "OPERATION_NOT_OWNED",
+                        "message": "operation belongs to another agent",
+                        "operation_id": operation_id,
+                        "do_not_retry": True})
+                op["reconciliation"] = {
+                    "state": "confirmed" if action == "confirm"
+                             else "voided",
+                    "reason": (op.get("reconciliation") or {})
+                              .get("reason", ""),
+                    "note": sanitize_text(note),
+                    "resolved_at": _now(),
+                }
+                self._sync_task_execution_locked(op)
+                self._save_locked()
+                return self._public_operation(op)
+            # Legacy execution nested in a task (pre-0.10.38 data).
+            for task in self._tasks.values():
+                target = next(
+                    (ex for ex in task.get("executions", [])
+                     if ex.get("id") == operation_id), None)
+                if target is None:
+                    continue
+                if identity is not None and \
+                        task_owner(task) != identity.agent_id:
+                    raise task_not_owned_error(
+                        task, identity, store=self.agent_store)
+                target["reconciliation"] = {
+                    "state": "confirmed" if action == "confirm"
+                             else "voided",
+                    "reason": (target.get("reconciliation") or {})
+                              .get("reason", ""),
+                    "note": sanitize_text(note),
+                    "resolved_at": _now(),
+                }
+                if not _pending_recon(task) and task.get(
+                        "status") == "needs_reconciliation":
+                    task["status"] = "active"
+                task["updated_at"] = task["last_activity_at"] = _now()
+                self._save_locked()
+                return {**target, "task_id": task["id"],
+                        "operation_id": target["id"]}
+            return None
+
     def reconcile(self, task_id: str, execution_id: str,
                   action: str, note: str = "") -> dict | None:
-        """Confirm (effect happened) or void (did not / superseded)
-        a pending execution. Only then may the task complete."""
+        """Task-scoped reconcile (compat): resolves the operation,
+        returns the task. Completion stays blocked until none
+        pending on that task."""
         if action not in ("confirm", "void"):
             raise HTTPException(400, "action must be confirm or void")
         with self._lock:
@@ -439,25 +671,16 @@ class ProtocolStore:
             task = self._tasks.get(task_id)
             if task is None:
                 return None
-            target = next((ex for ex in task.get("executions", [])
-                           if ex.get("id") == execution_id), None)
-            if target is None:
+            known = execution_id in self._operations or any(
+                ex.get("id") == execution_id
+                for ex in task.get("executions", []))
+            if not known:
                 raise HTTPException(404, "execution not found")
-            target["reconciliation"] = {
-                "state": "confirmed" if action == "confirm"
-                         else "voided",
-                "reason": (target.get("reconciliation") or {})
-                          .get("reason", ""),
-                "note": sanitize_text(note),
-                "resolved_at": _now(),
-            }
-            if not _pending_recon(task) and \
-                    task.get("status") == "needs_reconciliation":
-                task["status"] = "active"
-            task["updated_at"] = _now()
-            task["last_activity_at"] = _now()
-            self._save_locked()
-            return self._public(task, full=True)
+        self.reconcile_operation(execution_id, action, note)
+        with self._lock:
+            self._ensure_loaded()
+            task = self._tasks.get(task_id)
+            return self._public(task, full=True) if task else None
 
     def update_task(self, task_id: str, *, status: str | None = None,
                     activity_note: str | None = None,
@@ -495,14 +718,22 @@ class ProtocolStore:
                 if status not in TASK_STATUSES:
                     raise HTTPException(
                         400, f"status must be one of {TASK_STATUSES}")
-                if status == "completed" and _pending_recon(task):
+                pending_ids = [ex["id"]
+                               for ex in _pending_recon(task)]
+                pending_ids += [
+                    op["id"] for op in self._operations.values()
+                    if op.get("task_id") == task_id
+                    and (op.get("reconciliation") or {}).get(
+                        "state") == "needed"
+                    and op["id"] not in pending_ids]
+                if status == "completed" and pending_ids:
                     raise HTTPException(409, detail={
                         "ok": False,
                         "code": "RECONCILIATION_REQUIRED",
-                        "message": "task has executions needing "
+                        "message": "task has operations needing "
                                    "reconciliation",
-                        "pending_execution_ids": [
-                            ex["id"] for ex in _pending_recon(task)],
+                        "pending_execution_ids": pending_ids,
+                        "pending_operation_ids": pending_ids,
                         "instruction": "先核对每条待确认执行：POST "
                             "/protocol/tasks/{id}/reconcile "
                             "{execution_id, action: confirm|void}，"
@@ -516,9 +747,9 @@ class ProtocolStore:
             task["updated_at"] = now
             task["last_activity_at"] = now
             self._save_locked()
-            if task.get("status") in TERMINAL:
-                gui_lease.release(reason="task_finished",
-                                  task_id=task_id)
+            # GUI lease binds actor+instance, not Task (0.10.38):
+            # finishing a task does not release the lease; idle
+            # timeout / explicit release / takeover do.
             return self._public(task, full=True)
 
     def _refresh_stale_locked(self, task: dict) -> None:
@@ -532,7 +763,241 @@ class ProtocolStore:
             task["status"] = "stale"
             self._save_locked()
 
-    # ------------------------------------------------------ executions
+    # ------------------------------------------------------ operations
+    def _session_for_locked(self, agent_id: str,
+                            instance_id: str, now: float) -> str:
+        """Display-only auto-grouping: same agent+instance with
+        <30min idle gap shares a session_id. Never a Task."""
+        latest = None
+        for op in self._operations.values():
+            if op.get("agent_id") == agent_id and \
+                    (op.get("instance_id") or "") == \
+                    (instance_id or ""):
+                if latest is None or (op.get("started_at") or 0) > \
+                        (latest.get("started_at") or 0):
+                    latest = op
+        if latest is not None and now - \
+                (latest.get("finished_at")
+                 or latest.get("started_at") or 0) \
+                <= SESSION_IDLE_SECONDS and \
+                latest.get("session_id"):
+            return latest["session_id"]
+        return uuid.uuid4().hex[:16]
+
+    def begin_operation(self, task_id: str | None, *, kind: str,
+                        summary: str, method: str = "",
+                        path: str = "", agent_id: str | None = None,
+                        instance_id: str = "", intent: str = "",
+                        request_id: str | None = None,
+                        fingerprint: str = "",
+                        started_at: float | None = None,
+                        operation: dict | None = None,
+                        title: str = "") -> dict:
+        """Create+persist the Operation BEFORE execution. Raises
+        on persistence failure — caller must not execute."""
+        with self._lock:
+            self._ensure_loaded()
+            task = self._tasks.get(task_id) if task_id else None
+            now = started_at or _now()
+            agent = agent_id or (task_owner(task) if task
+                                 else LEGACY_ID)
+            op = {
+                "id": uuid.uuid4().hex[:16],
+                "operation_id": None,  # filled below (== id)
+                "task_id": task["id"] if task else None,
+                "kind": sanitize_text(kind, 40),
+                "title": sanitize_text(
+                    title or operation_title(kind, path, summary),
+                    80),
+                "summary": sanitize_text(summary),
+                "method": sanitize_text(method, 10),
+                "path": sanitize_text(path, 200),
+                "status": "running", "outcome": "running",
+                "started_at": now, "finished_at": None,
+                "duration_ms": None,
+                "request_id": request_id,
+                "fingerprint": fingerprint or "",
+                "retries": 0,
+                "evidence": {"effect_status": "not_requested"},
+                "verification_category":
+                    "success_insufficient_verification",
+                "goal_status": "not_assessed",
+                "agent_id": agent,
+                "instance_id": sanitize_text(instance_id, 64),
+                "intent": sanitize_text(intent, 200),
+                "session_id": self._session_for_locked(
+                    agent, sanitize_text(instance_id, 64), now),
+                "would_reject": False,
+                "rejected_unregistered": False,
+            }
+            op["operation_id"] = op["id"]
+            if operation is not None:
+                op["operation"] = operation
+            self._operations[op["id"]] = op
+            self._prune_locked()
+            try:
+                self._save_locked(strict=True)
+            except Exception:
+                self._operations.pop(op["id"], None)
+                raise
+            return dict(op)
+
+    def finish_operation(self, operation_id: str, *,
+                         outcome: str = "done",
+                         evidence: dict | None = None,
+                         transport: str = "ok",
+                         finished_at: float | None = None,
+                         summary: str | None = None,
+                         request_id: str | None = None,
+                         recon: bool = True,
+                         would_reject: bool = False,
+                         rejected_unregistered: bool = False,
+                         operation: dict | None = None) -> dict:
+        with self._lock:
+            self._ensure_loaded()
+            op = self._operations.get(operation_id)
+            if op is None:
+                raise KeyError(operation_id)
+            now = finished_at or _now()
+            op["outcome"] = outcome
+            op["status"] = outcome
+            op["finished_at"] = now
+            op["duration_ms"] = int(max(
+                0.0, now - (op.get("started_at") or now)) * 1000)
+            if summary:
+                op["summary"] = sanitize_text(summary)
+            if request_id:
+                op["request_id"] = request_id
+            if operation is not None:
+                op["operation"] = operation
+            op["would_reject"] = bool(would_reject)
+            op["rejected_unregistered"] = bool(rejected_unregistered)
+            ev = evidence or {"effect_status": "not_requested"}
+            # Split operation vs goal verification in evidence too.
+            ev = {**ev, "scope": ev.get("scope", "operation"),
+                  "goal_status": "not_assessed"}
+            op["evidence"] = ev
+            op["verification_category"] = verification_category(
+                outcome, ev)
+            if recon and _needs_recon(op):
+                op["reconciliation"] = {
+                    "state": "needed", "reason": _recon_reason(op)}
+            elif (op.get("reconciliation") or {}).get(
+                    "state") == "needed" and not _needs_recon(op):
+                op.pop("reconciliation", None)
+            self._sync_task_execution_locked(op)
+            task = self._tasks.get(op.get("task_id") or "")
+            op["result"] = {
+                "transport": transport,
+                "execution": outcome,
+                "verification": ev.get("effect_status",
+                                       "not_requested"),
+                "verification_category":
+                    op["verification_category"],
+                "goal": "not_assessed",
+                "task": task["status"] if task else "none",
+                "operation": op["status"],
+            }
+            # Re-sync so the task copy carries result too.
+            self._sync_task_execution_locked(op, touch=False)
+            self._prune_locked()
+            self._save_locked()
+            return {**op, "task_title":
+                    task["title"] if task else ""}
+
+    def _sync_task_execution_locked(self, op: dict,
+                                    touch: bool = True) -> None:
+        """Mirror the operation into its explicit task (same id)
+        so task views/completion blocking keep working. Taskless
+        operations touch no task — none is auto-created."""
+        task = self._tasks.get(op.get("task_id") or "")
+        if task is None:
+            return
+        entry = {k: op.get(k) for k in (
+            "id", "operation_id", "task_id", "kind", "title",
+            "summary", "method", "path", "status", "outcome",
+            "started_at", "finished_at", "duration_ms",
+            "request_id", "retries", "evidence",
+            "verification_category", "goal_status", "agent_id",
+            "instance_id", "intent", "session_id", "would_reject",
+            "rejected_unregistered", "reconciliation", "result",
+            "operation") if op.get(k) is not None}
+        executions = task.setdefault("executions", [])
+        for i, ex in enumerate(executions):
+            if ex.get("id") == op["id"]:
+                executions[i] = entry
+                break
+        else:
+            executions.append(entry)
+        del executions[:-MAX_EXECUTIONS_PER_TASK]
+        if not touch:
+            return
+        now = _now()
+        task["updated_at"] = now
+        task["last_activity_at"] = now
+        if _pending_recon(task) and task["status"] not in (
+                "cancelled", "failed"):
+            task["status"] = "needs_reconciliation"
+        elif task["status"] in ("registered", "stale"):
+            task["status"] = "active"
+        elif task["status"] == "needs_reconciliation" and \
+                not _pending_recon(task):
+            task["status"] = "active"
+
+    def discard_operation(self, operation_id: str) -> None:
+        """Remove a just-begun operation (idempotent dedupe: the
+        replay was not a new execution)."""
+        with self._lock:
+            self._ensure_loaded()
+            self._operations.pop(operation_id, None)
+            self._save_locked()
+
+    def find_operation_by_request(self, agent_id: str,
+                                  request_id: str | None
+                                  ) -> dict | None:
+        if not request_id:
+            return None
+        with self._lock:
+            self._ensure_loaded()
+            for op in sorted(self._operations.values(),
+                             key=lambda o: o.get("started_at")
+                             or 0, reverse=True):
+                if op.get("agent_id") == agent_id and \
+                        op.get("request_id") == request_id:
+                    return self._public_operation(op)
+            return None
+
+    def pending_replay(self, agent_id: str,
+                       request_id: str | None,
+                       fingerprint: str = "",
+                       dedupe_route: bool = False) -> dict | None:
+        """A pending-reconciliation operation blocks replay of
+        ITSELF (identical fingerprint, same agent) — never the
+        agent's other work. On idempotency-dedupe routes, a replay
+        carrying the SAME request_id is exempt: the handler
+        returns the original outcome without re-executing, which
+        is the safe path, not a blind replay."""
+        with self._lock:
+            self._ensure_loaded()
+            for op in self._operations.values():
+                if op.get("agent_id") != agent_id:
+                    continue
+                if (op.get("reconciliation") or {}).get(
+                        "state") != "needed":
+                    continue
+                if request_id and \
+                        op.get("request_id") == request_id:
+                    if dedupe_route:
+                        continue
+                    return self._public_operation(op)
+                if fingerprint and \
+                        op.get("fingerprint") == fingerprint:
+                    if dedupe_route and request_id and \
+                            op.get("request_id") == request_id:
+                        continue
+                    return self._public_operation(op)
+            return None
+
     def record_execution(self, task_id: str | None, *, kind: str,
                          summary: str, outcome: str = "done",
                          started_at: float | None = None,
@@ -546,89 +1011,236 @@ class ProtocolStore:
                          operation: dict | None = None,
                          recon: bool = True,
                          agent_id: str | None = None,
-                         instance_id: str = "") -> dict:
-        """Attach an execution; auto-create temp task if unregistered
-        (audit mode only — strict rejects before execution).
+                         instance_id: str = "",
+                         intent: str = "", method: str = "",
+                         path: str = "",
+                         fingerprint: str = "") -> dict:
+        """Compat one-shot record = begin+finish Operation. No
+        temp task is auto-created (0.10.38)."""
+        op = self.begin_operation(
+            task_id, kind=kind, summary=summary, method=method,
+            path=path, agent_id=agent_id, instance_id=instance_id,
+            intent=intent, request_id=request_id,
+            fingerprint=fingerprint, started_at=started_at,
+            operation=operation)
+        return self.finish_operation(
+            op["id"], outcome=outcome, evidence=evidence,
+            transport=transport, finished_at=finished_at,
+            recon=recon, would_reject=would_reject,
+            rejected_unregistered=rejected_unregistered)
 
-        ``outcome`` is the execution dimension. The stored result
-        keeps transport/execution/verification/task separate."""
+    def _public_operation(self, op: dict) -> dict:
+        out = dict(op)
+        out["operation_id"] = op["id"]
+        out["owner_agent_id"] = op.get("agent_id")
+        out["owner_display_name"] = self.agent_store.display_name(
+            op.get("agent_id") or LEGACY_ID)
+        if op.get("agent_id") == LEGACY_ID:
+            out["owner_display_name"] = "旧 Token"
+        task = self._tasks.get(op.get("task_id") or "")
+        out["task_title"] = task["title"] if task else ""
+        out["started_at_iso"] = _iso(op.get("started_at"))
+        out["finished_at_iso"] = _iso(op.get("finished_at"))
+        out["age_seconds"] = round(max(
+            0.0, _now() - (op.get("finished_at")
+                           or op.get("started_at") or _now())), 1)
+        return out
+
+    def list_operations(self, limit: int = 100,
+                        agent_id: str | None = None,
+                        status: str | None = None,
+                        session_id: str | None = None) -> list[dict]:
         with self._lock:
             self._ensure_loaded()
-            task = self._tasks.get(task_id) if task_id else None
-            if task is None:
-                created = self.create_task(
-                    "未登记操作", temporary=True,
-                    owner_agent_id=agent_id or LEGACY_ID)
-                task = self._tasks[created["id"]]
+            ops = sorted(self._operations.values(),
+                         key=lambda o: o.get("started_at") or 0,
+                         reverse=True)
+            out = []
+            for op in ops:
+                if agent_id and op.get("agent_id") != agent_id:
+                    continue
+                if status and op.get("status") != status:
+                    continue
+                if session_id and \
+                        op.get("session_id") != session_id:
+                    continue
+                out.append(self._public_operation(op))
+                if len(out) >= max(1, min(500, limit)):
+                    break
+            return out
+
+    def get_operation(self, operation_id: str) -> dict | None:
+        with self._lock:
+            self._ensure_loaded()
+            op = self._operations.get(operation_id)
+            return self._public_operation(op) if op else None
+
+    def derived_activity(self, agent_id: str | None = None
+                         ) -> dict | None:
+        """Provable activity from executions only: running /
+        recent / waiting-reconciliation / stale / failed. Never
+        "thinking". Optional intent is carried per agent+instance
+        for the session window; absent intent is fine."""
+        with self._lock:
+            self._ensure_loaded()
+            ops = [o for o in self._operations.values()
+                   if agent_id is None
+                   or o.get("agent_id") == agent_id]
+            if not ops:
+                return None
+            op = max(ops, key=lambda o: o.get("started_at") or 0)
             now = _now()
-            started = started_at or now
-            finished = finished_at or now
-            evidence = evidence or {"effect_status": "not_requested"}
-            ex = {
-                "id": uuid.uuid4().hex[:16],
-                "task_id": task["id"],
-                "kind": sanitize_text(kind, 40),
-                "summary": sanitize_text(summary),
-                "outcome": outcome,
-                "started_at": started, "finished_at": finished,
-                "duration_ms": int(max(0.0, finished - started) * 1000),
-                "request_id": request_id,
-                "retries": int(retries),
-                "evidence": evidence,
-                "would_reject": bool(would_reject),
-                "rejected_unregistered": bool(rejected_unregistered),
-                "agent_id": agent_id or task_owner(task),
-                # Log/timeline only (0.10.37): distinguishes
-                # instances of one agent; never authorization.
-                "instance_id": sanitize_text(instance_id, 64),
+            age = max(0.0, now - (op.get("finished_at")
+                                  or op.get("started_at") or now))
+            pending = [o for o in ops
+                       if (o.get("reconciliation") or {}).get(
+                           "state") == "needed"]
+            if pending and op.get("id") not in [
+                    o["id"] for o in pending]:
+                # Waiting-reconciliation outranks a newer success
+                # only in the count; phrase stays about latest.
+                pass
+            if op.get("status") == "running":
+                stale = now - (op.get("started_at") or now) > \
+                    self.stale_seconds
+                phrase = "状态陈旧" if stale else "正在执行"
+                state = "stale" if stale else "running"
+            elif (op.get("reconciliation") or {}).get(
+                    "state") == "needed":
+                phrase, state = "等待核对", "needs_reconciliation"
+            elif op.get("status") == "failed":
+                phrase, state = "最近操作失败", "failed"
+            elif op.get("status") == "rejected":
+                phrase, state = "最近操作被拒", "rejected"
+            elif age > SESSION_IDLE_SECONDS:
+                phrase, state = "状态陈旧", "stale"
+            else:
+                phrase, state = "最近执行", "recent"
+            intent = op.get("intent") or ""
+            if not intent:
+                for other in sorted(
+                        ops, key=lambda o: o.get("started_at")
+                        or 0, reverse=True):
+                    if other.get("instance_id") == \
+                            op.get("instance_id") and \
+                            other.get("intent") and now - \
+                            (other.get("started_at") or 0) \
+                            <= SESSION_IDLE_SECONDS:
+                        intent = other["intent"]
+                        break
+            task = self._tasks.get(op.get("task_id") or "")
+            return {
+                "agent_id": op.get("agent_id"),
+                "display_name": self.agent_store.display_name(
+                    op.get("agent_id") or LEGACY_ID),
+                "operation_id": op["id"],
+                "title": op.get("title") or "操作",
+                "intent": intent,
+                "state": state, "phrase": phrase,
+                "status": op.get("status"),
+                "verification_category":
+                    op.get("verification_category"),
+                "age_seconds": round(age, 1),
+                "session_id": op.get("session_id"),
+                "instance_id": op.get("instance_id", ""),
+                "task_id": op.get("task_id"),
+                "task_title": task["title"] if task else "",
+                "requires_gui": bool(task and
+                                     task.get("requires_gui")),
+                "pending_reconciliation": len(pending),
+                "source": "derived-from-operations",
             }
-            if operation is not None:
-                # Intent-lane Operation record (0.10.32): explicit
-                # task management, implicit operation registration.
-                ex["operation"] = operation
-            if recon and _needs_recon(ex):
-                ex["reconciliation"] = {"state": "needed",
-                                        "reason": _recon_reason(ex)}
-            task["executions"].append(ex)
-            del task["executions"][:-MAX_EXECUTIONS_PER_TASK]
-            task["updated_at"] = now
-            task["last_activity_at"] = now
-            if _pending_recon(task) and \
-                    task["status"] not in ("cancelled", "failed"):
-                # Even a completed task reopens: an unconfirmed
-                # effect must not hide behind a clean completion.
-                task["status"] = "needs_reconciliation"
-            elif task["status"] in ("registered", "stale"):
-                task["status"] = "active"
-            if task.get("temporary") and outcome != "running" and \
-                    not _pending_recon(task):
-                task["status"] = "completed" if outcome == "done" \
-                    else "failed"
-            ex["result"] = {
-                "transport": transport,
-                "execution": outcome,
-                "verification": evidence.get("effect_status",
-                                             "not_requested"),
-                "task": task["status"],
-            }
-            self._prune_locked()
-            self._save_locked()
-            return {**ex, "task_title": task["title"]}
+
+    def activity_list(self) -> list[dict]:
+        with self._lock:
+            self._ensure_loaded()
+            agents = sorted({o.get("agent_id")
+                             for o in self._operations.values()
+                             if o.get("agent_id")})
+        return [a for a in (self.derived_activity(x)
+                            for x in agents) if a]
+
+    def sessions(self, limit: int = 50) -> list[dict]:
+        """Auto-grouped operation sessions, display/search only.
+        Explicitly not Tasks: no lifecycle, no authorization."""
+        with self._lock:
+            self._ensure_loaded()
+            groups: dict[str, list[dict]] = {}
+            for op in self._operations.values():
+                groups.setdefault(op.get("session_id") or "",
+                                  []).append(op)
+            out = []
+            for sid, ops in groups.items():
+                if not sid:
+                    continue
+                ops.sort(key=lambda o: o.get("started_at") or 0)
+                first, last = ops[0], ops[-1]
+                out.append({
+                    "session_id": sid, "is_task": False,
+                    "label": "自动分组（非任务）",
+                    "agent_id": last.get("agent_id"),
+                    "display_name": self.agent_store.display_name(
+                        last.get("agent_id") or LEGACY_ID),
+                    "instance_id": last.get("instance_id", ""),
+                    "operation_count": len(ops),
+                    "operation_ids": [o["id"] for o in ops],
+                    "started_at": _iso(first.get("started_at")),
+                    "last_activity_at": _iso(
+                        last.get("finished_at")
+                        or last.get("started_at")),
+                    "intent": next(
+                        (o["intent"] for o in reversed(ops)
+                         if o.get("intent")), ""),
+                    "pending_reconciliation": len([
+                        o for o in ops
+                        if (o.get("reconciliation") or {}).get(
+                            "state") == "needed"]),
+                })
+            out.sort(key=lambda g: g["last_activity_at"] or "",
+                     reverse=True)
+            return out[:max(1, min(200, limit))]
 
     def timeline(self, limit: int = 100) -> list[dict]:
+        """Operations (taskless + task-linked) merged with legacy
+        task executions, newest first, deduped by id."""
         with self._lock:
             self._ensure_loaded()
             rows = []
+            seen = set()
+            for op in self._operations.values():
+                task = self._tasks.get(op.get("task_id") or "")
+                if task:
+                    self._refresh_stale_locked(task)
+                row = self._public_operation(op)
+                row.update({
+                    "task_status": task["status"] if task else None,
+                    "parent_task_id":
+                        task.get("parent_task_id") if task else None,
+                    "depth": int(task.get("depth") or 0)
+                             if task else 0,
+                    "claimed_actor_id":
+                        task.get("claimed_actor_id", "")
+                        if task else "",
+                    "requires_gui": bool(task and
+                                         task.get("requires_gui")),
+                })
+                rows.append(row)
+                seen.add(op["id"])
             for task in self._tasks.values():
                 self._refresh_stale_locked(task)
                 for ex in task.get("executions", []):
-                    rows.append({**ex, "task_title": task["title"],
+                    if ex.get("id") in seen:
+                        continue
+                    rows.append({**ex, "operation_id": ex.get("id"),
+                                 "task_title": task["title"],
                                  "task_status": task["status"],
                                  "parent_task_id":
                                      task.get("parent_task_id"),
-                                 "depth": int(task.get("depth") or 0),
+                                 "depth": int(task.get("depth")
+                                              or 0),
                                  "claimed_actor_id":
-                                     task.get("claimed_actor_id", ""),
+                                     task.get("claimed_actor_id",
+                                              ""),
                                  "owner_agent_id": task_owner(task),
                                  "owner_display_name":
                                      self.agent_store.display_name(
@@ -663,7 +1275,10 @@ class ProtocolStore:
                     "rejected_unregistered": 0, "would_reject": 0,
                     "instances": []})
 
-            totals = {"executions": 0, "rejected_unregistered": 0,
+            totals = {"executions": 0, "operations": 0,
+                      "taskless_operations": 0,
+                      "success_insufficient_verification": 0,
+                      "rejected_unregistered": 0,
                       "would_reject": 0, "failed": 0,
                       "unconfirmed": 0, "pending_reconciliation": 0,
                       "screenshots": 0, "intent_operations": 0,
@@ -745,6 +1360,57 @@ class ProtocolStore:
                     row["pending_reconciliation"]
                 if row["executions"]:
                     per_task[task["id"]] = row
+            # Taskless operations are not in any task's executions:
+            # count them (and category totals) here, once.
+            for op in self._operations.values():
+                totals["operations"] += 1
+                if op.get("verification_category") == \
+                        "success_insufficient_verification":
+                    totals["success_insufficient_verification"] += 1
+                if op.get("task_id"):
+                    continue
+                totals["taskless_operations"] += 1
+                totals["executions"] += 1
+                erow = agent_row(op.get("agent_id") or LEGACY_ID)
+                erow["executions"] += 1
+                erow["operations"] = erow.get("operations", 0) + 1
+                erow["taskless_operations"] = \
+                    erow.get("taskless_operations", 0) + 1
+                if (op.get("reconciliation") or {}).get(
+                        "state") == "needed":
+                    totals["pending_reconciliation"] += 1
+                    erow["pending_reconciliation"] += 1
+                if op.get("outcome") == "failed":
+                    totals["failed"] += 1
+                    erow["failed"] += 1
+                if op.get("rejected_unregistered"):
+                    totals["rejected_unregistered"] += 1
+                    erow["rejected_unregistered"] += 1
+                if op.get("would_reject"):
+                    totals["would_reject"] += 1
+                    erow["would_reject"] += 1
+                if (op.get("evidence") or {}).get(
+                        "effect_status") in (
+                        "not_confirmed", "violated", "unknown"):
+                    totals["unconfirmed"] += 1
+                    erow["unconfirmed"] += 1
+                if op.get("kind") == "screenshot":
+                    totals["screenshots"] += 1
+                    erow["screenshots"] += 1
+                _op = op.get("operation") or {}
+                if _op:
+                    totals["intent_operations"] += 1
+                    erow["intent_operations"] += 1
+                    _lane = str(_op.get("lane") or "").lower()
+                    if _lane in ("l1", "l2", "l3"):
+                        erow[f"intent_{_lane}"] += 1
+                    if _op.get("lane") == "L1":
+                        totals["intent_l1"] += 1
+                    if _op.get("lane") == "L3":
+                        totals["intent_l3"] += 1
+            for arow in per_agent.values():
+                arow.setdefault("operations", 0)
+                arow.setdefault("taskless_operations", 0)
             # Presence counters (lease time/conflicts) merge in:
             # still server-derived, still no scoring.
             for agent_id, arow in per_agent.items():
@@ -907,6 +1573,18 @@ def _instance_from_headers(hdrs: dict) -> str:
     return raw if _INSTANCE_RE.match(raw) else ""
 
 
+def intent_from_headers(hdrs: dict) -> str:
+    """Optional intent statement (bubble display only, no
+    admission/permission effect). SDK percent-encodes UTF-8."""
+    from urllib.parse import unquote
+    raw = hdrs.get("x-fastmesh-intent") or ""
+    try:
+        raw = unquote(raw)
+    except Exception:
+        pass
+    return sanitize_text(raw, 200)
+
+
 def _identity(request: Request):
     from .security import identity_from_request
     identity = identity_from_request(request)
@@ -917,12 +1595,12 @@ def _identity(request: Request):
 
 @router.post("/protocol/tasks", dependencies=AUTH)
 def create_task(req: TaskCreate, request: Request):
-    """Register a task before working; returns task with id.
-    Pass the id as X-FastMesh-Task on write calls. The task is
-    owned by the token's agent; other agents can read it but
-    cannot advance it (403 TASK_NOT_OWNED). A subtask's parent
-    must belong to the same agent (cross-agent delegation is a
-    later phase, not an implicit takeover)."""
+    """Explicitly register a Task (optional since 0.10.38: only
+    for delegation, long goals, owner-visible progress, or an
+    explicit completion condition). Ordinary writes need no task;
+    the server auto-records an Operation. When a task exists,
+    pass its id as X-FastMesh-Task. Owned by the token's agent;
+    other agents can read but not advance it (403)."""
     identity = _identity(request)
     if req.parent_task_id:
         store.owned_task(req.parent_task_id, identity)
@@ -998,10 +1676,69 @@ def reconcile_task(task_id: str, req: ReconcileRequest,
 
 @router.get("/protocol/admission", dependencies=AUTH)
 def admission_info():
-    """Current write-admission mode (strict/audit)."""
-    return {"ok": True, "admission_mode": settings.admission_mode,
-            "register": "POST /protocol/tasks {title}, then pass "
-                        "X-FastMesh-Task: <id> on writes"}
+    """Write admission (0.10.38): identity + identity-card
+    capability; registration is automated server-side (Operation
+    auto-created before execution). Task optional; wrong task_id
+    rejected, never downgraded. admission_mode is a legacy config
+    value kept for compatibility and no longer gates writes."""
+    return {"ok": True,
+            "admission": "identity_capability",
+            "task_required": False,
+            "operation_recording": "automatic-before-execution",
+            "admission_mode": settings.admission_mode,
+            "legacy_admission_mode": settings.admission_mode}
+
+
+@router.get("/protocol/operations", dependencies=AUTH)
+def list_operations(limit: int = 100, agent_id: str | None = None,
+                    status: str | None = None,
+                    session_id: str | None = None):
+    return {"ok": True, "operations": store.list_operations(
+        limit, agent_id=agent_id, status=status,
+        session_id=session_id)}
+
+
+@router.get("/protocol/operations/{operation_id}",
+            dependencies=AUTH)
+def get_operation(operation_id: str):
+    op = store.get_operation(operation_id)
+    if op is None:
+        raise HTTPException(404, "operation not found")
+    return {"ok": True, "operation": op}
+
+
+class OperationReconcileRequest(BaseModel):
+    action: str  # confirm | void
+    note: str = ""
+
+
+@router.post("/protocol/operations/{operation_id}/reconcile",
+             dependencies=AUTH)
+def reconcile_operation(operation_id: str,
+                        req: OperationReconcileRequest,
+                        request: Request):
+    """Resolve a pending-reconciliation operation after checking
+    reality. Unblocks replay of that operation (and completion
+    of a linked task); other work was never frozen."""
+    op = store.reconcile_operation(
+        operation_id, req.action, req.note,
+        identity=_identity(request))
+    if op is None:
+        raise HTTPException(404, "operation not found")
+    return {"ok": True, "operation": op}
+
+
+@router.get("/protocol/activity", dependencies=AUTH)
+def protocol_activity():
+    """Derived activity per agent (from operations only)."""
+    return {"ok": True, "activity": store.derived_activity(),
+            "agents": store.activity_list()}
+
+
+@router.get("/protocol/sessions", dependencies=AUTH)
+def protocol_sessions(limit: int = 50):
+    """Auto-grouped sessions: display/search only, not Tasks."""
+    return {"ok": True, "sessions": store.sessions(limit)}
 
 
 @router.get("/timeline", dependencies=AUTH)
@@ -1009,14 +1746,17 @@ def timeline(limit: int = 100):
     """Recent executions across tasks, newest first, with
     server-derived stats summary."""
     return {"ok": True, "executions": store.timeline(limit),
+            "operations": store.list_operations(limit),
+            "sessions": store.sessions(20),
+            "activity": store.derived_activity(),
             "stats": store.stats()}
 
 
 @router.get("/protocol/stats", dependencies=AUTH)
 def protocol_stats():
-    """Trusted server-derived counts (rejected unregistered,
-    failed, unconfirmed, screenshots per task). No agent
-    self-reported metrics, no scoring."""
+    """Trusted server-derived counts (operations, taskless
+    operations, failed, unconfirmed, pending reconciliation).
+    No agent self-reported metrics, no scoring."""
     return {"ok": True, "stats": store.stats()}
 
 
@@ -1039,8 +1779,15 @@ def agents_list(request: Request):
     """Registry + presence facts (last request, current task,
     lease holder). No hashes, no fake online state."""
     from .agents import agent_summaries
-    return {"ok": True,
-            **agent_summaries(tasks=store.list_tasks(100))}
+    out = agent_summaries(tasks=store.list_tasks(100))
+    for row in out.get("agents", []):
+        row["derived_activity"] = store.derived_activity(
+            row["agent_id"])
+    if isinstance(out.get("legacy"), dict):
+        out["legacy"]["derived_activity"] = \
+            store.derived_activity(LEGACY_ID)
+    out["activity"] = store.derived_activity()
+    return {"ok": True, **out}
 
 
 @router.get("/gui/lease", dependencies=AUTH)
@@ -1061,7 +1808,7 @@ def gui_lease_release(request: Request):
 
 
 # ------------------------------------------------- recording middleware
-# Write endpoints recorded on the timeline. Read-only exempt.
+# Controlled writes recorded as Operations. Read-only exempt.
 _WRITE_RULES = [
     (re.compile(r"^/gui/(click|type|key|move|scroll|drag|focus|launch|"
                 r"sequence|window-action|window-close|"
@@ -1078,18 +1825,23 @@ _WRITE_RULES = [
     (re.compile(r"^/events/adapters/[^/]+/(enable|disable)$"),
      "config"),
 ]
-# Exempt by classification (not writes against the desktop/host):
-# read-only GETs, /screenshot + /wait (observation), /protocol/*
-# (task management itself), /events/ingest (hook scripts with their
-# own ingest token — not agent writes; breaking it would kill the
-# listener feature, and it cannot act on the machine).
+# Exempt by classification: read-only GETs, /screenshot + /wait
+# (observation; screenshot still counted), /protocol/* (task/
+# operation management itself), /intent (records its own Operation
+# with lane semantics), /mailbox/* (coordination, owner-visible),
+# /events/ingest (hook scripts, own ingest token, cannot act).
 
-def _query_task(scope) -> str | None:
+def _query_param(scope, name: str) -> str | None:
     qs = scope.get("query_string", b"").decode("utf-8", "replace")
     for pair in qs.split("&"):
-        if pair.startswith("task_id="):
-            return pair[8:] or None
+        if pair.startswith(name + "="):
+            from urllib.parse import unquote_plus
+            return unquote_plus(pair[len(name) + 1:]) or None
     return None
+
+
+def _query_task(scope) -> str | None:
+    return _query_param(scope, "task_id")
 
 
 def _write_kind(method: str, path: str) -> str | None:
@@ -1126,33 +1878,145 @@ def _execution_outcome(status: int, payload) -> str:
     return "done"
 
 
-async def _capability_reject(send, identity, capability, path):
-    code = "READONLY_AGENT" if identity.readonly else \
-        "CAPABILITY_DENIED"
-    body = json.dumps({
-        "ok": False, "code": code,
-        "message": f"capability not granted: {capability}",
-        "capability": capability,
-        "agent_id": identity.agent_id, "do_not_retry": True,
-        "instruction": "你的身份卡没有勾选这项能力（"
-                       f"{capability}），服务端已在执行前拒绝。"
-                       "需要开通请主人在面板 Agent 页勾选，"
-                       "不要换接口绕过。",
-        "result": {"transport": "rejected",
-                   "execution": "rejected",
-                   "verification": "not_requested",
-                   "task": "unregistered"},
-    }, ensure_ascii=False).encode()
-    await send({"type": "http.response.start", "status": 403,
+def _default_evidence(kind: str, path: str, payload,
+                      body_json: dict | None, scope) -> dict:
+    """Server default verify templates (0.10.38): applied without
+    any agent declaration. Verifies OPERATION success only; goal
+    stays not_assessed. No semantic postcondition knowable ->
+    effect_status=insufficient (its own category, no recon)."""
+    payload = payload if isinstance(payload, dict) else {}
+    body_json = body_json or {}
+    insufficient = {"effect_status": "insufficient",
+                    "template": "none",
+                    "source": "default-template"}
+    try:
+        if path == "/files/text-write" or \
+                path.startswith("/files/upload-session/") and \
+                path.endswith("/complete"):
+            target = payload.get("path") or body_json.get("path")
+            expected = (payload.get("sha256") or "").lower()
+            if target and expected:
+                from pathlib import Path
+                data = Path(str(target)).read_bytes()
+                digest = hashlib.sha256(data).hexdigest()
+                return {
+                    "effect_status": "confirmed"
+                    if digest == expected else "violated",
+                    "template": "file_hash_readback",
+                    "condition": {"kind": "file_hash",
+                                  "path": str(target),
+                                  "sha256": expected},
+                    "observed": {"sha256": digest,
+                                 "size": len(data)},
+                    "source": "file", "freshness": "just_observed"}
+        if path == "/files/upload-raw":
+            target = _query_param(scope, "path") or payload.get("path")
+            size = payload.get("size")
+            if target and size is not None:
+                from pathlib import Path
+                actual = Path(str(target)).stat().st_size
+                return {
+                    "effect_status": "confirmed"
+                    if actual == size else "violated",
+                    "template": "file_size_readback",
+                    "observed": {"size": actual},
+                    "source": "file", "freshness": "just_observed"}
+        if path == "/files/upload-archive":
+            count = payload.get("count")
+            if count is not None:
+                return {"effect_status": "confirmed",
+                        "template": "archive_extracted_count",
+                        "observed": {"count": count},
+                        "source": "file",
+                        "freshness": "just_observed"}
+        if path.startswith("/files/upload-session"):
+            if payload.get("received_chunks") is not None or \
+                    payload.get("session_id"):
+                return {"effect_status": "confirmed",
+                        "template": "upload_session_state",
+                        "source": "file",
+                        "freshness": "just_observed"}
+        if path in ("/exec", "/exec/stream"):
+            if payload.get("returncode") is not None:
+                return {"effect_status": "confirmed",
+                        "template": "exec_exit_code",
+                        "observed": {
+                            "returncode": payload["returncode"]},
+                        "source": "process",
+                        "freshness": "just_observed"}
+            return {**insufficient, "template": "exec_exit_code",
+                    "observed": "no exit code yet (running/detached)"}
+        if path == "/system/process-kill":
+            pid = body_json.get("pid") or payload.get("pid")
+            if pid:
+                from .core import psutil
+                if psutil is not None:
+                    alive = psutil.pid_exists(int(pid))
+                    return {
+                        "effect_status": "not_confirmed"
+                        if alive else "confirmed",
+                        "template": "process_gone",
+                        "observed": {"pid": pid, "exists": alive},
+                        "source": "process",
+                        "freshness": "just_observed"}
+        if path == "/gui/clipboard":
+            text = body_json.get("text")
+            if isinstance(text, str):
+                from .clipboard import get_clipboard_text
+                current = get_clipboard_text()
+                if current is not None:
+                    match = hashlib.sha256(
+                        current.encode()).hexdigest() == \
+                        hashlib.sha256(text.encode()).hexdigest()
+                    return {
+                        "effect_status": "confirmed" if match
+                        else "not_confirmed",
+                        "template": "clipboard_hash_readback",
+                        "source": "clipboard",
+                        "freshness": "just_observed"}
+        if path == "/gui/focus" or path == "/gui/element/focus":
+            state = payload.get("state") or {}
+            if state.get("foreground_hwnd") or \
+                    payload.get("focused") or payload.get("ok"):
+                return {"effect_status": "confirmed",
+                        "template": "focus_foreground",
+                        "source": "window",
+                        "freshness": "just_observed"}
+        if path == "/gui/launch":
+            if payload.get("pid") or payload.get("window"):
+                return {"effect_status": "confirmed",
+                        "template": "launch_process_or_window",
+                        "source": "process/window",
+                        "freshness": "just_observed"}
+    except Exception:
+        return {**insufficient, "observed": "default verify "
+                                            "could not run"}
+    return insufficient
+
+
+async def _send_json(send, status: int, obj: dict):
+    body = json.dumps(obj, ensure_ascii=False).encode()
+    await send({"type": "http.response.start", "status": status,
                 "headers": [(b"content-type", b"application/json"),
                             (b"content-length",
                              str(len(body)).encode())]})
     await send({"type": "http.response.body", "body": body})
 
 
+def _reject_result(task_state: str = "none") -> dict:
+    return {"transport": "rejected", "execution": "rejected",
+            "verification": "not_requested",
+            "verification_category": "rejected",
+            "goal": "not_assessed", "task": task_state,
+            "operation": "rejected"}
+
+
 class ProtocolMiddleware:
-    """Record write executions; inject task/execution ids into JSON
-    responses when the body is small JSON (best-effort, additive)."""
+    """Operation-first admission (0.10.38): identity/capability
+    check, optional-task validation (wrong id rejected, never
+    downgraded), replay block for pending-reconciliation ops,
+    Operation persisted BEFORE the handler runs, finished with
+    default-template verification afterwards."""
 
     def __init__(self, app):
         self.app = app
@@ -1164,243 +2028,344 @@ class ProtocolMiddleware:
         method = scope.get("method", "")
         path = scope.get("path", "")
         kind = _write_kind(method, path)
-        if kind is None:
-            cap = capability_for_route(method, path)
-            if cap:
-                hdrs = {k.decode("latin-1").lower():
-                        v.decode("latin-1")
-                        for k, v in scope.get("headers", [])}
-                client0 = scope["client"][0] \
-                    if scope.get("client") else ""
-                ident0 = identity_from_headers(
-                    hdrs, client_ip=client0)
-                if ident0 is not None and (
-                        not settings.allowed_ips
-                        or client0 in settings.allowed_ips) \
-                        and not ident0.has(cap):
-                    await _capability_reject(send, ident0, cap, path)
-                    return
-            # Observation counting for trusted stats: a screenshot
-            # carrying a valid task is recorded (kind=screenshot);
-            # it stays exempt from admission.
-            if path == "/screenshot" and method.upper() == "POST":
-                hdrs = {k.decode("latin-1").lower():
-                        v.decode("latin-1")
-                        for k, v in scope.get("headers", [])}
-                tid = hdrs.get("x-fastmesh-task") or _query_task(scope)
-                started_s = _now()
-                holder = {}
-                async def shot_send(message):
-                    if message["type"] == "http.response.start":
-                        holder["status"] = message["status"]
-                    await send(message)
-                await self.app(scope, receive, shot_send)
-                ident = identity_from_headers(
-                        hdrs, client_ip=scope["client"][0]
-                        if scope.get("client") else None)
-                if tid and store.valid_task(tid) and \
-                        holder.get("status", 500) < 400 and ident \
-                        and store.task_owner_id(tid) == ident.agent_id:
-                    try:
-                        store.record_execution(
-                            tid, kind="screenshot",
-                            summary="POST /screenshot",
-                            outcome="done", started_at=started_s,
-                            agent_id=ident.agent_id,
-                            instance_id=_instance_from_headers(hdrs))
-                    except Exception:
-                        logger.exception("protocol: record failed")
-                return
-            await self.app(scope, receive, send)
-            return
         headers0 = {k.decode("latin-1").lower():
                     v.decode("latin-1")
                     for k, v in scope.get("headers", [])}
-        task_id0 = headers0.get("x-fastmesh-task") or _query_task(scope)
-        admitted = store.valid_task(task_id0)
-        # Only enforce for authenticated, allowlisted callers;
-        # others fall through to the normal 401/403.
         client = scope["client"][0] if scope.get("client") else ""
+        if kind is None:
+            cap = capability_for_route(method, path)
+            if cap:
+                ident0 = identity_from_headers(
+                    headers0, client_ip=client)
+                if ident0 is not None and (
+                        not settings.allowed_ips
+                        or client in settings.allowed_ips) \
+                        and not ident0.has(cap):
+                    await _send_json(send, 403, {
+                        "ok": False,
+                        "code": "READONLY_AGENT"
+                                if ident0.readonly
+                                else "CAPABILITY_DENIED",
+                        "message": "capability not granted: "
+                                   f"{cap}",
+                        "capability": cap,
+                        "agent_id": ident0.agent_id,
+                        "do_not_retry": True,
+                        "instruction": "你的身份卡没有勾选这项"
+                            f"能力（{cap}），服务端已在执行前"
+                            "拒绝。需要开通请主人在面板 Agent "
+                            "页勾选，不要换接口绕过。",
+                        "result": _reject_result()})
+                    return
+            if path == "/screenshot" and method.upper() == "POST":
+                await self._screenshot(scope, receive, send,
+                                       headers0, client)
+                return
+            await self.app(scope, receive, send)
+            return
+
         identity = identity_from_headers(headers0, client_ip=client)
         authed = identity is not None
         allowlisted = not settings.allowed_ips or \
             client in settings.allowed_ips
         scope = {**scope, "fastmesh_identity": identity}
+        if not (authed and allowlisted):
+            # Fall through to normal 401/403; no operation for
+            # unauthenticated callers.
+            await self.app(scope, receive, send)
+            return
+
+        # Buffer small bodies: fingerprint + task_id/request_id/
+        # intent from JSON. Large uploads stream untouched and
+        # fingerprint by method+path+length.
+        body_bytes = b""
+        buffered = False
+        try:
+            length = int(headers0.get("content-length") or 0)
+        except ValueError:
+            length = 0
+        if 0 < length <= 1048576:
+            parts = []
+            while True:
+                message = await receive()
+                if message["type"] == "http.request":
+                    parts.append(message.get("body", b""))
+                    if not message.get("more_body"):
+                        break
+                elif message["type"] == "http.disconnect":
+                    break
+            body_bytes = b"".join(parts)
+            buffered = True
+            replayed = {"sent": False}
+            original_receive = receive
+
+            async def receive_replay():
+                if not replayed["sent"]:
+                    replayed["sent"] = True
+                    return {"type": "http.request",
+                            "body": body_bytes, "more_body": False}
+                return await original_receive()
+            receive = receive_replay
+        body_json = None
+        if body_bytes:
+            try:
+                parsed = json.loads(body_bytes)
+                body_json = parsed if isinstance(parsed, dict) \
+                    else None
+            except Exception:
+                body_json = None
+        task_id = headers0.get("x-fastmesh-task") \
+            or _query_task(scope) \
+            or (body_json or {}).get("task_id")
+        request_id = headers0.get("x-fastmesh-request-id") \
+            or _query_param(scope, "request_id") \
+            or (body_json or {}).get("request_id")
+        intent = intent_from_headers(headers0) \
+            or sanitize_text(_query_param(scope, "intent") or "",
+                             200) \
+            or sanitize_text((body_json or {}).get("intent") or "",
+                             200)
+        instance_id = _instance_from_headers(headers0)
+        if buffered and body_bytes:
+            fingerprint = hashlib.sha256(
+                f"{method} {path}\n".encode()
+                + body_bytes).hexdigest()
+        elif length:
+            fingerprint = hashlib.sha256(
+                f"{method} {path} len={length} "
+                f"q={scope.get('query_string', b'').decode('utf-8', 'replace')}"
+                .encode()).hexdigest()
+        else:
+            fingerprint = hashlib.sha256(
+                f"{method} {path}".encode()).hexdigest()
+
+        def record_rejected(reason: str) -> dict | None:
+            try:
+                op = store.begin_operation(
+                    None, kind=kind,
+                    summary=f"{method} {path} -> rejected "
+                            f"({reason})",
+                    method=method, path=path,
+                    agent_id=identity.agent_id,
+                    instance_id=instance_id, intent=intent,
+                    request_id=request_id,
+                    fingerprint=fingerprint)
+                return store.finish_operation(
+                    op["id"], outcome="rejected",
+                    transport="rejected", recon=False)
+            except Exception:
+                logger.exception("protocol: record failed")
+                return None
+
+        # 1) Identity-card capability (authoritative, pre-exec).
         cap = capability_for_route(method, path)
-        if authed and allowlisted and cap and not identity.has(cap):
-            try:
-                store.record_execution(
-                    None, kind=kind,
-                    summary=f"{method} {path} -> rejected "
-                            f"(capability {cap} not granted)",
-                    outcome="rejected", transport="rejected",
-                    agent_id=identity.agent_id, recon=False,
-                    instance_id=_instance_from_headers(headers0))
-            except Exception:
-                logger.exception("protocol: record failed")
-            await _capability_reject(send, identity, cap, path)
+        if cap and not identity.has(cap):
+            ex = record_rejected(f"capability {cap} not granted")
+            await _send_json(send, 403, {
+                "ok": False,
+                "code": "READONLY_AGENT" if identity.readonly
+                        else "CAPABILITY_DENIED",
+                "message": f"capability not granted: {cap}",
+                "capability": cap, "agent_id": identity.agent_id,
+                "operation_id": ex["id"] if ex else None,
+                "do_not_retry": True,
+                "instruction": "你的身份卡没有勾选这项能力"
+                    f"（{cap}），服务端已在执行前拒绝。需要"
+                    "开通请主人在面板 Agent 页勾选，不要换"
+                    "接口绕过。",
+                "result": _reject_result()})
             return
-        if authed and allowlisted and admitted and \
-                store.task_owner_id(task_id0) != identity.agent_id:
-            # Another agent's task: reject BEFORE execution and
-            # record on the caller's own temp task, never mutating
-            # the owner's task.
+        # 2) Optional task: wrong id rejected, never downgraded.
+        task = None
+        if task_id:
             try:
-                store.record_execution(
-                    None, kind=kind,
-                    summary=f"{method} {path} -> rejected "
-                            f"(task owned by another agent)",
-                    outcome="rejected", transport="rejected",
-                    agent_id=identity.agent_id, recon=False,
-                    instance_id=_instance_from_headers(headers0))
-            except Exception:
-                logger.exception("protocol: record failed")
-            owner_id = store.task_owner_id(task_id0)
-            body = json.dumps({
-                "ok": False, "code": "TASK_NOT_OWNED",
-                "message": "task belongs to another agent",
-                "owner_agent_id": owner_id,
-                "owner_display_name":
-                    agent_store.display_name(owner_id),
-                "task_id": task_id0, "do_not_retry": True,
-                "instruction": "这个任务属于别的 Agent，你只能读"
-                               "不能推进。登记自己的任务，或请"
-                               "主人处理；不要重试写这个任务。",
-                "result": {"transport": "rejected",
-                           "execution": "rejected",
-                           "verification": "not_requested",
-                           "task": "not_owned"},
-            }, ensure_ascii=False).encode()
-            await send({"type": "http.response.start", "status": 403,
-                        "headers": [(b"content-type",
-                                     b"application/json"),
-                                    (b"content-length",
-                                     str(len(body)).encode())]})
-            await send({"type": "http.response.body", "body": body})
-            return
-        if authed and allowlisted and not admitted:
-            if settings.admission_mode == "strict":
-                try:
-                    store.record_execution(
-                        None, kind=kind,
-                        summary=f"{method} {path} -> rejected "
-                                f"(no registered task)",
-                        outcome="rejected", transport="rejected",
-                        rejected_unregistered=True,
-                        agent_id=identity.agent_id,
-                        instance_id=_instance_from_headers(headers0))
-                except Exception:
-                    logger.exception("protocol: record failed")
-                body = json.dumps({
-                    "ok": False, "code": "TASK_NOT_REGISTERED",
-                    "message": "write rejected: no valid registered "
-                               "protocol task",
-                    "instruction": "先登记任务：POST /protocol/tasks "
-                        "{title} 拿到 id，写操作带请求头 "
-                        "X-FastMesh-Task: <id>；任务完成/取消后"
-                        "不能再用，重新登记。只读操作不需要任务。",
-                    "result": {"transport": "rejected",
-                               "execution": "rejected",
-                               "verification": "not_requested",
-                               "task": "unregistered"},
-                }, ensure_ascii=False).encode()
-                await send({"type": "http.response.start",
-                            "status": 428,
-                            "headers": [(b"content-type",
-                                         b"application/json"),
-                                        (b"content-length",
-                                         str(len(body)).encode())]})
-                await send({"type": "http.response.body",
-                            "body": body})
+                task = store.validate_task_for_write(task_id,
+                                                     identity)
+            except HTTPException as exc:
+                ex = record_rejected(
+                    f"invalid task_id: "
+                    f"{(exc.detail or {}).get('code', exc.status_code) if isinstance(exc.detail, dict) else exc.status_code}")
+                detail = exc.detail if isinstance(
+                    exc.detail, dict) else {
+                    "ok": False, "message": str(exc.detail)}
+                await _send_json(send, exc.status_code, {
+                    **detail,
+                    "operation_id": ex["id"] if ex else None,
+                    "result": _reject_result(
+                        "not_owned" if exc.status_code == 403
+                        else "invalid")})
                 return
-            scope = {**scope,
-                     "fastmesh_would_reject": True}
-        if path == "/exec/stream":
-            # NDJSON stream: never buffer; record on completion.
-            started_s = _now()
-            holder: dict = {"tail": b""}
-            async def stream_send(message):
-                if message["type"] == "http.response.start":
-                    holder["status"] = message["status"]
-                    holder["dedup"] = dict(
-                        (k.lower(), v) for k, v in
-                        message.get("headers", [])).get(
-                            b"x-fastmesh-deduplicated") == b"1"
-                if message["type"] == "http.response.body":
-                    holder["tail"] = (holder["tail"] +
-                                      message.get("body", b""))[-8192:]
-                await send(message)
-            await self.app(scope, receive, stream_send)
-            hdrs = {k.decode("latin-1").lower(): v.decode("latin-1")
-                    for k, v in scope.get("headers", [])}
-            st = holder.get("status", 500)
-            if st not in (401, 403) and not holder.get("dedup"):
-                m = re.search(rb'"type":\s*"exit"[^}]*"status":'
-                              rb'\s*"(\w+)"', holder["tail"])
-                if st >= 400:
-                    outcome = _execution_outcome(st, None)
-                elif m:
-                    outcome = m.group(1).decode()
-                else:
-                    # Stream ended before exit (disconnect/resume):
-                    # command may still run — say running, not done.
-                    outcome = "running"
-                try:
-                    store.record_execution(
-                        hdrs.get("x-fastmesh-task")
-                        or _query_task(scope),
-                        kind="exec",
-                        summary=f"POST /exec/stream -> {st} {outcome}",
-                        outcome=outcome, started_at=started_s,
-                        would_reject=bool(
-                            scope.get("fastmesh_would_reject")),
-                        agent_id=(scope.get("fastmesh_identity")
-                                  .agent_id if scope.get(
-                                      "fastmesh_identity")
-                                  else None),
-                        instance_id=_instance_from_headers(hdrs))
-                except Exception:
-                    logger.exception("protocol: record failed")
+        # 3) Pending-reconciliation replay block (this op only).
+        # exec/stream resume (after_seq) is a read-resume, exempt.
+        resume = path == "/exec/stream" and (
+            _query_param(scope, "after_seq") is not None
+            or (body_json or {}).get("after_seq") is not None)
+        if not resume:
+            pending = store.pending_replay(
+                identity.agent_id, request_id, fingerprint,
+                dedupe_route=path in (
+                    "/gui/click", "/gui/type", "/gui/sequence",
+                    "/gui/launch", "/files/text-write",
+                    "/exec", "/exec/stream"))
+            if pending is not None:
+                ex = record_rejected(
+                    "replay blocked: reconciliation required")
+                await _send_json(send, 409, {
+                    "ok": False,
+                    "code": "RECONCILIATION_REQUIRED",
+                    "message": "identical operation is pending "
+                               "reconciliation; replay blocked",
+                    "operation_id": pending["id"],
+                    "pending_operation_id": pending["id"],
+                    "rejected_operation_id":
+                        ex["id"] if ex else None,
+                    "do_not_retry": True,
+                    "instruction": "上一次相同操作结果未确认，"
+                        "已进入待核对，禁止盲目重放。先核对真实"
+                        "状态，再 POST /protocol/operations/"
+                        f"{pending['id']}/reconcile "
+                        "{action: confirm|void}；其他操作不受"
+                        "影响，可以继续。",
+                    "result": _reject_result(
+                        task["status"] if task else "none")})
+                return
+        # 4) Operation first: persist before execution.
+        try:
+            op = store.begin_operation(
+                task["id"] if task else None, kind=kind,
+                summary=f"{method} {path}",
+                method=method, path=path,
+                agent_id=identity.agent_id,
+                instance_id=instance_id, intent=intent,
+                request_id=request_id, fingerprint=fingerprint)
+        except Exception:
+            logger.exception("protocol: operation begin failed")
+            await _send_json(send, 500, {
+                "ok": False, "code": "OPERATION_RECORD_FAILED",
+                "message": "could not persist operation record; "
+                           "write not executed",
+                "do_not_retry": False,
+                "instruction": "服务端没能先落盘 Operation "
+                    "记录，已拒绝执行（不退化为先执行后记录）。"
+                    "稍后重试或请主人看面板日志。"})
             return
-        headers = {k.decode("latin-1").lower(): v.decode("latin-1")
-                   for k, v in scope.get("headers", [])}
-        task_id = headers.get("x-fastmesh-task") or _query_task(scope)
-        started = _now()
+        scope = {**scope, "fastmesh_operation_id": op["id"]}
+        if path == "/exec/stream":
+            await self._exec_stream(scope, receive, send, op,
+                                    body_json)
+            return
         status_holder: dict = {}
         body_parts: list[bytes] = []
-        buffered = {"on": True}
+        buffered_out = {"on": True}
 
         async def send_wrapper(message):
             if message["type"] == "http.response.start":
                 status_holder["status"] = message["status"]
                 status_holder["headers"] = message.get("headers", [])
-                # Hold the start message until we know whether we
-                # can append protocol ids to a small JSON body.
                 return
             if message["type"] == "http.response.body":
                 chunk = message.get("body", b"")
-                if buffered["on"]:
+                if buffered_out["on"]:
                     body_parts.append(chunk)
                     if sum(len(p) for p in body_parts) > 262144:
-                        buffered["on"] = False
+                        buffered_out["on"] = False
                         await _flush(send, status_holder, body_parts)
                         body_parts.clear()
                     elif not message.get("more_body"):
-                        await self._finish(send, scope, kind, task_id,
-                                           started, status_holder,
-                                           b"".join(body_parts))
+                        await self._finish(
+                            send, scope, kind, path, op, body_json,
+                            status_holder, b"".join(body_parts))
                     return
                 await send(message)
                 return
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
-        if buffered["on"] and "status" in status_holder \
+        if buffered_out["on"] and "status" in status_holder \
                 and not body_parts:
-            await self._finish(send, scope, kind, task_id, started,
-                               status_holder, b"")
+            await self._finish(send, scope, kind, path, op,
+                               body_json, status_holder, b"")
 
-    async def _finish(self, send, scope, kind, task_id, started,
+    async def _screenshot(self, scope, receive, send, headers0,
+                          client):
+        """Observation: counted as an operation, exempt from
+        write admission; wrong task_id still rejected."""
+        identity = identity_from_headers(headers0, client_ip=client)
+        tid = headers0.get("x-fastmesh-task") or _query_task(scope)
+        if identity is not None and tid:
+            try:
+                store.validate_task_for_write(tid, identity)
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(
+                    exc.detail, dict) else {
+                    "ok": False, "message": str(exc.detail)}
+                await _send_json(send, exc.status_code, detail)
+                return
+        started_s = _now()
+        holder = {}
+
+        async def shot_send(message):
+            if message["type"] == "http.response.start":
+                holder["status"] = message["status"]
+            await send(message)
+        await self.app(scope, receive, shot_send)
+        if identity is not None and holder.get("status", 500) < 400:
+            try:
+                store.record_execution(
+                    tid, kind="screenshot",
+                    summary="POST /screenshot", outcome="done",
+                    started_at=started_s, method="POST",
+                    path="/screenshot",
+                    evidence={"effect_status": "confirmed",
+                              "template": "screenshot_captured",
+                              "source": "screen"},
+                    agent_id=identity.agent_id,
+                    instance_id=_instance_from_headers(headers0),
+                    intent=intent_from_headers(headers0))
+            except Exception:
+                logger.exception("protocol: record failed")
+
+    async def _exec_stream(self, scope, receive, send, op,
+                           body_json):
+        holder: dict = {"tail": b""}
+
+        async def stream_send(message):
+            if message["type"] == "http.response.start":
+                holder["status"] = message["status"]
+                holder["dedup"] = dict(
+                    (k.lower(), v) for k, v in
+                    message.get("headers", [])).get(
+                        b"x-fastmesh-deduplicated") == b"1"
+            if message["type"] == "http.response.body":
+                holder["tail"] = (holder["tail"] +
+                                  message.get("body", b""))[-8192:]
+            await send(message)
+        await self.app(scope, receive, stream_send)
+        st = holder.get("status", 500)
+        if holder.get("dedup"):
+            store.discard_operation(op["id"])
+            return
+        if st >= 400:
+            outcome = _execution_outcome(st, None)
+            evidence = None
+        else:
+            m = re.search(rb'"type":\s*"exit"[^}]*"status":'
+                          rb'\s*"(\w+)"', holder["tail"])
+            outcome = m.group(1).decode() if m else "running"
+            evidence = {"effect_status": "confirmed",
+                        "template": "exec_exit_code",
+                        "source": "process"} if m else {
+                        "effect_status": "insufficient",
+                        "template": "exec_exit_code",
+                        "observed": "stream ended before exit"}
+        try:
+            store.finish_operation(
+                op["id"], outcome=outcome, evidence=evidence,
+                summary=f"POST /exec/stream -> {st} {outcome}")
+        except Exception:
+            logger.exception("protocol: record failed")
+
+    async def _finish(self, send, scope, kind, path, op, body_json,
                       status_holder, body: bytes):
         status = status_holder.get("status", 500)
         payload = None
@@ -1410,41 +2375,59 @@ class ProtocolMiddleware:
             payload = None
         deduplicated = isinstance(payload, dict) and \
             payload.get("deduplicated")
-        # Idempotency dedup first: a repeated request_id is not a
-        # new execution and must not spawn a temp task.
-        if not deduplicated and status not in (401, 403):
-            outcome = _execution_outcome(status, payload)
-            evidence = None
-            if isinstance(payload, dict) and \
-                    isinstance(payload.get("evidence"), dict):
-                evidence = payload["evidence"]
-            request_id = payload.get("request_id") \
-                if isinstance(payload, dict) else None
-            try:
-                ex = store.record_execution(
-                    task_id, kind=kind,
-                    summary=f"{scope.get('method')} {scope.get('path')}"
-                            f" -> {status} {outcome}",
-                    outcome=outcome, started_at=started,
-                    request_id=request_id, evidence=evidence,
-                    would_reject=bool(
-                        scope.get("fastmesh_would_reject")),
-                    agent_id=(scope.get("fastmesh_identity").agent_id
-                              if scope.get("fastmesh_identity")
-                              else None),
-                    instance_id=_instance_from_headers(
-                        {k.decode("latin-1").lower():
-                         v.decode("latin-1")
-                         for k, v in scope.get("headers", [])}))
-                if isinstance(payload, dict):
-                    payload = {**payload,
-                               "protocol_task_id": ex["task_id"],
-                               "execution_id": ex["id"],
-                               "result": ex["result"]}
-                    body = json.dumps(payload,
-                                      ensure_ascii=False).encode()
-            except Exception:
-                logger.exception("protocol: record failed")
+        if deduplicated:
+            # Safe replay, not a new execution: drop the begun op,
+            # point at the original operation if known.
+            store.discard_operation(op["id"])
+            original = store.find_operation_by_request(
+                op.get("agent_id"), op.get("request_id"))
+            if isinstance(payload, dict):
+                payload = {**payload,
+                           "operation_id":
+                               original["id"] if original
+                               else None,
+                           "protocol_task_id": op.get("task_id")}
+                body = json.dumps(payload,
+                                  ensure_ascii=False).encode()
+            await _flush(send, status_holder,
+                         [body] if body else [])
+            return
+        outcome = _execution_outcome(status, payload)
+        evidence = None
+        if isinstance(payload, dict) and isinstance(
+                payload.get("evidence"), dict) and \
+                payload["evidence"].get("effect_status") not in (
+                None, "not_requested"):
+            evidence = payload["evidence"]
+        elif outcome in ("done", "detached", "running",
+                         "failed"):
+            evidence = _default_evidence(kind, path, payload,
+                                         body_json, scope)
+        request_id = payload.get("request_id") \
+            if isinstance(payload, dict) else None
+        try:
+            ex = store.finish_operation(
+                op["id"], outcome=outcome, evidence=evidence,
+                summary=f"{scope.get('method')} {path} -> "
+                        f"{status} {outcome}",
+                request_id=request_id)
+            if isinstance(payload, dict):
+                payload = {**payload,
+                           "operation_id": ex["id"],
+                           "execution_id": ex["id"],
+                           "protocol_task_id": ex.get("task_id"),
+                           "operation": {
+                               "id": ex["id"],
+                               "title": ex.get("title"),
+                               "status": ex.get("status"),
+                               "session_id": ex.get("session_id"),
+                               "verification_category":
+                                   ex.get("verification_category")},
+                           "result": ex["result"]}
+                body = json.dumps(payload,
+                                  ensure_ascii=False).encode()
+        except Exception:
+            logger.exception("protocol: record failed")
         await _flush(send, status_holder, [body] if body else [])
 
 

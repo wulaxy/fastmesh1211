@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.37"
+    "version": "0.10.38"
   },
   "paths": {
     "/health": {
@@ -3450,7 +3450,7 @@
     "/protocol/tasks": {
       "post": {
         "summary": "Create Task",
-        "description": "Register a task before working; returns task with id.\nPass the id as X-FastMesh-Task on write calls. The task is\nowned by the token's agent; other agents can read it but\ncannot advance it (403 TASK_NOT_OWNED). A subtask's parent\nmust belong to the same agent (cross-agent delegation is a\nlater phase, not an implicit takeover).",
+        "description": "Explicitly register a Task (optional since 0.10.38: only\nfor delegation, long goals, owner-visible progress, or an\nexplicit completion condition). Ordinary writes need no task;\nthe server auto-records an Operation. When a task exists,\npass its id as X-FastMesh-Task. Owned by the token's agent;\nother agents can read but not advance it (403).",
         "operationId": "create_task_protocol_tasks_post",
         "parameters": [
           {
@@ -4032,9 +4032,408 @@
     "/protocol/admission": {
       "get": {
         "summary": "Admission Info",
-        "description": "Current write-admission mode (strict/audit).",
+        "description": "Write admission (0.10.38): identity + identity-card\ncapability; registration is automated server-side (Operation\nauto-created before execution). Task optional; wrong task_id\nrejected, never downgraded. admission_mode is a legacy config\nvalue kept for compatibility and no longer gates writes.",
         "operationId": "admission_info_protocol_admission_get",
         "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/protocol/operations": {
+      "get": {
+        "summary": "List Operations",
+        "operationId": "list_operations_protocol_operations_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/protocol/operations/{operation_id}": {
+      "get": {
+        "summary": "Get Operation",
+        "operationId": "get_operation_protocol_operations__operation_id__get",
+        "parameters": [
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Operation Id"
+            }
+          },
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/protocol/operations/{operation_id}/reconcile": {
+      "post": {
+        "summary": "Reconcile Operation",
+        "description": "Resolve a pending-reconciliation operation after checking\nreality. Unblocks replay of that operation (and completion\nof a linked task); other work was never frozen.",
+        "operationId": "reconcile_operation_protocol_operations__operation_id__reconcile_post",
+        "parameters": [
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Operation Id"
+            }
+          },
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperationReconcileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/protocol/activity": {
+      "get": {
+        "summary": "Protocol Activity",
+        "description": "Derived activity per agent (from operations only).",
+        "operationId": "protocol_activity_protocol_activity_get",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/protocol/sessions": {
+      "get": {
+        "summary": "Protocol Sessions",
+        "description": "Auto-grouped sessions: display/search only, not Tasks.",
+        "operationId": "protocol_sessions_protocol_sessions_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "title": "Limit"
+            }
+          },
           {
             "name": "X-FastMesh-Token",
             "in": "header",
@@ -4164,7 +4563,7 @@
     "/protocol/stats": {
       "get": {
         "summary": "Protocol Stats",
-        "description": "Trusted server-derived counts (rejected unregistered,\nfailed, unconfirmed, screenshots per task). No agent\nself-reported metrics, no scoring.",
+        "description": "Trusted server-derived counts (operations, taskless\noperations, failed, unconfirmed, pending reconciliation).\nNo agent self-reported metrics, no scoring.",
         "operationId": "protocol_stats_protocol_stats_get",
         "parameters": [
           {
@@ -4740,7 +5139,7 @@
     "/intent": {
       "post": {
         "summary": "Run Intent",
-        "description": "Run one semantic intent in its server-classified lane.",
+        "description": "Run one semantic intent in its server-classified lane.\nNo Task required in any lane (0.10.38); the Operation is\npersisted before execution. L3 still needs owner panel\napproval bound to exact params.",
         "operationId": "run_intent_intent_post",
         "parameters": [
           {
@@ -6830,6 +7229,11 @@
               }
             ],
             "title": "Request Id"
+          },
+          "intent_text": {
+            "type": "string",
+            "title": "Intent Text",
+            "default": ""
           }
         },
         "type": "object",
@@ -6881,6 +7285,24 @@
           "to_agent_id"
         ],
         "title": "MessageCreate"
+      },
+      "OperationReconcileRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "OperationReconcileRequest"
       },
       "ProcessKill": {
         "properties": {

@@ -99,6 +99,14 @@ def _parse_include(include: str | None, screenshot: bool) -> set[str]:
     return parts
 
 
+def _derived_activity():
+    try:
+        from .protocol import store
+        return store.derived_activity()
+    except Exception:
+        return None
+
+
 CAPABILITIES = {
     "snapshot_include": list(_INCLUDE_KNOWN),
     "exec_idempotency": True,
@@ -119,6 +127,10 @@ CAPABILITIES = {
     "gui_fencing": True,
     "instance_id": True,
     "requires_gui_declaration": True,
+    "operation_first": True,
+    "task_optional": True,
+    "derived_activity": True,
+    "session_grouping_display_only": True,
 }
 
 
@@ -159,6 +171,7 @@ def snapshot(request: Request,
         "agent": (identity_from_request(request).public()
                   if identity_from_request(request) else None),
         "gui_lease": gui_lease.current(),
+        "activity": _derived_activity(),
     }
     if "elements" in wanted:
         from .uia import foreground_elements
