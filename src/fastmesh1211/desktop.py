@@ -1055,6 +1055,7 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
  box-shadow:0 12px 40px rgba(15,23,42,.25)}
 .dialog h2{font-size:16px;margin-bottom:10px}
 .dialog p{color:#475569;line-height:1.6;margin-bottom:20px}
+.dialog p.token-once{font-family:Consolas,monospace;font-size:13px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:9px;padding:11px 13px;word-break:break-all;user-select:text;-webkit-user-select:text;cursor:text}
 .dialog .btns{justify-content:flex-end;margin-top:0}
 </style></head><body>
 <aside>
@@ -1133,7 +1134,7 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
   <p class="hint">只记录电脑能证明的：任务、执行、效果证据。状态未知表示一段时间没收到 Agent 的下一步，不代表它离线。</p>
  </section>
  <section class="page" id="page-agents">
-  <h1>Agent</h1>
+  <h1>Agent 与 Token</h1>
   <div class="sect">
    <div class="sect-head"><h2>已登记 Agent</h2>
     <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
@@ -1151,7 +1152,7 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
     </select>
     <button class="btn primary" onclick="createAgent()">创建并发 Token</button>
    </div>
-   <p class="hint">一个 Agent 一份 Token，电脑只存哈希，原文只在创建/轮换时显示一次。吊销只影响对应 Agent。</p>
+   <p class="hint">一个 Agent 一份 Token，电脑只存哈希，现有 Token 的原文无法查看或复制；丢了就点该 Agent 的「发新 Token 并复制」，旧的随即失效。吊销只影响对应 Agent。</p>
   </div>
  </section>
  <section class="page" id="page-mailbox">
@@ -1281,7 +1282,7 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
 </div></main>
 <div id="toast"></div>
 <div id="modal"><div class="dialog"><h2 id="m-title"></h2><p id="m-text"></p>
- <div class="btns"><button class="btn" onclick="closeModal()">取消</button>
+ <div class="btns"><button class="btn" id="m-cancel" onclick="closeModal()">取消</button>
  <button class="btn primary" id="m-ok">确定</button></div></div></div>
 <script>
 const api = () => window.pywebview.api;
@@ -1402,7 +1403,7 @@ function agentRow(a,isLegacy){
  const dot=isLegacy?'#b45309':(a.color||'#64748b');
  const btns=isLegacy
   ?(a.revoked?'':'<button class="btn danger small" onclick="askRevokeLegacy()">吊销旧 Token</button>')
-  :('<button class="btn small" onclick="rotateAgent(\''+a.agent_id+'\')">轮换 Token</button>'
+  :('<button class="btn primary small" onclick="askRotateAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">发新 Token 并复制</button>'
    +(a.holds_gui_lease?'<button class="btn ghost small" onclick="forceRelease(\''+a.agent_id+'\')">释放租约</button>':'')
    +(a.enabled?'<button class="btn danger small" onclick="askRevokeAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">吊销</button>':''));
  return '<div class="row"><div class="row-main"><div class="label">'
@@ -1417,11 +1418,15 @@ function renderAgents(r){
   +agentRow(r.legacy||{},true);}
 async function loadAgents(){
  try{renderAgents(await api().get_agents());}catch(e){}}
-function showTokenOnce(token){
+async function showTokenOnce(token){
  ask('新 Token（只显示这一次）',token,async()=>{
   const r=await api().copy_text(token);
-  toast(r.ok?'Token 已复制':'复制失败，请手动抄下',!r.ok);});
- document.getElementById('m-ok').textContent='复制 Token';}
+  toast(r.ok?'Token 已复制':'复制失败，请选中上面的文字手动复制',!r.ok);});
+ document.getElementById('m-text').className='token-once';
+ document.getElementById('m-ok').textContent='再次复制';
+ document.getElementById('m-cancel').textContent='关闭';
+ const r=await api().copy_text(token);
+ toast(r.ok?'Token 已自动复制到剪贴板':'自动复制失败，请选中文字手动复制',!r.ok);}
 async function createAgent(){
  const id=document.getElementById('new-agent-id').value.trim();
  const name=document.getElementById('new-agent-name').value.trim();
@@ -1430,12 +1435,18 @@ async function createAgent(){
  const r=await api().create_agent(id,name||id,tier);
  if(r.ok){renderAgents(r);showTokenOnce(r.token_once);}
  else toast('创建失败：'+(r.error||''),true);}
+function askRotateAgent(id,name){
+ ask('给 '+name+' 发新 Token','电脑只存 Token 的哈希，现有 Token 的原文无法查看或复制。发新 Token 后旧的立即失效，这个 Agent 要换上新的才能继续连接。',async()=>{
+  const r=await api().rotate_agent(id);
+  if(r.ok){renderAgents(r);showTokenOnce(r.token_once);}
+  else toast('发放失败：'+(r.error||''),true);});
+ document.getElementById('m-ok').textContent='发新 Token 并复制';}
 async function rotateAgent(id){
  const r=await api().rotate_agent(id);
  if(r.ok){renderAgents(r);showTokenOnce(r.token_once);}
  else toast('轮换失败：'+(r.error||''),true);}
 function askRevokeAgent(id,name){
- ask('吊销 '+name,'该 Agent 的全部 Token 立即失效，GUI 租约释放。之后可用「轮换 Token」重新发一份。',async()=>{
+ ask('吊销 '+name,'该 Agent 的全部 Token 立即失效，GUI 租约释放。之后可用「发新 Token 并复制」重新发一份。',async()=>{
   const r=await api().revoke_agent(id);
   if(r.ok){renderAgents(r);toast('已吊销');}
   else toast('吊销失败',true);});}
@@ -1537,6 +1548,8 @@ function toast(t,isError){const e=document.getElementById('toast');
  clearTimeout(toastTimer);
  toastTimer=setTimeout(()=>{e.className='';},isError?4200:2200);}
 function ask(title,text,cb){document.getElementById('m-ok').textContent='确定';
+ document.getElementById('m-cancel').textContent='取消';
+ document.getElementById('m-text').className='';
  document.getElementById('m-title').textContent=title;
  document.getElementById('m-text').textContent=text;modalCb=cb;
  document.getElementById('modal').classList.add('show');}
@@ -1578,8 +1591,11 @@ function apply(s){
  setChecked('ov-takeover',s.takeover_pause);
  setChecked('ov-resume-req',s.resume_request);
  setText('token',s.token_masked);
- document.getElementById('btn-copy-token').disabled=
-  !!s.legacy_token_mode;
+ const copyBtn=document.getElementById('btn-copy-token');
+ copyBtn.disabled=!!s.legacy_token_mode;
+ copyBtn.textContent=s.legacy_token_mode?'原文已删除，不可复制':'复制';
+ copyBtn.title=s.legacy_token_mode
+  ?'旧 Token 只存哈希、原文已删除；各 Agent 的 Token 在 Agent 页发放':'复制旧 Token';
  const ips=document.getElementById('ips');
  const ipsText=s.allowed_ips.join('\n');
  if(document.activeElement!==ips&&ips.value!==ipsText)

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.39"
+    "version": "0.10.40"
   },
   "paths": {
     "/health": {
