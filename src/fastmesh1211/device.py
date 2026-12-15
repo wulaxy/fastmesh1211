@@ -221,6 +221,10 @@ def device_register(request: Request, body: DeviceRegister):
                            "来源。先加入内网，再重新申请。"})
     binding = agent_store.device_binding(ip)
     if binding is not None:
+        # Owner may have renamed the device in Tailscale; a bound
+        # re-register refreshes the stored display name.
+        agent_store.update_device_name(ip, body.device_name)
+        binding = agent_store.device_binding(ip) or binding
         identity = agent_store.authenticate_device(ip)
         return {"ok": True, "status": "bound",
                 "agent_id": binding.get("agent_id"),
@@ -274,6 +278,10 @@ def device_status(request: Request):
         return {"ok": True, "status": "not_overlay", "ip": ip}
     binding = agent_store.device_binding(ip)
     if binding is not None:
+        # Owner may have renamed the device in Tailscale; a bound
+        # re-register refreshes the stored display name.
+        agent_store.update_device_name(ip, body.device_name)
+        binding = agent_store.device_binding(ip) or binding
         identity = agent_store.authenticate_device(ip)
         return {"ok": True, "status": "bound", "ip": ip,
                 "agent_id": binding.get("agent_id"),

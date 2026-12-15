@@ -157,6 +157,17 @@ def test_bound_device_full_rules(bound_agent):
     # register again reports bound
     again = client.post("/device/register", json={}).json()
     assert again["status"] == "bound" and again["active"]
+    # owner renamed the device in Tailscale: bound re-register
+    # refreshes the stored display name, binding unchanged
+    renamed = client.post(
+        "/device/register",
+        json={"device_name": "muse-renamed"}).json()
+    assert renamed["status"] == "bound"
+    assert renamed["device_name"] == "muse-renamed"
+    assert agent_store.device_binding(DEV_IP)["device_name"] \
+        == "muse-renamed"
+    assert client.get("/device/status").json()["device_name"] \
+        == "muse-renamed"
     # a stray credential header is ignored (device trust);
     # wrong claimed id is refused loudly
     me2 = client.get("/agents/me",

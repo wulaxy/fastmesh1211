@@ -522,6 +522,30 @@ class AgentStore:
             self._save_locked()
             return {"ip": ip, **self._public_binding(row)}
 
+    def update_device_name(self, client_ip: str,
+                           device_name: str) -> dict | None:
+        """Bound device re-registering under a new name (owner
+        renamed it in Tailscale): refresh the stored display name.
+        Identity/binding unchanged; empty name keeps the old one."""
+        name = sanitize_device_name(device_name)
+        if not name:
+            return self.device_binding(client_ip)
+        with self._lock:
+            self._ensure_loaded()
+            row = self._data.get("device_bindings", {}).get(
+                str(client_ip))
+            if row is None:
+                return None
+            if row.get("device_name") != name:
+                row["device_name"] = name
+                self._audit_locked(
+                    "device_renamed",
+                    str(row.get("agent_id") or ""),
+                    f"ip={client_ip} name={name}")
+                self._save_locked()
+            return {"ip": str(client_ip),
+                    **self._public_binding(row)}
+
     def unbind_device(self, client_ip: str) -> bool:
         """Owner-panel revocation of one device binding; the
         device has no access until re-approved."""
