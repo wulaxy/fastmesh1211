@@ -381,9 +381,12 @@ class PanelApi:
             subprocess.Popen(["xdg-open", str(settings.log_dir)])
         return {"ok": True}
 
-    def export_agentkit(self, include_config: bool = False) -> dict:
+    def export_agentkit(self) -> dict:
         """Write FastMesh-AgentKit.zip to the Desktop for drag-and-drop
-        into another agent. No token/IP inside; user supplies those."""
+        into another agent. Token-free by design (0.10.36): skills/docs/
+        install only, no token, no connection config, no real IP. The
+        owner issues a per-agent token in the panel (capability scope
+        on the identity card) and delivers it separately."""
         import zipfile
         roots = []
         meipass = getattr(sys, "_MEIPASS", None)
@@ -413,28 +416,6 @@ class PanelApi:
                         if src.is_file():
                             z.write(src, f"FastMesh-AgentKit/{arc}")
                             break
-                if include_config:
-                    self._app.refresh_settings()
-                    cfg = {
-                        "FASTMESH1211_URL":
-                            f"http://{settings.host}:{settings.port}",
-                    }
-                    if settings.token:
-                        # Legacy plaintext still present (transition).
-                        cfg["FASTMESH1211_TOKEN"] = settings.token
-                        cfg["FASTMESH1211_AGENT_ID"] = "legacy"
-                    else:
-                        # Per-agent tokens are hash-only on the PC:
-                        # issue one in the panel Agent page and fill
-                        # it in on the agent side.
-                        cfg["FASTMESH1211_AGENT_ID"] = ""
-                        cfg["FASTMESH1211_TOKEN"] = ""
-                    z.writestr(
-                        "FastMesh-AgentKit/connection.json",
-                        __import__("json").dumps(cfg, indent=2))
-                    z.writestr(
-                        "FastMesh-AgentKit/.env",
-                        "\n".join(f"{k}={v}" for k, v in cfg.items()) + "\n")
                 for root in roots:
                     sk = root / "skills"
                     if sk.is_dir():
@@ -1261,13 +1242,10 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
     把 Skills、MCP 适配器、接入文档打包成
     <b>FastMesh-AgentKit.zip</b>。导出到桌面后，拖给其他 Agent，
     它读完即可学会连接并操作这台电脑。</p>
-   <label class="check">
-    <input type="checkbox" id="kit-config" checked>
-    包含连接配置（当前地址 + Token），一键拖过去即可连通</label>
    <div class="btns" style="margin-top:14px">
     <button class="btn primary" onclick="exportKit()">__ICON_folder__生成并导出到桌面</button></div>
-   <p class="hint">含 Token 的压缩包等同于本机控制权，只拖给自己的 Agent。<br>
-    Token 重置或 IP 变化后，重新生成一次即可，包内配置会自动更新。</p>
+   <p class="hint">接入包不含 Token 和连接配置，可以放心转发。<br>
+    Token 在「Agent」页按身份单独创建、勾好能力范围，再单独给对应 Agent。</p>
   </div>
  </section>
  <section class="page" id="page-about">
@@ -1680,7 +1658,7 @@ function renderLog(){const q=document.getElementById('log-q').value.trim().toLow
   all.length+' / '+logLines.length+' 行'+
   (all.length>rows.length?'（显示最后 '+rows.length+' 行）':'');
  e.scrollTop=e.scrollHeight;}
-async function exportKit(){const r=await api().export_agentkit(document.getElementById('kit-config').checked);
+async function exportKit(){const r=await api().export_agentkit();
  toast(r.ok?'已导出到桌面，拖给 Agent 即可':'导出失败');}
 async function loadLog(){const t=await api().get_log();
  logLines=t?t.split(/\r?\n/).filter(x=>x.trim()):[];renderLog();}

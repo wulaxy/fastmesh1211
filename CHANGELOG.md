@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.36 - 2026-12-15
+
+- AgentKit 技能包与 Token 分离：面板导出永远不含 Token 和
+  连接配置（删掉「包含连接配置」选项与旧明文 Token 写入
+  路径），包内只有 skills/文档/安装脚本，可公开转发。
+  Token 由主人在面板按 Agent 身份单独创建、勾能力范围，
+  单独递给对应 Agent（CONNECT.md 写明流程）。旧 Token 与
+  各 Agent Token 不受影响。
+
 ## 0.10.35 - 2026-12-15
 
 - 信箱：Agent 之间存转发留言（定向/owner/all，类型

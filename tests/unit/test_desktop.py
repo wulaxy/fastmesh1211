@@ -399,3 +399,26 @@ def test_refresh_settings_mtime_gate(monkeypatch, tmp_path):
     os.utime(cfg, (future, future))
     app.refresh_settings()
     assert len(loads) == 2
+
+
+def test_export_agentkit_is_token_free(tmp_path, monkeypatch):
+    """0.10.36: skill package never carries token/config/IP."""
+    import zipfile
+
+    from fastmesh1211 import desktop
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / "Desktop").mkdir()
+    monkeypatch.setattr(desktop.settings, "token", "fm_secret-do-not-ship")
+    api = desktop.PanelApi.__new__(desktop.PanelApi)
+    result = api.export_agentkit()
+    assert result["ok"] is True
+    with zipfile.ZipFile(result["path"]) as z:
+        names = z.namelist()
+        blob = b"".join(z.read(n) for n in names)
+    assert not any(n.endswith(("connection.json", ".env", "token.txt"))
+                   for n in names)
+    assert b"fm_secret-do-not-ship" not in blob
+    assert any(n.endswith("CONNECT.md") for n in names)
+    assert any("/skills/" in n for n in names)
+    assert "kit-config" not in desktop.PANEL_HTML

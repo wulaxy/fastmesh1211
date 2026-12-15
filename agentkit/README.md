@@ -3,12 +3,16 @@
 把这个文件夹（或压缩包）拖给你的 AI Agent（Muse 等），它读完
 START-HERE.md 和 AGENTS.md 就能学会连接并操作这台电脑。
 
+**包里没有 Token、没有连接配置**，可以放心转发。Token 按
+Agent 身份在面板单独创建（勾能力范围），单独递给对应 Agent。
+
 ## 需要你提供给 Agent 的三样东西
 
 1. 服务地址：电脑的内网 IP 加端口，如 http://100.x.y.z:8001
    （在 FastMesh 面板概览页能看到监听地址）
 2. Agent ID 与它自己的 Token：在 FastMesh 面板「Agent」页创建
-   Agent 时生成（一个 Agent 一份，原文只显示一次）
+   Agent 时生成（一个 Agent 一份，原文只显示一次，身份卡上
+   勾好能力范围；低权限 Token 泄露了吊销一份即可）
 
 通过环境变量给 Agent，不要写进文件、不要发到公开渠道：
 FASTMESH1211_URL、FASTMESH1211_AGENT_ID、FASTMESH1211_TOKEN
