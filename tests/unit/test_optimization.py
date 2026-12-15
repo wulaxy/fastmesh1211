@@ -21,9 +21,10 @@ def test_error_shape_is_unified():
     resp = client.get("/gui/windows")
     assert resp.status_code == 401
     body = resp.json()
-    assert body["detail"] == "unauthorized"  # historical field kept
-    assert body["code"] == "unauthorized"
+    # 0.10.46: structured 401 with device-binding guidance.
+    assert body["code"] == "UNAUTHORIZED"
     assert body["message"] == "unauthorized"
+    assert "/device/register" in body["instruction"]
 
     resp = client.get("/no-such-route", headers=AUTH)
     assert resp.status_code == 404

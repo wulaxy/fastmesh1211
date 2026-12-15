@@ -104,6 +104,10 @@ class FastMesh1211Client:
     FASTMESH1211_AGENT_ID (or agent_id=) alongside your token —
     it is sent as X-FastMesh-Agent-Id and the server rejects a
     mismatched pairing instead of letting you act as another agent.
+    Device binding (0.10.46): on an overlay device the owner has
+    bound in the panel, no token is needed at all — call
+    register_device() once, wait for panel approval, then use the
+    client token-free (agent_id still sent and checked).
     Token resolution: explicit argument > FASTMESH1211_TOKEN >
     FASTMESH1211_TOKEN_FILE > ~/.config/fastmesh1211/token.txt.
     Legacy MUSE_AGENT_* variables and the pre-rename token path are
@@ -176,7 +180,10 @@ class FastMesh1211Client:
         self.connections_opened = 0
 
     def _auth_headers(self) -> dict:
-        headers = {"X-FastMesh-Token": self.token}
+        # Token-free on an owner-bound device: omit the header
+        # entirely rather than sending an empty token.
+        headers = ({"X-FastMesh-Token": self.token}
+                   if self.token else {})
         if getattr(self, "agent_id", ""):
             headers["X-FastMesh-Agent-Id"] = self.agent_id
         if getattr(self, "instance_id", ""):
@@ -874,8 +881,24 @@ class FastMesh1211Client:
         return self.request(
             "GET", f"/protocol/stats?detail={int(detail)}")
 
+    def register_device(self, device_name: str = ""):
+        """Ask the owner to bind this overlay device (0.10.46).
+        No access until the owner approves in the panel; after
+        approval this client works without a token. Returns
+        status pending/bound; raises on rejection/cooldown."""
+        return self.request(
+            "POST", "/device/register",
+            {"device_name": device_name or self.agent_id,
+             "agent_id": self.agent_id})
+
+    def device_status(self):
+        """Own-device binding state: bound/pending/rejected/
+        unknown (no auth needed, reveals only this device)."""
+        return self.request("GET", "/device/status")
+
     def agent_me(self):
-        """Who this token belongs to (server-derived identity)."""
+        """Who I am (server-derived identity; auth_method says
+        token or device)."""
         return self.request("GET", "/agents/me")
 
     def agents(self):

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.45"
+    "version": "0.10.46"
   },
   "paths": {
     "/health": {
@@ -10,6 +10,60 @@
         "summary": "Health",
         "description": "Minimal unauthenticated probe: no version/service disclosure.",
         "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/device/register": {
+      "post": {
+        "summary": "Device Register",
+        "description": "File a pending device-binding request. The ONLY thing an\nunknown device can do; approval is owner-panel only.",
+        "operationId": "device_register_device_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceRegister"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/device/status": {
+      "get": {
+        "summary": "Device Status",
+        "description": "Own-device binding state (bound / pending / rejected /\nunknown). Reveals only the caller's own source-IP row.",
+        "operationId": "device_status_device_status_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -7309,6 +7363,24 @@
           "parent_task_id"
         ],
         "title": "DelegationSpec"
+      },
+      "DeviceRegister": {
+        "properties": {
+          "device_name": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Device Name",
+            "default": ""
+          },
+          "agent_id": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Agent Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "DeviceRegister"
       },
       "ElementAction": {
         "properties": {

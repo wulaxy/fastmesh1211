@@ -19,8 +19,9 @@ confirm/void，不盲重试。活动由服务端从操作推导，状态只报�
 证明的，不编造「思考中」；session 自动分组只是展示、不是
 任务。接口细节以 `docs/API.md` 为准，完整指南 `docs/AGENTS.md`。
 
-身份：一个 Agent 一份 Token（FASTMESH1211_AGENT_ID 必须与
-Token 所属一致），服务端靠 Token 认人。任务归创建者所有，
+身份：设备绑定（0.10.46，内网设备 POST /device/register
+申请、主人面板批准后免 Token）或一个 Agent 一份 Token
+（FASTMESH1211_AGENT_ID 必须与身份一致），服务端靠凭据认人。任务归创建者所有，
 别的 Agent 只能读、写了 403 TASK_NOT_OWNED；GUI 租约绑
 actor+instance（不绑任务），409 GUI_BUSY 带持有者名字/实例
 （空闲 5 分钟自动释放，不要重试循环）；423 是主人接管（等

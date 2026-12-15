@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.46 - 2026-12-15
+
+- 设备绑定免 Token：内网设备（Tailscale 节点）POST
+  /device/register 申请绑定，主人在面板「Agent 与接入」页
+  批准（绑定到现有 Agent，或新建身份勾能力）/拒绝（24 小时
+  冷却）/解除绑定；批准后该来源 IP 不用 Token 直接以该
+  Agent 身份连接，身份卡能力/L3/租约/Operation 规则与
+  Token 完全一致，auth_method=device。未知设备只有申请
+  权限（限流+待批准上限+7 天过期），公网来源永不接受，
+  不自动绑定任何已有 Agent；Token 鉴权不变，旧 Token
+  仍按原计划等确认后吊销。概览「需要你处理」与导航徽标
+  显示待批准申请；绑定/拒绝/解除进审计。客户端
+  register_device()/device_status()，Token 可空。
+
 ## 0.10.45 - 2026-12-15
 
 - 效率第二批：元素差量 `observe?since=<snapshot_id>` 基线

@@ -13,6 +13,7 @@ from . import __version__
 from .activity import ActivityMiddleware
 from .adapters import make_router as make_adapters_router
 from .core import logger, settings
+from .device import router as device_router
 from .errors import error_body
 from .events import make_router as make_events_router
 from .files import router as files_router
@@ -72,8 +73,23 @@ class AuditAllowlistMiddleware:
         # Event ingest comes from hook scripts on this same machine,
         # which may source from the bind address itself (not in the
         # allowlist). It carries its own ingest token + rate limit.
+        # Device binding (0.10.46): /device/* is how an unknown
+        # overlay device asks for approval (rate-limited, overlay
+        # sources only, no access beyond the request), and an
+        # owner-bound device is allowlisted by the binding itself.
+        device_path = path in ("/device/register", "/device/status")
+        bound_device = False
+        if not device_path and settings.allowed_ips \
+                and client not in settings.allowed_ips:
+            try:
+                from .agents import agent_store
+                bound_device = agent_store.authenticate_device(
+                    client) is not None
+            except Exception:
+                bound_device = False
         if (settings.allowed_ips and client not in settings.allowed_ips
-                and path != "/events/ingest"):
+                and path != "/events/ingest"
+                and not device_path and not bound_device):
             # /health is probed by the desktop shell every few seconds
             # from the same machine (not in the allowlist); logging
             # each denial would flood the audit log.
@@ -174,6 +190,7 @@ def create_app() -> FastAPI:
         """Minimal unauthenticated probe: no version/service disclosure."""
         return {"status": "ok"}
 
+    app.include_router(device_router)
     app.include_router(tasks_router)
     app.include_router(files_router)
     app.include_router(system_router)

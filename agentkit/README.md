@@ -3,26 +3,27 @@
 把这个文件夹（或压缩包）拖给你的 AI Agent（Muse 等），它读完
 START-HERE.md 和 AGENTS.md 就能学会连接并操作这台电脑。
 
-**包里没有 Token、没有连接配置**，可以放心转发。Token 按
-Agent 身份在面板单独创建（勾能力范围），单独递给对应 Agent。
+**包里没有 Token、没有连接配置**，可以放心转发。
 
-## 需要你提供给 Agent 的三样东西
+## 需要你提供给 Agent 的东西
 
 1. 服务地址：电脑的内网 IP 加端口，如 http://100.x.y.z:8001
    （在 FastMesh 面板概览页能看到监听地址）
-2. Agent ID 与它自己的 Token：在 FastMesh 面板「Agent」页创建
-   Agent 时生成（一个 Agent 一份，原文只显示一次，身份卡上
-   勾好能力范围；低权限 Token 泄露了吊销一份即可）
+2. Agent ID：如 muse-1
+3. 凭据二选一：设备绑定（推荐）——Agent 在内网里申请，
+   你在面板「Agent 与接入」页批准，之后免 Token；或它自己
+   的 Token——面板创建（一个 Agent 一份，身份卡勾能力）后
+   单独递给它，不要发聊天/公开渠道。
 
-通过环境变量给 Agent，不要写进文件、不要发到公开渠道：
-FASTMESH1211_URL、FASTMESH1211_AGENT_ID、FASTMESH1211_TOKEN
-细节见 CONNECT.md。
+通过环境变量给 Agent：FASTMESH1211_URL、FASTMESH1211_AGENT_ID
+（Token 方式再加 FASTMESH1211_TOKEN）。细节见 CONNECT.md。
 
 ## 前提
 
 - Agent 所在设备与电脑在同一个内网（Tailscale 等）里
 - 电脑上 FastMesh 服务运行中（面板显示「运行中」）
-- 电脑的允许 IP 名单里有 Agent 设备的内网 IP（面板设置页）
+- Token 方式还需允许 IP 名单里有 Agent 设备 IP；设备绑定
+  批准后不用加名单
 
 ## 包内文件
 

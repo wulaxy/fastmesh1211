@@ -907,7 +907,10 @@ class ActivityMiddleware:
             from .security import identity_from_headers
             hdrs = {k.decode("latin-1").lower(): v.decode("latin-1")
                     for k, v in scope.get("headers", [])}
-            identity = identity_from_headers(hdrs)
+            _client = scope["client"][0] if scope.get("client") \
+                else ""
+            identity = identity_from_headers(
+                hdrs, client_ip=_client or None)
             if identity is not None:
                 agent_name = ("旧 Token" if identity.legacy
                               else identity.display_name)

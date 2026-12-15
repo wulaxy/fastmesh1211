@@ -1,14 +1,16 @@
 # FastMesh1211 API
 
-Every route except `GET /health` requires header
-`X-FastMesh-Token: <token>` (legacy `X-Muse-Token` also accepted).
+Every route except `GET /health` and `/device/*` requires header
+`X-FastMesh-Token` — or an owner-bound overlay device
+(0.10.46, below), which needs no token.
 Since 0.10.34 each agent has its OWN token (`fm_<agent-id>_…`);
-identity is derived from the token, never from self-report
+identity is derived from the credential, never from self-report
 (legacy `X-Muse-Token` header also accepted).
 Configure `FASTMESH1211_AGENT_ID` alongside your token — it is
 sent as `X-FastMesh-Agent-Id` and a mismatch with the token's
 agent is rejected `403 AGENT_IDENTITY_MISMATCH`.
-If `allowed_ips` is configured, other source IPs get `403`.
+If `allowed_ips` is configured, other source IPs get `403`
+(owner-bound devices are allowlisted by the binding itself).
 Runtime `/docs`, `/redoc` and `/openapi.json` are disabled; the offline
 schema is in `openapi.json` next to this file.
 Errors return `{"detail": ..., "code": ..., "message": ...}` (`detail`
@@ -43,7 +45,9 @@ revokes it in the panel; it can be migrated to hash + sealed storage
 revocation removes the plaintext and never regenerates it.
 
 - `GET /agents/me` → `{agent: {agent_id, display_name, tier,
-  legacy}, gui_lease}` — who this token belongs to
+  legacy, auth_method}, gui_lease}` — who I am; `auth_method`
+  is `token`, `device` (bound overlay source, no token) or
+  `legacy`
 - `GET /agents` → registry + presence facts per agent: tier,
   enabled, token prefixes + last used, `last_seen_at` (last real
   request — no heartbeat, no fake online), current task, GUI
@@ -51,6 +55,24 @@ revocation removes the plaintext and never regenerates it.
 - `GET /gui/lease` → current lease holder or null
 - `POST /gui/lease/release` → release MY lease (agents cannot
   release each other's; owner force-releases in the panel)
+
+**Device binding (0.10.46).** An overlay device can be bound to
+an agent so the token never has to travel through chat: the
+device files `POST /device/register {device_name?, agent_id?}`
+(the only thing an unknown device can do; overlay/LAN sources
+only, rate-limited, pending rows capped and expiring), the owner
+approves in the panel (bind to an existing agent, or create the
+identity with capability checkboxes in the same action), rejects
+(24h re-register cooldown, panel can clear), or unbinds later.
+After approval, requests from that source IP authenticate as the
+agent with **identical** identity-card capability / L3 / GUI
+lease / Operation rules (`auth_method: "device"`); a stale token
+from a bound device still resolves via the binding, a mismatched
+`X-FastMesh-Agent-Id` still gets 403. Nothing is auto-bound.
+`GET /device/status` reports the caller's own
+bound/pending/rejected/unknown state. Bound devices are
+allowlisted by the binding itself; token auth is unchanged for
+everyone else. Binding events are audited in the registry.
 
 **Task ownership.** A protocol task is owned by its creator's
 agent (`owner_agent_id` = `auth_principal`). Other agents may

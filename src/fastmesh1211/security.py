@@ -89,9 +89,20 @@ def authenticate_value(supplied: str | None,
 
 def identity_from_headers(headers,
                           client_ip: str | None = None) -> Identity | None:
+    """Token first; owner-bound overlay device (0.10.46) as the
+    token-free path. A stale/wrong token from a bound device
+    still resolves via the binding — the device is already fully
+    trusted by the owner's approval, so this adds no exposure,
+    and it lets an agent drop its token config gradually. The
+    claimed-agent mismatch check in require_token still applies."""
     supplied = headers.get("x-fastmesh-token") or \
         headers.get("x-muse-token")
-    return authenticate_value(supplied, client_ip=client_ip)
+    identity = authenticate_value(supplied, client_ip=client_ip)
+    if identity is not None:
+        return identity
+    if client_ip:
+        return agent_store.authenticate_device(client_ip)
+    return None
 
 
 def identity_from_request(request) -> Identity | None:
@@ -126,26 +137,40 @@ async def require_token(
             detail="too many failed authentication attempts; "
                    "wait a minute and retry")
     supplied = x_fastmesh_token or x_legacy_token
-    identity = authenticate_value(supplied, client_ip=ip)
+    identity = identity_from_headers(request.headers, client_ip=ip)
     if identity is None:
-        _record_auth_failure(ip, now)
+        # A tokenless request from an unbound device is not a
+        # guessing attempt — don't burn the failure budget, tell
+        # it how to ask for binding instead.
+        if supplied:
+            _record_auth_failure(ip, now)
         logger.warning("audit auth failure ip=%s path=%s",
                        ip, request.url.path)
-        raise HTTPException(status_code=401, detail="unauthorized")
+        raise HTTPException(status_code=401, detail={
+            "ok": False, "code": "UNAUTHORIZED",
+            "message": "unauthorized",
+            "instruction": "没有有效 Token，这台设备也没有绑定。"
+                           "在内网里 POST /device/register "
+                           "（带 device_name）申请绑定，等主人"
+                           "在面板批准后不用 Token 连接；或换上"
+                           "自己那份 Token。不要猜 Token。"})
     _clear_auth_failures(ip)
     # Optional configured identity header (SDK FASTMESH1211_AGENT_ID):
     # a mismatch with a per-agent token means the wrong token is
     # paired with this agent — fail loudly instead of acting as
     # someone else. Legacy token + header is the transition state
-    # and stays allowed (identity remains legacy, honestly).
+    # and stays allowed (identity remains legacy, honestly). The
+    # same check covers device binding: a device bound to agent B
+    # must not silently act while configured as agent A.
     claimed = (request.headers.get("x-fastmesh-agent-id") or "").strip()
     if claimed and not identity.legacy \
             and claimed != identity.agent_id:
         raise HTTPException(status_code=403, detail={
             "ok": False, "code": "AGENT_IDENTITY_MISMATCH",
             "message": "configured agent id does not match token",
-            "instruction": "FASTMESH1211_AGENT_ID 与 Token 所属 "
-                           "Agent 不一致：换上自己那份 Token，"
-                           "不要借用别的 Agent 的。"})
+            "instruction": "FASTMESH1211_AGENT_ID 与当前身份"
+                           "（Token 所属或设备绑定）不一致："
+                           "改成自己的 ID，不要借用别的 "
+                           "Agent 的身份。"})
     request.state.fastmesh_identity = identity
     presence_store.touch(identity)

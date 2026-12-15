@@ -2194,7 +2194,8 @@ class ProtocolMiddleware:
                     headers0, client_ip=client)
                 if ident0 is not None and (
                         not settings.allowed_ips
-                        or client in settings.allowed_ips) \
+                        or client in settings.allowed_ips
+                        or ident0.auth_method == "device") \
                         and not ident0.has(cap):
                     await _send_json(send, 403, {
                         "ok": False,
@@ -2222,8 +2223,11 @@ class ProtocolMiddleware:
 
         identity = identity_from_headers(headers0, client_ip=client)
         authed = identity is not None
+        # Owner-bound device (0.10.46) is allowlisted by binding.
         allowlisted = not settings.allowed_ips or \
-            client in settings.allowed_ips
+            client in settings.allowed_ips or \
+            (identity is not None
+             and identity.auth_method == "device")
         scope = {**scope, "fastmesh_identity": identity}
         if not (authed and allowlisted):
             # Fall through to normal 401/403; no operation for

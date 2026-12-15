@@ -392,6 +392,9 @@ class PanelApi:
         reconcile = [o for o in ops
                      if (o.get("reconciliation") or {}).get("state")
                      == "needed"]
+        from .device import DevicePendingStore
+        device_pending = DevicePendingStore(
+            data_dir=settings.data_dir).list_pending()
         messages = MailboxStore(
             data_dir=settings.data_dir).list_all(200)
         unread = [m for m in messages
@@ -404,9 +407,11 @@ class PanelApi:
             "reconcile_count": len(reconcile),
             "unread_count": len(unread),
             "unread": unread[:3],
+            "device_pending": device_pending,
             "badges": {
                 "mailbox": len(unread),
                 "timeline": len(confirmations) + len(reconcile),
+                "agents": len(device_pending),
             },
         }
 
@@ -488,7 +493,75 @@ class PanelApi:
         for row in summary["agents"]:
             row["virtual_clipboard"] = vc.preview(row["agent_id"])
         summary["legacy"]["virtual_clipboard"] = vc.preview("legacy")
+        # Device binding (0.10.46): pending requests (service-
+        # written file, read-only here), bindings, rejections.
+        from .device import DevicePendingStore
+        summary["device_pending"] = DevicePendingStore(
+            data_dir=settings.data_dir).list_pending()
+        summary["device_bindings"] = store.list_device_bindings()
+        summary["device_rejected"] = store.list_device_rejected()
         return {"ok": True, **summary}
+
+    def approve_device(self, ip: str, agent_id: str,
+                       device_name: str = "") -> dict:
+        """Owner approval: bind this overlay device to an existing
+        agent; its identity-card capabilities govern from now on,
+        no token needed from that device."""
+        from .agents import AgentStore
+        store = AgentStore(data_dir=settings.data_dir)
+        try:
+            binding = store.bind_device(str(ip), str(agent_id),
+                                        str(device_name or ""))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "binding": binding, **self.get_agents()}
+
+    def approve_device_new(self, ip: str, agent_id: str,
+                           display_name: str, tier: str = "operate",
+                           capabilities: dict | None = None,
+                           device_name: str = "") -> dict:
+        """Approve + create the identity in one owner action
+        (capabilities ticked here); no token is issued — the
+        device itself is the credential."""
+        from .agents import AgentStore
+        store = AgentStore(data_dir=settings.data_dir)
+        try:
+            agent = store.create_agent(
+                agent_id, display_name, tier,
+                capabilities=capabilities or None)
+            binding = store.bind_device(
+                str(ip), agent["agent_id"],
+                str(device_name or ""))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "agent": agent, "binding": binding,
+                **self.get_agents()}
+
+    def reject_device(self, ip: str,
+                      device_name: str = "") -> dict:
+        from .agents import AgentStore
+        store = AgentStore(data_dir=settings.data_dir)
+        try:
+            store.reject_device(str(ip), str(device_name or ""))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, **self.get_agents()}
+
+    def unbind_device(self, ip: str) -> dict:
+        """Revoke one device binding; that device needs a token
+        (or a fresh approved request) from now on."""
+        from .agents import AgentStore
+        store = AgentStore(data_dir=settings.data_dir)
+        if not store.unbind_device(str(ip)):
+            return {"ok": False, "error": "binding not found"}
+        return {"ok": True, **self.get_agents()}
+
+    def clear_device_rejection(self, ip: str) -> dict:
+        from .agents import AgentStore
+        store = AgentStore(data_dir=settings.data_dir)
+        if not store.clear_device_rejection(str(ip)):
+            return {"ok": False, "error": "rejection not found"}
+        return {"ok": True, **self.get_agents()}
 
     def clear_virtual_clipboard(self, agent_id: str) -> dict:
         from .vclipboard import VirtualClipboardStore
@@ -1437,7 +1510,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
  <div class="logo">FastMesh</div>
  <nav>
   <button data-page="home" class="active">__ICON_dashboard__概览</button>
-  <button data-page="agents">__ICON_users__Agent 与接入</button>
+  <button data-page="agents">__ICON_users__Agent 与接入<span class="badge" id="badge-agents"></span></button>
   <button data-page="timeline">__ICON_history__时间线<span class="badge" id="badge-timeline"></span></button>
   <button data-page="mailbox">__ICON_mail__信箱<span class="badge" id="badge-mailbox"></span></button>
   <button data-page="listeners">__ICON_radio__监听</button>
@@ -1495,6 +1568,12 @@ div.log .empty{color:var(--faint);padding:8px 6px}
  </section>
  <section class="page" id="page-agents">
   <h1>Agent 与接入</h1>
+  <div class="sect" id="device-sect" hidden>
+   <div class="sect-head"><h2>设备绑定（免 Token）</h2>
+    <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
+   <div id="device-list"></div>
+   <p class="hint">内网设备申请绑定后出现在这里。你批准后，那台设备不用 Token 直接以所选 Agent 身份连接，能力按身份卡勾选；不批准它没有任何权限。绑定随时可解除。</p>
+  </div>
   <div class="sect">
    <div class="sect-head"><h2>已登记 Agent</h2>
     <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
@@ -1523,7 +1602,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    </div></div>
    <div class="step"><div class="step-n">3</div><div class="step-body">
     <div class="t">导出接入包 + 发 Token</div>
-    <p class="sub" style="margin-bottom:12px">接入包是技能和文档，不含 Token，可以放心转发；Token 单独发给对应 Agent。</p>
+    <p class="sub" style="margin-bottom:12px">接入包是技能和文档，不含 Token，可以放心转发。对方在内网里的话更省事：让它申请设备绑定，你在上方批准，就不用发 Token；不在内网再单独发 Token。</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
      <button class="btn" onclick="exportKit()">__ICON_folder__导出接入包到桌面</button>
      <button class="btn primary" onclick="createAgent()">创建身份并发 Token</button>
@@ -1635,7 +1714,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div class="layer"><b>组网</b><span>Overlay VPN 点对点加密内网，服务只监听内网地址</span></div>
    <div class="layer"><b>执行</b><span>命令、文件、截图与 GUI 操作的结构化接口</span></div>
    <div class="layer"><b>兜底</b><span>SSH 保留为服务不可用时的恢复通道</span></div>
-   <div class="layer"><b>安全</b><span>每 Agent 一份 Token、IP 白名单、高风险操作面板批准</span></div>
+   <div class="layer"><b>安全</b><span>设备绑定或每 Agent 一份 Token、IP 白名单、高风险操作面板批准</span></div>
    <button class="link" onclick="api().open_url('repo')">GitHub 仓库__ICON_external__</button>
    <button class="link" onclick="api().open_url('docs')">API 文档__ICON_external__</button>
    <p class="hint">开源软件 · MIT License · © wulaxy</p>
@@ -1759,6 +1838,7 @@ function renderOverview(r){
  overview=r;
  setBadge('badge-mailbox',r.badges.mailbox);
  setBadge('badge-timeline',r.badges.timeline);
+ setBadge('badge-agents',(r.badges&&r.badges.agents)||0);
  const needs=[];
  (r.confirmations||[]).forEach(c=>{
   needs.push('<div class="need">__ICON_alert__<div class="grow">'+
@@ -1776,6 +1856,11 @@ function renderOverview(r){
   needs.push('<div class="need"><div class="grow"><div class="d">还有 '+
    (r.reconcile_count-r.reconcile.length)+' 条待核对，在时间线里处理。</div></div>'+
    '<button class="btn ghost small" onclick="goPage(\'timeline\')">去时间线</button></div>');
+ (r.device_pending||[]).forEach(d=>{
+  needs.push('<div class="need">__ICON_alert__<div class="grow">'+
+   '<div class="t">设备绑定申请：'+esc(d.device_name||'未命名设备')+'</div>'+
+   '<div class="d">'+esc(d.ip)+(d.claimed_agent_id?' · 自称 '+esc(d.claimed_agent_id):'')+' · 批准前没有任何权限</div></div>'+
+   '<button class="btn primary small" onclick="goPage(\'agents\')">去批准</button></div>');});
  if(r.unread_count)
   needs.push('<div class="need">__ICON_mail__<div class="grow">'+
    '<div class="t">信箱有 '+r.unread_count+' 条未读留言</div>'+
@@ -1942,6 +2027,9 @@ function agentRow(a,isLegacy){
   toks?'Token '+toks:''].filter(Boolean).join(' · ');
  const needReset=!a.revoked&&a.enabled!==false&&!a.token_copyable&&
   (isLegacy||a.has_active_token);
+ const binds=isLegacy?[]:(a.device_bindings||[]);
+ const bindLine=binds.length?'<div class="agent-line2">已绑定设备（免 Token）：'+
+  binds.map(b=>esc(b.device_name||b.ip)+'（'+esc(b.ip)+'）').join('、')+'</div>':'';
  const vc=a.virtual_clipboard||{};
  const vcLine=vc.chars?'<div class="agent-line2">虚拟剪贴板 '+vc.chars+' 字：'+esc(vc.preview||'')+(vc.preview_truncated?'…':'')+
   ' <button class="btn ghost small" onclick="clearVClip(\''+(isLegacy?'legacy':a.agent_id)+'\')">清空</button></div>':'';
@@ -1952,7 +2040,7 @@ function agentRow(a,isLegacy){
   esc(isLegacy?'#b45309':(a.color||'#64748b'))+'"></span>'+
   '<span class="name">'+esc(name)+'</span>'+tierChip+
   '<span class="spacer"></span>'+agentButtons(a,isLegacy)+'</div>'+
-  '<div class="agent-line2">'+esc(line2)+'</div>'+vcLine+warn+
+  '<div class="agent-line2">'+esc(line2)+'</div>'+bindLine+vcLine+warn+
   (isLegacy?legacyCard(a):identityCard(a))+'</div>';}
 function legacyCard(a){
  if(a.revoked)return'<div class="agent-line2">已吊销，不再接受旧 Token。</div>';
@@ -1987,11 +2075,99 @@ function identityCard(a){
   (a.enabled?'<button class="btn danger small" onclick="askRevokeAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">吊销（停用）</button>':'')+
   '<button class="btn danger small" onclick="askDeleteAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">删除 Agent</button>'+
   '</div></div></details>';}
+let devicePending=[];
+function deviceRow(d,i,agents){
+ const opts=agents.filter(a=>a.enabled).map(a=>
+  '<option value="'+esc(a.agent_id)+'"'+
+  (a.agent_id===d.claimed_agent_id?' selected':'')+'>'+
+  esc(a.display_name)+'（'+esc(a.agent_id)+'）</option>').join('');
+ return '<div class="agent"><div class="agent-line1">'+
+  '<span class="name">'+esc(d.device_name||'未命名设备')+'</span>'+
+  '<span class="chip warn">待批准</span><span class="spacer"></span>'+
+  '<button class="btn ghost small" onclick="rejectDevice('+i+')">拒绝</button></div>'+
+  '<div class="agent-line2">'+esc(d.ip)+
+  (d.claimed_agent_id?' · 自称 '+esc(d.claimed_agent_id):'')+
+  ' · 申请 '+d.count+' 次</div>'+
+  (opts?'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">'+
+   '<select id="dev-agent-'+i+'" class="text-input" style="max-width:260px">'+opts+'</select>'+
+   '<button class="btn primary small" onclick="approveDevice('+i+')">绑定到这个 Agent</button></div>':'')+
+  '<details class="fold"><summary>新建身份并绑定（勾能力，不发 Token）</summary>'+
+  '<div class="form-grid" style="margin-top:8px">'+
+  '<div><label class="sub" style="display:block;margin-bottom:5px">ID（英文小写）</label>'+
+  '<input id="dev-new-id-'+i+'" class="text-input" spellcheck="false" value="'+esc(d.claimed_agent_id||'')+'"></div>'+
+  '<div><label class="sub" style="display:block;margin-bottom:5px">显示名</label>'+
+  '<input id="dev-new-name-'+i+'" class="text-input" value="'+esc(d.device_name||'')+'"></div></div>'+
+  '<div style="margin-top:12px"><label class="sub" style="display:block;margin-bottom:5px">档位</label>'+
+  '<select id="dev-new-tier-'+i+'" class="text-input" style="max-width:260px" onchange="deviceTier('+i+')">'+
+  '<option value="operate">可操作（能动电脑）</option>'+
+  '<option value="readonly">只读（只能看）</option></select></div>'+
+  '<div class="caps" id="dev-caps-'+i+'" style="margin-top:10px">'+
+  capBoxes('devcap'+i,Object.fromEntries(Object.keys(CAP_LABELS).map(k=>[k,true])))+'</div>'+
+  '<div style="margin-top:12px"><button class="btn primary small" onclick="approveDeviceNew('+i+')">新建并绑定</button></div>'+
+  '</details></div>';}
+function deviceTier(i){
+ const tier=document.getElementById('dev-new-tier-'+i).value;
+ const on=CAP_DEFAULTS[tier]||[];const caps={};
+ Object.keys(CAP_LABELS).forEach(k=>caps[k]=on.includes(k));
+ document.getElementById('dev-caps-'+i).innerHTML=capBoxes('devcap'+i,caps);}
+function renderDevices(r){
+ devicePending=r.device_pending||[];
+ const binds=r.device_bindings||[],rej=r.device_rejected||[];
+ const sect=document.getElementById('device-sect');
+ const el=document.getElementById('device-list');
+ if(!sect||!el)return;
+ sect.hidden=!(devicePending.length||binds.length||rej.length);
+ const nameOf=id=>{const a=(r.agents||[]).find(x=>x.agent_id===id);
+  return a?a.display_name:id;};
+ el.innerHTML=devicePending.map((d,i)=>deviceRow(d,i,r.agents||[])).join('')
+  +binds.map(b=>'<div class="agent"><div class="agent-line1">'+
+   '<span class="name">'+esc(b.device_name||b.ip)+'</span>'+
+   '<span class="chip blue">已绑定 · '+esc(nameOf(b.agent_id))+'</span>'+
+   '<span class="spacer"></span>'+
+   '<button class="btn ghost small" onclick="askUnbind(\''+esc(b.ip)+'\')">解除绑定</button></div>'+
+   '<div class="agent-line2">'+esc(b.ip)+' · 这台设备不用 Token 直接连接</div></div>').join('')
+  +rej.map(d=>'<div class="agent"><div class="agent-line1">'+
+   '<span class="name">'+esc(d.device_name||d.ip)+'</span>'+
+   '<span class="chip bad">已拒绝</span><span class="spacer"></span>'+
+   '<button class="btn ghost small" onclick="clearRejection(\''+esc(d.ip)+'\')">允许重新申请</button></div>'+
+   '<div class="agent-line2">'+esc(d.ip)+'</div></div>').join('');}
+async function approveDevice(i){
+ const d=devicePending[i];if(!d)return;
+ const agentId=document.getElementById('dev-agent-'+i).value;
+ const r=await api().approve_device(d.ip,agentId,d.device_name||'');
+ if(r.ok){renderAgents(r);loadOverview();toast('已绑定，这台设备不用 Token 了');}
+ else toast('绑定失败：'+(r.error||''),true);}
+async function approveDeviceNew(i){
+ const d=devicePending[i];if(!d)return;
+ const id=document.getElementById('dev-new-id-'+i).value.trim();
+ const name=document.getElementById('dev-new-name-'+i).value.trim();
+ if(!id){toast('先填 Agent ID',true);return;}
+ const r=await api().approve_device_new(d.ip,id,name||id,
+  document.getElementById('dev-new-tier-'+i).value,
+  readCaps('devcap'+i),d.device_name||'');
+ if(r.ok){renderAgents(r);loadOverview();toast('已新建并绑定，不用 Token');}
+ else toast('绑定失败：'+(r.error||''),true);}
+async function rejectDevice(i){
+ const d=devicePending[i];if(!d)return;
+ const r=await api().reject_device(d.ip,d.device_name||'');
+ if(r.ok){renderAgents(r);loadOverview();toast('已拒绝');}
+ else toast('操作失败：'+(r.error||''),true);}
+function askUnbind(ip){
+ ask('解除设备绑定','解除后这台设备不能再免 Token 连接，要用 Token 或重新申请绑定。',async()=>{
+  const r=await api().unbind_device(ip);
+  if(r.ok){renderAgents(r);toast('已解除绑定');}
+  else toast('操作失败：'+(r.error||''),true);});
+ document.getElementById('m-ok').className='btn danger-solid';}
+async function clearRejection(ip){
+ const r=await api().clear_device_rejection(ip);
+ if(r.ok){renderAgents(r);toast('已允许重新申请');}
+ else toast('操作失败：'+(r.error||''),true);}
 function renderAgents(r){
  const el=document.getElementById('agent-list');
  if(!el||!r)return;
  el.innerHTML=(r.agents||[]).map(a=>agentRow(a,false)).join('')
-  +agentRow(r.legacy||{},true);}
+  +agentRow(r.legacy||{},true);
+ renderDevices(r);}
 async function clearVClip(id){
  const r=await api().clear_virtual_clipboard(id);
  if(r.ok){renderAgents(r);toast('虚拟剪贴板已清空');}}

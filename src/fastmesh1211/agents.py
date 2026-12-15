@@ -26,10 +26,20 @@ service process; the registry is written by the panel (create /
 rotate / revoke) and read by the service with mtime reload, so a
 revocation takes effect without a restart and the two processes
 never write the same file.
+
+Device binding (0.10.46): an overlay device (Tailscale node) can be
+bound to an agent by the owner in the panel; requests from that
+source IP then authenticate as the agent without a token — the
+overlay already authenticated the device, and the token never has
+to travel through chat. Unknown devices can only file a pending
+registration request (``device_pending.json``, service-written);
+nothing is auto-bound, approval/rejection/unbinding are panel-only
+writes to the registry, and token auth keeps working unchanged.
 """
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 import secrets
@@ -85,6 +95,40 @@ def _iso(ts: float | None) -> str | None:
 
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+# Explicit overlay/LAN ranges. NOT ipaddress.is_private: that
+# also covers documentation/benchmarking ranges (203.0.113.0/24
+# etc.) which must never be trusted as a device identity.
+_OVERLAY_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "100.64.0.0/10",    # Tailscale IPv4 (CGNAT)
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",  # RFC1918 LAN
+    "127.0.0.0/8",      # loopback
+    "fd7a:115c:a1e0::/48",  # Tailscale IPv6
+    "fc00::/7",         # ULA
+    "::1/128",          # loopback v6
+))
+
+
+def is_overlay_ip(value: str | None) -> bool:
+    """True for overlay/LAN/loopback source addresses — the only
+    sources device binding trusts. A public source can never
+    register or use a binding, whatever the panel says: the
+    binding key is only meaningful inside the overlay."""
+    try:
+        ip = ipaddress.ip_address(str(value or "").strip())
+    except ValueError:
+        return False
+    return any(ip.version == net.version and ip in net
+               for net in _OVERLAY_NETS)
+
+
+def sanitize_device_name(value: object) -> str:
+    """Self-reported device label for the panel pending list:
+    display only, never authorization. Strip control chars and
+    cap length so a pending request cannot spoof panel layout."""
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(value or ""))
+    return re.sub(r"\s+", " ", text).strip()[:64]
 
 
 def normalize_tier(tier: str | None) -> str:
@@ -192,6 +236,11 @@ class Identity:
     capabilities: dict | None = None
     expires_at: float | None = None
     allowed_ips: tuple = ()
+    # How this request proved itself: "token" (per-agent token),
+    # "device" (owner-bound overlay source IP, no token), or
+    # "legacy" (shared transition token). Audit/display only —
+    # capabilities and L3 rules are identical either way.
+    auth_method: str = "token"
 
     @property
     def readonly(self) -> bool:
@@ -207,6 +256,7 @@ class Identity:
         return {"agent_id": self.agent_id,
                 "display_name": self.display_name,
                 "tier": self.tier, "legacy": self.legacy,
+                "auth_method": self.auth_method,
                 "color": self.color,
                 "capabilities": normalize_capabilities(
                     self.tier, self.capabilities),
@@ -216,7 +266,7 @@ class Identity:
 
 LEGACY_IDENTITY = Identity(
     LEGACY_ID, LEGACY_DISPLAY, "operate", legacy=True,
-    color="#b45309",
+    color="#b45309", auth_method="legacy",
     capabilities=default_capabilities("operate"))
 
 
@@ -229,7 +279,9 @@ class AgentStore:
     def __init__(self, data_dir=None):
         self._dir = data_dir
         self._lock = threading.RLock()
-        self._data: dict = {"agents": {}, "legacy": {}, "audit": []}
+        self._data: dict = {"agents": {}, "legacy": {}, "audit": [],
+                            "device_bindings": {},
+                            "device_rejected": {}}
         self._loaded = False
         self._mtime = None
 
@@ -247,7 +299,8 @@ class AgentStore:
             return
         self._loaded = True
         self._mtime = mtime
-        data = {"agents": {}, "legacy": {}, "audit": []}
+        data = {"agents": {}, "legacy": {}, "audit": [],
+                "device_bindings": {}, "device_rejected": {}}
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except Exception:
@@ -262,6 +315,11 @@ class AgentStore:
             if isinstance(raw.get("audit"), list):
                 data["audit"] = [a for a in raw["audit"]
                                   if isinstance(a, dict)]
+            for key in ("device_bindings", "device_rejected"):
+                if isinstance(raw.get(key), dict):
+                    data[key] = {
+                        str(k): v for k, v in raw[key].items()
+                        if isinstance(v, dict)}
         self._data = data
 
     def _save_locked(self) -> None:
@@ -383,9 +441,20 @@ class AgentStore:
             if agent_id not in self._data["agents"]:
                 return False
             del self._data["agents"][agent_id]
+            self._drop_bindings_locked(agent_id)
             self._audit_locked("agent_deleted", agent_id)
             self._save_locked()
             return True
+
+    def _drop_bindings_locked(self, agent_id: str) -> list[str]:
+        """Remove every device binding of an agent (revoke/delete);
+        returns the dropped source IPs for the audit detail."""
+        bindings = self._data.setdefault("device_bindings", {})
+        dropped = [ip for ip, row in bindings.items()
+                   if row.get("agent_id") == agent_id]
+        for ip in dropped:
+            del bindings[ip]
+        return dropped
 
     def display_name(self, agent_id: str | None) -> str:
         if agent_id == OWNER_ID:
@@ -494,7 +563,9 @@ class AgentStore:
             return False
 
     def revoke_agent(self, agent_id: str) -> bool:
-        """Disable the agent and revoke all its tokens at once."""
+        """Disable the agent, revoke all its tokens and drop its
+        device bindings at once (re-issuing a token later does not
+        silently revive a binding the owner revoked)."""
         with self._lock:
             self._ensure_loaded()
             agent = self._data["agents"].get(agent_id)
@@ -506,7 +577,11 @@ class AgentStore:
                 if not meta.get("revoked_at"):
                     meta["revoked_at"] = now
                 meta.pop("vault", None)
-            self._audit_locked("agent_revoked", agent_id)
+            dropped = self._drop_bindings_locked(agent_id)
+            self._audit_locked(
+                "agent_revoked", agent_id,
+                "bindings_dropped=" + ",".join(dropped)
+                if dropped else "")
             self._save_locked()
             return True
 
@@ -590,6 +665,164 @@ class AgentStore:
             legacy.pop("vault", None)
             self._audit_locked("legacy_revoked", LEGACY_ID)
             self._save_locked()
+
+    # ---------------------------------------------- device binding
+    def device_binding(self, client_ip: str | None) -> dict | None:
+        """Binding row for a source IP, or None. Read-only; the
+        service calls this per request (mtime reload keeps panel
+        approvals/revocations effective without a restart)."""
+        if not client_ip:
+            return None
+        with self._lock:
+            self._ensure_loaded()
+            row = self._data.get("device_bindings", {}).get(
+                str(client_ip))
+            return dict(row) if row else None
+
+    def list_device_bindings(self) -> list[dict]:
+        with self._lock:
+            self._ensure_loaded()
+            return [{"ip": ip, **self._public_binding(row)}
+                    for ip, row in sorted(
+                        self._data.get("device_bindings",
+                                       {}).items())]
+
+    @staticmethod
+    def _public_binding(row: dict) -> dict:
+        return {"agent_id": row.get("agent_id"),
+                "device_name": row.get("device_name") or "",
+                "bound_at": _iso(row.get("bound_at"))}
+
+    def bind_device(self, client_ip: str, agent_id: str,
+                    device_name: str = "") -> dict:
+        """Owner-panel approval: bind an overlay source IP to an
+        agent. The agent's identity card (capabilities/expiry)
+        governs device-authenticated requests exactly like token
+        ones. Re-binding an IP moves it to the new agent."""
+        ip = str(client_ip or "").strip()
+        if not is_overlay_ip(ip):
+            raise ValueError(
+                "只能绑定内网设备地址（Tailscale/局域网），"
+                "公网地址不能绑定")
+        with self._lock:
+            self._ensure_loaded()
+            agent = self._data["agents"].get(agent_id)
+            if agent is None:
+                raise KeyError(agent_id)
+            row = {"agent_id": agent_id,
+                   "device_name": sanitize_device_name(device_name),
+                   "bound_at": _now()}
+            self._data.setdefault("device_bindings", {})[ip] = row
+            self._data.setdefault("device_rejected", {}).pop(ip, None)
+            agent["enabled"] = True
+            self._audit_locked("device_bound", agent_id,
+                               f"ip={ip} name={row['device_name']}")
+            self._save_locked()
+            return {"ip": ip, **self._public_binding(row)}
+
+    def unbind_device(self, client_ip: str) -> bool:
+        """Owner-panel revocation of one device binding; the
+        device falls back to token auth / pending registration."""
+        ip = str(client_ip or "").strip()
+        with self._lock:
+            self._ensure_loaded()
+            row = self._data.setdefault(
+                "device_bindings", {}).pop(ip, None)
+            if row is None:
+                return False
+            self._audit_locked("device_unbound",
+                               str(row.get("agent_id") or ""),
+                               f"ip={ip}")
+            self._save_locked()
+            return True
+
+    def device_rejection(self, client_ip: str | None) -> dict | None:
+        if not client_ip:
+            return None
+        with self._lock:
+            self._ensure_loaded()
+            row = self._data.get("device_rejected", {}).get(
+                str(client_ip))
+            if not row:
+                return None
+            return {"ip": str(client_ip),
+                    "device_name": row.get("device_name") or "",
+                    "rejected_at": _iso(row.get("rejected_at")),
+                    "rejected_ts": row.get("rejected_at")}
+
+    def list_device_rejected(self) -> list[dict]:
+        with self._lock:
+            self._ensure_loaded()
+            return [self.device_rejection(ip) for ip in sorted(
+                self._data.get("device_rejected", {}))]
+
+    def reject_device(self, client_ip: str,
+                      device_name: str = "") -> dict:
+        """Owner-panel rejection: the device cannot re-register
+        during the cooldown (see device.py); the panel can clear
+        the rejection to let it ask again."""
+        ip = str(client_ip or "").strip()
+        if not is_overlay_ip(ip):
+            raise ValueError("只能拒绝内网设备地址")
+        with self._lock:
+            self._ensure_loaded()
+            row = {"device_name": sanitize_device_name(device_name),
+                   "rejected_at": _now()}
+            self._data.setdefault("device_rejected", {})[ip] = row
+            self._audit_locked("device_rejected", "",
+                               f"ip={ip} name={row['device_name']}")
+            self._save_locked()
+            return {"ip": ip, "device_name": row["device_name"],
+                    "rejected_at": _iso(row["rejected_at"])}
+
+    def clear_device_rejection(self, client_ip: str) -> bool:
+        ip = str(client_ip or "").strip()
+        with self._lock:
+            self._ensure_loaded()
+            if self._data.setdefault(
+                    "device_rejected", {}).pop(ip, None) is None:
+                return False
+            self._audit_locked("device_rejection_cleared", "",
+                               f"ip={ip}")
+            self._save_locked()
+            return True
+
+    def authenticate_device(self, client_ip: str | None,
+                            now: float | None = None
+                            ) -> Identity | None:
+        """Resolve a bound overlay source IP to its agent identity
+        (no token). Same gates as token auth: agent enabled, card
+        expiry, card IP binding. Public sources never match, even
+        if a binding row somehow exists for one."""
+        if not client_ip or not is_overlay_ip(client_ip):
+            return None
+        now = _now() if now is None else now
+        with self._lock:
+            self._ensure_loaded()
+            row = self._data.get("device_bindings", {}).get(
+                str(client_ip))
+            if not row:
+                return None
+            agent = self._data["agents"].get(
+                str(row.get("agent_id") or ""))
+            if agent is None or not agent.get("enabled", True):
+                return None
+            expiry = agent.get("expires_at")
+            if expiry and now >= float(expiry):
+                return None
+            bound_ips = agent.get("allowed_ips")
+            if bound_ips and str(client_ip) not in bound_ips:
+                return None
+            tier = normalize_tier(agent.get("tier"))
+            return Identity(
+                agent["agent_id"],
+                agent.get("display_name") or agent["agent_id"],
+                tier, token_id=None, auth_method="device",
+                color=agent.get("color") or "#64748b",
+                capabilities=normalize_capabilities(
+                    tier, agent.get("capabilities")),
+                expires_at=expiry,
+                allowed_ips=tuple(bound_ips or ()))
 
     # ---------------------------------------------------------- auth
     def authenticate(self, supplied: str | None,
@@ -685,6 +918,11 @@ class AgentStore:
             "allowed_ips": list(agent.get("allowed_ips") or []),
             "tokens": [self._public_token(m)
                        for m in agent.get("tokens", [])],
+            "device_bindings": [
+                {"ip": ip, **self._public_binding(row)}
+                for ip, row in sorted(
+                    self._data.get("device_bindings", {}).items())
+                if row.get("agent_id") == agent["agent_id"]],
         }
 
 

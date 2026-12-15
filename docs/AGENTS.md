@@ -29,11 +29,13 @@
    Token 保管：只放环境变量或权限受限的密钥文件
    （`FASTMESH1211_TOKEN_FILE`），不进代码、日志、聊天和 URL。
    Token 等于整机控制权，泄露即请主人轮换。
-   多 Agent（0.10.34）：一个 Agent 一份 Token（面板「Agent 与接入」页
-   创建/复制/重置/吊销，鉴权比哈希、面板复制走 DPAPI 加密保管，
-   无 HTTP 接口返回 Token），再配
-   `FASTMESH1211_AGENT_ID=<你的 id>`；身份靠 Token 证明，
-   配置 id 与 Token 所属不一致返回 403。任务归创建者所有，
+   多 Agent：设备绑定（0.10.46，内网设备首选）或一个 Agent
+   一份 Token。设备绑定：配好 URL+AGENT_ID 后 POST
+   /device/register 申请，主人在面板「Agent 与接入」页批准
+   （绑定到身份并勾能力），之后不用 Token；批准前无权限，
+   被拒不要反复申请。Token 方式：面板创建/复制/重置/吊销，
+   鉴权比哈希、面板复制走 DPAPI 加密保管，无 HTTP 接口返回
+   Token。身份靠凭据证明，配置 id 与身份不一致返回 403。任务归创建者所有，
    别的 Agent 写它返回 403 `TASK_NOT_OWNED`；写操作不用登记，
    服务端执行前自动记 Operation，显式任务只用于委派/长目标，
    带错 task_id 被拒不降级。GUI 租约绑 actor+instance，409
@@ -75,7 +77,8 @@
 | 接管状态 | `GET /gui/control-state` · `GET /gui/wait-resume?timeout=60`（长轮询等主人恢复） |
 | 软件事件 | `GET /events/wait?source=trae-cn&type=trae.task_stop&timeout=300`（等 Trae 任务完成） · `GET /events?since=` · `GET /events/adapters` |
 
-除 `/health` 外都要 Token 头；来源 IP 不在白名单返回 403。
+除 `/health`、`/device/*` 外都要凭据（Token 头或已绑定设备）；
+来源 IP 不在白名单且未绑定返回 403。
 
 隧道往返很贵（单请求约 0.3–0.7 秒，新建连接再多约 0.5 秒握手），
 所以：复用同一条 keep-alive 连接；开工先 `GET /snapshot` 一次拿全，

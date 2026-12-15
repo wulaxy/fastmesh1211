@@ -2,9 +2,11 @@
 
 Wraps the HTTP API as MCP tools so MCP-capable agents can operate the
 PC without speaking HTTP themselves. Configuration is the same as the
-Python client: FASTMESH1211_URL, FASTMESH1211_TOKEN (your OWN
-per-agent token; or FASTMESH1211_TOKEN_FILE) and
-FASTMESH1211_AGENT_ID. Identity comes from the token; tasks are
+Python client: FASTMESH1211_URL and FASTMESH1211_AGENT_ID, plus
+FASTMESH1211_TOKEN (your OWN per-agent token; or
+FASTMESH1211_TOKEN_FILE) — or no token at all on an owner-bound
+overlay device (0.10.46 device binding). Identity comes from
+the credential; tasks are
 owned by your agent and the GUI lease arbitrates between agents
 (409 GUI_BUSY names the holder — do not retry-loop). The token is
 never logged or returned.
@@ -295,7 +297,7 @@ TOOL_DESCRIPTIONS = {
     "window_close": "Ask a window to close (WM_CLOSE, not a kill); evidence waits for it to disappear.",
     "processes": "List processes with pid/name/create_time.",
     "process_kill": "Kill by pid+create_time only (never by name; PID reuse = 409). Destructive: confirm with the user first.",
-    "agent_me": "Who your token belongs to (agent id, display name, tier, identity-card capabilities, expiry, IP binding) + current GUI lease holder. Capability checkboxes are owner-panel only; denied capability = 403 CAPABILITY_DENIED before execution, do not work around it.",
+    "agent_me": "Who you are (agent id, display name, tier, auth_method token/device, identity-card capabilities, expiry, IP binding) + current GUI lease holder. Capability checkboxes are owner-panel only; denied capability = 403 CAPABILITY_DENIED before execution, do not work around it.",
     "agents": "All agents with presence facts: last request time, current task, derived activity, GUI lease holder. No fake online state.",
     "gui_lease": "Current GUI lease holder (agent + instance + optional task + held/idle seconds), or null. Lease binds actor+instance, not Task.",
     "release_gui_lease": "Release YOUR GUI lease so another agent can drive. Leases also auto-release after 5 min idle or on owner takeover.",

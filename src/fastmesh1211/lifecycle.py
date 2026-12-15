@@ -68,7 +68,10 @@ def _request_identity(request):
         return identity
     # Intent lanes pass a SimpleNamespace with headers only.
     from .security import identity_from_headers
-    return identity_from_headers(request.headers)
+    client = getattr(request, "client", None)
+    return identity_from_headers(
+        request.headers,
+        client_ip=client.host if client else None)
 
 
 def gui_busy_error(holder_lease: dict | None,
