@@ -155,7 +155,7 @@ def _check_roundtrip() -> str:
     if lifecycle.payload_hash("sequence", {"ops": []}) != \
             lifecycle.payload_hash("sequence", {"ops": []}):
         raise RuntimeError("gui payload hash not stable")
-    if "snapshot" not in mcp_server.CORE_TOOLS or \
+    if "observe" not in mcp_server.CORE_TOOLS or \
             "adapters" in mcp_server.CORE_TOOLS:
         raise RuntimeError("MCP core grouping broken")
     return "snapshot + sequence + epoch + dedupe + wait + mcp core ok"
