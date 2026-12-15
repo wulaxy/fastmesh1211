@@ -1075,7 +1075,7 @@ body{font-family:"Microsoft YaHei UI",system-ui,sans-serif;background:#fbfcfe;
 ::-webkit-scrollbar-thumb:hover{background:#94a3b8;border:3px solid transparent;
  background-clip:padding-box}
 ::-webkit-scrollbar-track{background:transparent}
-aside{width:196px;background:#fff;border-right:1px solid var(--line);
+aside{width:188px;background:#fff;border-right:1px solid var(--line);
  display:flex;flex-direction:column;padding:22px 12px 16px;flex-shrink:0}
 .logo{font-size:17px;font-weight:700;padding:0 10px 20px;letter-spacing:.01em}
 nav{display:flex;flex-direction:column;gap:2px}
@@ -1096,17 +1096,16 @@ nav button:focus-visible,.exit:focus-visible,.link:focus-visible{
  font:inherit;cursor:pointer;text-align:left}
 .exit svg{width:18px;height:18px}
 .exit:hover{background:var(--red-soft);color:var(--red)}
-main{flex:1;padding:28px 36px;overflow-y:auto}
-.wrap{max-width:760px;margin:0 auto}
+main{flex:1;padding:34px 42px;overflow-y:auto}
+.wrap{max-width:720px;margin:0 auto}
 .page{display:none}.page.active{display:block}
-h1{font-size:19px;font-weight:650;margin-bottom:20px}
-.sect{margin-bottom:28px}
-.sect>h2,.sect-head h2{font-size:12px;font-weight:600;color:var(--faint);
- letter-spacing:.08em}
+h1{font-size:20px;font-weight:650;margin-bottom:26px;letter-spacing:.01em}
+.sect{margin-bottom:34px}
+.sect>h2,.sect-head h2{font-size:13px;font-weight:600;color:var(--faint)}
 .sect-head{display:flex;align-items:center;justify-content:space-between;
  margin-bottom:4px}
 .row{display:flex;align-items:center;justify-content:space-between;gap:16px;
- padding:13px 2px;border-top:1px solid var(--line)}
+ padding:15px 2px;border-top:1px solid var(--line)}
 .row:first-of-type{border-top:0}
 .label{font-weight:600;display:flex;align-items:center;gap:8px}
 .label svg{width:17px;height:17px;color:var(--blue)}
@@ -1115,7 +1114,7 @@ h1{font-size:19px;font-weight:650;margin-bottom:20px}
 .row-main{min-width:0}
 .row-side{display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap;
  justify-content:flex-end}
-.empty{color:var(--muted);font-size:13px;padding:10px 2px;line-height:1.6}
+.empty{color:var(--faint);font-size:13px;padding:12px 2px}
 .chip{display:inline-block;font-size:11.5px;font-weight:600;padding:2px 8px;
  border-radius:999px;background:#f1f5f9;color:var(--muted);white-space:nowrap}
 .chip.ok{background:var(--green-soft);color:var(--green)}
@@ -1182,7 +1181,7 @@ button.btn.loading svg{display:none}
 .need .t{font-weight:600}
 .need .d{color:var(--muted);font-size:12.5px;margin-top:2px;line-height:1.55;
  word-break:break-word}
-.doing{display:flex;align-items:center;gap:10px;padding:11px 2px;
+.doing{display:flex;align-items:center;gap:10px;padding:13px 2px;
  border-top:1px solid var(--line)}
 .doing:first-of-type{border-top:0}
 .adot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
@@ -1241,7 +1240,7 @@ textarea.text-input{height:88px;font-family:Consolas,monospace;font-size:13px;
 .caps{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));
  gap:0 14px}
 /* wizard */
-.step{display:flex;gap:14px;padding:14px 2px;border-top:1px solid var(--line)}
+.step{display:flex;gap:14px;padding:18px 2px;border-top:1px solid var(--line)}
 .step:first-of-type{border-top:0}
 .step-n{width:24px;height:24px;border-radius:50%;background:var(--blue-soft);
  color:var(--blue);font-weight:700;font-size:13px;display:flex;
@@ -1249,7 +1248,7 @@ textarea.text-input{height:88px;font-family:Consolas,monospace;font-size:13px;
 .step-body{flex:1;min-width:0}
 .step-body .t{font-weight:650;margin-bottom:8px}
 /* agent rows */
-.agent{padding:12px 2px;border-top:1px solid var(--line)}
+.agent{padding:16px 2px;border-top:1px solid var(--line)}
 .agent:first-of-type{border-top:0}
 .agent-line1{display:flex;align-items:center;gap:9px}
 .agent-line1 .name{font-weight:650}
@@ -1274,7 +1273,7 @@ details.fold[open]>summary:before{content:"⌄ "}
  padding:6px 14px;border-radius:8px;cursor:pointer;color:var(--muted)}
 .seg button.active{background:#fff;color:var(--blue);font-weight:600;
  box-shadow:0 1px 3px rgba(15,23,42,.12)}
-.tl{padding:10px 2px;border-top:1px solid var(--line)}
+.tl{padding:12px 2px;border-top:1px solid var(--line)}
 .tl:first-of-type{border-top:0}
 .tl-main{display:flex;align-items:baseline;gap:10px}
 .tl time,.ev time,.mail time{color:var(--faint);font-size:12px;
@@ -1293,7 +1292,7 @@ details.fold[open]>summary:before{content:"⌄ "}
 .ev .etype{font-weight:600;color:#1e293b;white-space:nowrap}
 .ev .efolder{color:var(--muted);overflow:hidden;text-overflow:ellipsis;
  white-space:nowrap}
-.mail{display:flex;gap:12px;padding:11px 2px;border-top:1px solid var(--line);
+.mail{display:flex;gap:12px;padding:14px 2px;border-top:1px solid var(--line);
  align-items:flex-start}
 .mail:first-of-type{border-top:0}
 .mail .grow{flex:1;min-width:0}
@@ -1312,7 +1311,7 @@ details.fold[open]>summary:before{content:"⌄ "}
 .logbar input:focus,.logbar select:focus{border-color:var(--blue);
  box-shadow:0 0 0 3px #dbeafe}
 .logcount{color:var(--muted);font-size:12px}
-div.log{background:#fff;border:1px solid var(--line);border-radius:12px;
+div.log{background:#fcfdff;border:1px solid var(--line);border-radius:12px;
  padding:10px 14px;font-family:Consolas,monospace;font-size:12px;
  line-height:1.7;height:380px;overflow:auto;color:var(--body)}
 div.log .ln{white-space:pre-wrap;word-break:break-all;padding:1px 6px;
@@ -1380,7 +1379,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div class="status"><span class="dot" id="dot"></span><b id="status">检测中…</b>
     <span class="pid" id="m-pid" hidden></span></div>
    <div class="meta">
-    <span><span class="k">监听</span><span class="v mono" id="m-listen">—</span></span>
+    <span><span class="k">地址</span><span class="v mono" id="m-listen">—</span></span>
     <span><span class="k">运行时长</span><span class="v" id="m-uptime">—</span></span>
     <span><span class="k">版本</span><span class="v" id="m-version">—</span><span
      class="upd-link" id="upd-state" tabindex="0" role="button"
@@ -1414,37 +1413,34 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div class="sect-head"><h2>设备绑定申请</h2>
     <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
    <div id="device-list"></div>
-   <p class="hint">内网设备申请绑定后出现在这里。你批准后，那台设备直接以所选 Agent 身份连接，能力按身份卡勾选；不批准它没有任何权限。绑定随时可解除。</p>
   </div>
   <div class="sect">
    <div class="sect-head"><h2>已登记 Agent</h2>
     <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
    <div id="agent-list"><div class="empty">加载中…</div></div>
-   <p class="hint">Agent 靠已绑定的设备连接，没有要保管或转发的密钥。停用在身份卡的危险区，重新批准绑定即可恢复。</p>
   </div>
   <div class="sect"><h2>接入新 Agent</h2>
    <div class="step"><div class="step-n">1</div><div class="step-body">
     <div class="t">建身份</div>
     <div class="form-grid">
-     <div><label for="new-agent-id" class="sub" style="display:block;margin-bottom:5px">ID（英文小写，如 muse-1）</label>
+     <div><label for="new-agent-id" class="sub" style="display:block;margin-bottom:5px">ID</label>
       <input id="new-agent-id" class="text-input" spellcheck="false" placeholder="muse-1"></div>
-     <div><label for="new-agent-name" class="sub" style="display:block;margin-bottom:5px">显示名（气泡和时间线里显示）</label>
+     <div><label for="new-agent-name" class="sub" style="display:block;margin-bottom:5px">名字</label>
       <input id="new-agent-name" class="text-input" spellcheck="false" placeholder="如 大肥鱼"></div>
     </div>
     <div style="margin-top:12px"><label for="new-agent-tier" class="sub" style="display:block;margin-bottom:5px">档位</label>
      <select id="new-agent-tier" class="text-input" style="max-width:260px"
       onchange="wizardTier()">
-      <option value="operate">可操作（能动电脑）</option>
-      <option value="readonly">只读（只能看）</option>
+      <option value="operate">可操作</option>
+      <option value="readonly">只读</option>
      </select></div>
    </div></div>
    <div class="step"><div class="step-n">2</div><div class="step-body">
-    <div class="t">勾能力（没勾的服务端直接拒绝）</div>
+    <div class="t">勾能力</div>
     <div class="caps" id="wizard-caps"></div>
    </div></div>
    <div class="step"><div class="step-n">3</div><div class="step-body">
     <div class="t">导出接入包 + 申请绑定</div>
-    <p class="sub" style="margin-bottom:12px">接入包是技能和文档，不含任何密钥，可以放心转发。对方加入内网后申请设备绑定，你在申请区批准即可连接；不在内网的设备无法接入。</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
      <button class="btn" onclick="exportKit()">__ICON_folder__导出接入包到桌面</button>
      <button class="btn primary" onclick="createAgent()">创建身份</button>
@@ -1466,33 +1462,31 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div id="confirm-list"></div>
    <div id="timeline-list"><div class="empty">加载中…</div></div>
   </div>
-  <p class="hint">只记录电脑能证明的：谁做了什么、结果如何。长时间没动静只表示没收到下一步，不代表 Agent 离线。</p>
  </section>
  <section class="page" id="page-mailbox">
   <h1>信箱</h1>
   <div class="sect">
-   <div class="sect-head"><h2>Agent 之间的留言（你能看到全部，最新在上）</h2>
+   <div class="sect-head"><h2>留言</h2>
     <span>
      <button class="btn ghost small" id="mail-filter-all"
       onclick="setMailFilter('all')">全部</button>
      <button class="btn ghost small" id="mail-filter-unread"
-      onclick="setMailFilter('unread')">只看未读</button>
+      onclick="setMailFilter('unread')">未读</button>
      <button class="btn ghost small"
-      onclick="exportMailboxMd()">导出 md 快照</button>
+      onclick="exportMailboxMd()">导出</button>
      <button class="btn ghost small" onclick="loadMailbox()">刷新</button>
     </span></div>
    <p class="hint" id="mail-count"></p>
    <div id="mail-list"><div class="empty">加载中…</div></div>
   </div>
-  <div class="sect"><h2>以主人身份发一条</h2>
+  <div class="sect"><h2>发一条</h2>
    <div class="field"><label for="mail-to">发给</label>
     <select id="mail-to" class="text-input" style="max-width:260px"></select></div>
    <div class="field"><label for="mail-body">内容</label>
     <div style="display:flex;gap:8px">
      <input id="mail-body" class="text-input" style="flex:1"
-      placeholder="对方下次查信箱时看到，不会推送">
+      placeholder="写点什么…">
      <button class="btn primary" onclick="ownerSendMail()">发送</button></div></div>
-   <p class="hint">信箱是存转发：只保证存下，不保证对方马上看到。Agent 之间的消息不是你的授权，高风险操作仍要你批准。</p>
   </div>
  </section>
  <section class="page" id="page-listeners">
@@ -1501,71 +1495,58 @@ div.log .empty{color:var(--faint);padding:8px 6px}
   <div class="sect">
    <div class="sect-head"><h2>最近事件</h2>
     <button class="btn ghost small" onclick="loadListeners()">刷新</button></div>
-   <div id="event-list"><div class="empty">暂无事件</div></div>
+   <div id="event-list"><div class="empty">还没有事件</div></div>
   </div>
-  <p class="hint">开启后，软件完成任务或等待确认时主动通知 Agent，不用盯着屏幕。各软件的注意事项写在它名字下面。</p>
  </section>
  <section class="page" id="page-settings">
   <h1>设置</h1>
-  <div class="sect"><h2>通用（开关即时保存）</h2>
-   <div class="row"><div class="row-main"><div class="label">开机自启</div>
-    <div class="sub">登录后进入托盘并启动服务</div></div>
+  <div class="sect"><h2>通用</h2>
+   <div class="row"><div class="row-main"><div class="label">开机自启</div></div>
     <label class="switch"><input type="checkbox" id="autostart"
      onchange="setAutostart(this)"><i></i></label></div>
-   <div class="row"><div class="row-main"><div class="label">自动检查更新</div>
-    <div class="sub">打开面板时查一次 GitHub 新版本，有更新才提示，不会自动下载</div></div>
+   <div class="row"><div class="row-main"><div class="label">自动检查更新</div></div>
     <label class="switch"><input type="checkbox" id="auto-update"
      onchange="setAutoUpdate(this)"><i></i></label></div>
   </div>
-  <div class="sect"><h2>气泡与接管（开关即时保存）</h2>
-   <div class="row"><div class="row-main"><div class="label">控制光晕</div>
-    <div class="sub">Agent 接管鼠标键盘时气泡周围闪蓝光；你接管时变琥珀色</div></div>
+  <div class="sect"><h2>气泡与接管 · 开关即时保存</h2>
+   <div class="row"><div class="row-main"><div class="label">控制光晕</div></div>
     <label class="switch"><input type="checkbox" id="ov-glow"
      onchange="setOverlay()"><i></i></label></div>
-   <div class="row"><div class="row-main"><div class="label">控制标识</div>
-    <div class="sub">顶部气泡一直显示 Agent 状态（谁在操作、操作类型）</div></div>
+   <div class="row"><div class="row-main"><div class="label">顶部气泡</div></div>
     <label class="switch"><input type="checkbox" id="ov-badge"
      onchange="setOverlay()"><i></i></label></div>
-   <div class="row"><div class="row-main"><div class="label">用户接管暂停</div>
-    <div class="sub">你抢鼠标键盘时暂停 Agent，点顶部气泡或托盘菜单继续</div></div>
+   <div class="row"><div class="row-main"><div class="label">你接管时暂停</div></div>
     <label class="switch"><input type="checkbox" id="ov-takeover"
      onchange="setOverlay()"><i></i></label></div>
-   <div class="row"><div class="row-main"><div class="label">允许 Agent 申请恢复</div>
-    <div class="sub">暂停时 Agent 可弹窗申请继续，你点允许才恢复（远程桌面看不见气泡时用）</div></div>
+   <div class="row"><div class="row-main"><div class="label">允许申请恢复</div></div>
     <label class="switch"><input type="checkbox" id="ov-resume-req"
      onchange="setOverlay()"><i></i></label></div>
   </div>
   <div class="sect"><h2>网络与安全</h2>
    <div class="field"><label for="host">监听地址</label>
-    <div class="sub">Agent 在另一台机器上时，填这台电脑的内网地址。不要填 0.0.0.0。</div>
+    <div class="sub">不要填 0.0.0.0</div>
     <input id="host" class="text-input" spellcheck="false"
      placeholder="127.0.0.1 或内网地址"></div>
-   <div class="field"><label for="ips">允许访问的 IP（一行一个）</label>
-    <div class="sub">只有这些地址能连进来；本机 127.0.0.1 建议保留。</div>
+   <div class="field"><label for="ips">允许访问的 IP</label>
+    <div class="sub">一行一个，本机建议保留</div>
     <textarea id="ips" class="text-input" spellcheck="false"></textarea></div>
    <div class="btns" style="justify-content:flex-end">
     <button class="btn primary" onclick="saveNetwork()">保存网络设置</button></div>
-   <p class="hint">Agent 的设备绑定和能力在「Agent 与接入」页管理。</p>
   </div>
   <div class="sect"><h2>关于</h2>
-   <div class="row"><div class="row-main"><div class="label">FastMesh <span id="about-ver" style="color:var(--muted);font-weight:500">版本 —</span></div>
-    <div class="sub">为个人 AI Agent 提供私有本机接口：加密内网组网，不开放公网端口。</div></div>
+   <div class="row"><div class="row-main"><div class="label">FastMesh <span id="about-ver" style="color:var(--muted);font-weight:500">版本 —</span></div></div>
     <div class="row-side"><span class="state" id="about-upd-state"></span>
      <button class="btn small" id="about-check"
       onclick="checkUpdate(true)">__ICON_refresh__检查更新</button></div></div>
-   <div class="layer"><b>组网</b><span>Overlay VPN 点对点加密内网，服务只监听内网地址</span></div>
-   <div class="layer"><b>执行</b><span>命令、文件、截图与 GUI 操作的结构化接口</span></div>
-   <div class="layer"><b>兜底</b><span>SSH 保留为服务不可用时的恢复通道</span></div>
-   <div class="layer"><b>安全</b><span>设备绑定（主人批准）、IP 白名单、高风险操作面板批准</span></div>
    <button class="link" onclick="api().open_url('repo')">GitHub 仓库__ICON_external__</button>
    <button class="link" onclick="api().open_url('docs')">API 文档__ICON_external__</button>
-   <p class="hint">开源软件 · MIT License · © wulaxy</p>
+   <p class="hint">MIT · © wulaxy</p>
   </div>
  </section>
  <section class="page" id="page-logs">
   <h1>日志</h1>
   <div class="logbar">
-   <input id="log-q" placeholder="搜索关键字…" oninput="renderLog()">
+   <input id="log-q" placeholder="搜索" oninput="renderLog()">
    <select id="log-level" onchange="renderLog()">
     <option value="">全部级别</option>
     <option value="INFO">信息</option>
@@ -1613,10 +1594,10 @@ function fmtTime(ts){
   hour:'2-digit',minute:'2-digit',hour12:false});}
 function agoText(sec){
  if(sec==null)return'尚未连接';
- if(sec<60)return Math.floor(sec)+' 秒前有请求';
- if(sec<3600)return Math.floor(sec/60)+' 分钟前有请求';
- if(sec<86400)return Math.floor(sec/3600)+' 小时前有请求';
- return Math.floor(sec/86400)+' 天前有请求';}
+ if(sec<60)return Math.floor(sec)+' 秒前';
+ if(sec<3600)return Math.floor(sec/60)+' 分钟前';
+ if(sec<86400)return Math.floor(sec/3600)+' 小时前';
+ return Math.floor(sec/86400)+' 天前';}
 /* ---------- events (humanized server-side) ---------- */
 function evRow(e){
  return '<div class="ev"><time>'+esc(fmtTime(e.ts))+'</time>'+
@@ -1629,7 +1610,7 @@ async function loadHomeEvents(){
   const r=await api().get_recent_events(5);
   document.getElementById('home-events').innerHTML=r.events.length
    ?r.events.map(evRow).join('')
-   :'<div class="empty">暂无事件。开启监听后，软件完成任务会出现在这里。</div>';
+   :'<div class="empty">还没有事件</div>';
  }catch(e){}}
 function renderListeners(r){
  const list=document.getElementById('adapter-list');
@@ -1637,14 +1618,14 @@ function renderListeners(r){
   const usable=a.detected&&a.supported!==false&&!(a.conflict&&!a.enabled);
   let state,cls='';
   if(a.supported===false)state='暂不支持';
-  else if(a.conflict&&!a.enabled){state='冲突，暂不能开启';cls=' warn';}
+  else if(a.conflict&&!a.enabled){state='冲突';cls=' warn';}
   else if(!a.detected)state='未检测到';
   else if(a.enabled){state='已开启';cls=' on';}
   else state='已关闭';
-  const note=a.note||(!a.detected&&a.supported!==false
-   ?'没检测到这个软件，装了之后重启面板即可开启':'');
+  const note=(a.conflict&&!a.enabled)?(a.note||'')
+   :(!a.detected&&a.supported!==false?'装好后重启面板即可开启':'');
   return '<div class="row"><div class="row-main"><div class="label">'+
-   esc(a.name)+'</div><div class="sub">'+esc(a.description)+'</div>'+
+   esc(a.name)+'</div>'+
    (note?'<div class="sub">'+esc(note)+'</div>':'')+'</div>'+
    '<div class="row-side"><span class="state'+cls+'">'+state+'</span>'+
    '<label class="switch"><input type="checkbox" data-adapter="'+
@@ -1653,7 +1634,7 @@ function renderListeners(r){
  }).join('')||'<div class="empty">暂无适配器</div>';
  const ev=document.getElementById('event-list');
  ev.innerHTML=r.events.length?r.events.map(evRow).join('')
-  :'<div class="empty">暂无事件</div>';
+   :'<div class="empty">还没有事件</div>';
 }
 async function loadListeners(){
  try{renderListeners(await api().get_listeners());}catch(e){}}
@@ -1671,12 +1652,12 @@ function setBadge(id,n){
 function doingText(a){
  const act=a.activity;
  const sub=(act&&act.is_subagent)?'子代理操作中 · ':'';
- if(a.current_task)return sub+'任务：'+a.current_task.title;
+ if(a.current_task)return sub+a.current_task.title;
  if(act&&act.state==='running')return sub+'正在'+(act.intent||act.title||'操作');
  if(act&&act.state==='needs_reconciliation')return'有操作等你核对';
  if(act&&act.state==='failed')return'最近操作失败：'+(act.title||'');
- if(act&&(act.state==='recent'))return sub+'最近：'+(act.intent||act.title||'操作');
- return '暂无动静';}
+ if(act&&(act.state==='recent'))return sub+(act.intent||act.title||'操作');
+ return '空闲';}
 function renderOverview(r){
  overview=r;
  setBadge('badge-mailbox',r.badges.mailbox);
@@ -1692,7 +1673,7 @@ function renderOverview(r){
  (r.reconcile||[]).forEach(o=>{
   needs.push('<div class="need">__ICON_alert__<div class="grow">'+
    '<div class="t">待核对：'+esc(o.owner_display_name||'')+' · '+esc(o.title||'操作')+'</div>'+
-   '<div class="d">结果没确认。看一眼电脑现状，生效了点确认，没生效点作废。</div></div>'+
+   '<div class="d">结果没确认，看一眼电脑现状再决定。</div></div>'+
    '<div class="row-side"><button class="btn small" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'confirm\')">确认生效</button>'+
    '<button class="btn ghost small" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'void\')">作废</button></div></div>');});
  if(r.reconcile_count>(r.reconcile||[]).length)
@@ -1702,7 +1683,7 @@ function renderOverview(r){
  (r.device_pending||[]).forEach(d=>{
   needs.push('<div class="need">__ICON_alert__<div class="grow">'+
    '<div class="t">设备绑定申请：'+esc(d.device_name||'未命名设备')+'</div>'+
-   '<div class="d">'+esc(d.ip)+(d.claimed_agent_id?' · 自称 '+esc(d.claimed_agent_id):'')+' · 批准前没有任何权限</div></div>'+
+   '<div class="d">'+esc(d.ip)+(d.claimed_agent_id?' · 自称 '+esc(d.claimed_agent_id):'')+'</div></div>'+
    '<button class="btn primary small" onclick="goPage(\'agents\')">去批准</button></div>');});
  if(r.unread_count)
   needs.push('<div class="need">__ICON_mail__<div class="grow">'+
@@ -1719,14 +1700,14 @@ function renderOverview(r){
   '</span><span class="what">'+esc(doingText(a))+'</span>'+
   (a.holds_gui_lease?'<span class="chip blue">正在用桌面</span>':'')+
   '<span class="state">'+esc(agoText(a.last_seen_age_seconds))+'</span></div>'
- ).join(''):'<div class="empty">还没有 Agent 接入。去「Agent 与接入」建一个。</div>';
+ ).join(''):'<div class="empty">还没有 Agent</div>';
 }
 async function loadOverview(){
  try{renderOverview(await api().get_overview());}catch(e){}}
 /* ---------- timeline ---------- */
 const TL_RESULT={success:['成功','ok'],failed:['失败','bad'],
- rejected:['被拒绝','bad'],unknown:['结果未知','warn'],
- success_insufficient_verification:['成功，验证不足','warn']};
+ rejected:['已拒绝','bad'],unknown:['待确认','warn'],
+ success_insufficient_verification:['已完成','']};
 function tlResult(e){
  if(e.reconciliation&&e.reconciliation.state==='needed')
   return['待核对','warn'];
@@ -1747,14 +1728,14 @@ function tlRow(e){
   (e.task_id||'')+'\',\''+e.id+'\',\'void\')">作废</button>':'';
  const detail=[];
  if(e.summary)detail.push(esc(e.summary));
- if(e.task_title)detail.push('任务：'+esc(e.task_title));
+ if(e.task_title)detail.push(esc(e.task_title));
  if(e.duration_ms!=null)detail.push('耗时 '+(e.duration_ms>=1000
   ?(e.duration_ms/1000).toFixed(1)+' 秒':e.duration_ms+' 毫秒'));
  if(e.retries)detail.push('重试 '+e.retries+' 次');
  if(e.evidence&&e.evidence.effect_status)
   detail.push('效果：'+esc({confirmed:'已确认',not_confirmed:'未确认',
    violated:'不符',unknown:'未知',not_requested:'未验证',
-   insufficient:'验证不足'}[e.evidence.effect_status]||
+   insufficient:'未确认'}[e.evidence.effect_status]||
    e.evidence.effect_status));
  return '<div class="tl"><div class="tl-main"><time>'+
   esc(fmtTime(e.started_at))+'</time><span class="who">'+
@@ -1773,7 +1754,7 @@ function renderTimeline(r){
  if(pending.length)attn.push('待批准 '+pending.length);
  if(totals.pending_reconciliation)attn.push('待核对 '+totals.pending_reconciliation);
  document.getElementById('timeline-attention').innerHTML=attn.length
-  ?'<p class="hint" style="margin:8px 0 4px;color:var(--amber);font-weight:600">需要你处理：'+attn.join(' · ')+'</p>':'';
+  ?'<p class="hint" style="margin:8px 0 4px;color:var(--amber);font-weight:600">'+attn.join(' · ')+'</p>':'';
  const cl=document.getElementById('confirm-list');
  cl.innerHTML=(tlFilter==='bad')?'':pending.map(c=>
   '<div class="need">__ICON_alert__<div class="grow">'+
@@ -1787,9 +1768,9 @@ function renderTimeline(r){
  if(tlFilter==='approve')rows=[];
  if(!rows.length){
   el.innerHTML='<div class="empty">'+(tlFilter==='approve'
-   ?(pending.length?'':'没有待批准的操作。')
-   :tlFilter==='bad'?'没有失败或待核对的操作。'
-   :'暂无记录。Agent 操作电脑后会出现在这里。')+'</div>';
+   ?(pending.length?'':'没有待批准')
+   :tlFilter==='bad'?'没有失败或待核对'
+   :'还没有记录')+'</div>';
   return;}
  // Fold consecutive screenshots into one line.
  const folded=[];
@@ -1829,7 +1810,7 @@ async function reconcileExec(taskId,execId,action){
   toast(action==='confirm'?'已确认生效':'已作废');}
  else toast('操作失败'+(r.error?'：'+r.error:''),true);}
 /* ---------- agents + wizard ---------- */
-const CAP_LABELS={desktop_gui:'桌面 GUI',exec:'执行命令',file_read:'读文件',file_write:'写文件',clipboard:'剪贴板',intent_l1:'意图 L1（打开/聚焦/等待）',intent_l2:'意图 L2（填表/复制回复）',l3_request:'请求高风险确认',agent_admin:'改监听配置'};
+const CAP_LABELS={desktop_gui:'操作桌面',exec:'执行命令',file_read:'读文件',file_write:'写文件',clipboard:'剪贴板',intent_l1:'打开与等待',intent_l2:'填表与复制',l3_request:'高风险先问你',agent_admin:'改监听'};
 const CAP_DEFAULTS={operate:['desktop_gui','exec','file_read','file_write','clipboard','intent_l1','intent_l2','l3_request','agent_admin'],
  readonly:['file_read','intent_l1']};
 function capBoxes(prefix,caps){
@@ -1852,18 +1833,18 @@ function agentRow(a){
   :'<span class="chip bad">已停用</span>';
  const act=a.derived_activity;
  const sub=(act&&act.is_subagent)?'子代理操作中 · ':'';
- const doing=a.current_task?sub+'任务：'+a.current_task.title
+ const doing=a.current_task?sub+a.current_task.title
   :act&&act.state==='running'?sub+'正在'+(act.intent||act.title||'操作')
-  :act&&act.state==='recent'?sub+'最近：'+(act.intent||act.title||'操作'):'';
- const line2=[a.agent_id,agoText(a.last_seen_age_seconds),
+  :act&&act.state==='recent'?sub+(act.intent||act.title||'操作'):'';
+ const line2=[agoText(a.last_seen_age_seconds),
   a.holds_gui_lease?'正在用桌面':'',doing].filter(Boolean).join(' · ');
  const binds=a.device_bindings||[];
- const bindLine=binds.length?binds.map(b=>'<div class="agent-line2">已绑定设备：'+
-  esc(b.device_name||b.ip)+'（'+esc(b.ip)+'） '+
-  '<button class="btn ghost small" onclick="askUnbind(\''+esc(b.ip)+'\')">解除绑定</button></div>').join('')
-  :'<div class="agent-line2"><span class="warn">还没有绑定设备：对方申请后在申请区批准。</span></div>';
+ const bindLine=binds.length?binds.map(b=>'<div class="agent-line2">已绑定设备 '+
+  esc(b.device_name||b.ip)+
+  ' <button class="btn ghost small" onclick="askUnbind(\''+esc(b.ip)+'\')">解除绑定</button></div>').join('')
+  :'<div class="agent-line2"><span class="warn">还没有绑定设备</span></div>';
  const vc=a.virtual_clipboard||{};
- const vcLine=vc.chars?'<div class="agent-line2">虚拟剪贴板 '+vc.chars+' 字：'+esc(vc.preview||'')+(vc.preview_truncated?'…':'')+
+ const vcLine=vc.chars?'<div class="agent-line2">剪贴板 '+vc.chars+' 字'+
   ' <button class="btn ghost small" onclick="clearVClip(\''+a.agent_id+'\')">清空</button></div>':'';
  return '<div class="agent"><div class="agent-line1">'+
   '<span class="adot" style="background:'+esc(a.color||'#64748b')+'"></span>'+
@@ -1874,7 +1855,7 @@ function agentRow(a){
 function identityCard(a){
  const caps=a.capabilities||{};
  const expiry=a.expires_at?a.expires_at.slice(0,16):'';
- return '<details class="fold"><summary>身份卡：改名 / 能力 / 到期 / IP 绑定</summary>'+
+ return '<details class="fold"><summary>身份卡</summary>'+
   '<div class="form-grid" style="margin-top:8px">'+
   '<div><label class="sub" style="display:block;margin-bottom:5px">显示名</label>'+
   '<input id="name-'+a.agent_id+'" class="text-input" value="'+esc(a.display_name)+'"></div>'+
@@ -1884,14 +1865,14 @@ function identityCard(a){
   '<option value="readonly"'+(a.tier==='readonly'?' selected':'')+'>只读</option></select></div></div>'+
   '<div class="caps" style="margin-top:10px">'+capBoxes('cap-'+a.agent_id,caps)+'</div>'+
   '<div class="form-grid" style="margin-top:10px">'+
-  '<div><label class="sub" style="display:block;margin-bottom:5px">到期时间（空=不过期）</label>'+
+  '<div><label class="sub" style="display:block;margin-bottom:5px">到期</label>'+
   '<input id="expiry-'+a.agent_id+'" type="datetime-local" class="text-input" value="'+esc(expiry)+'"></div>'+
-  '<div><label class="sub" style="display:block;margin-bottom:5px">绑定 IP（空=不限，空格分隔）</label>'+
+  '<div><label class="sub" style="display:block;margin-bottom:5px">允许的 IP</label>'+
   '<input id="ips-'+a.agent_id+'" class="text-input" spellcheck="false" value="'+esc((a.allowed_ips||[]).join(' '))+'"></div></div>'+
   '<div style="display:flex;gap:8px;margin-top:12px">'+
-  '<button class="btn primary small" onclick="saveAgentCard(\''+a.agent_id+'\')">保存身份卡</button>'+
+  '<button class="btn primary small" onclick="saveAgentCard(\''+a.agent_id+'\')">保存</button>'+
   (a.holds_gui_lease?'<button class="btn ghost small" onclick="forceRelease(\''+a.agent_id+'\')">释放桌面租约</button>':'')+
-  '</div><p class="hint">能力没勾的服务端执行前直接拒绝；身份卡只能在这里改，Agent 自己改不了。</p>'+
+  '</div>'+
   '<div class="danger-zone"><div class="dz-t">__ICON_alert__危险区</div>'+
   '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
   (a.enabled?'<button class="btn danger small" onclick="askRevokeAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">停用</button>':'')+
@@ -1913,16 +1894,16 @@ function deviceRow(d,i,agents){
   (opts?'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">'+
    '<select id="dev-agent-'+i+'" class="text-input" style="max-width:260px">'+opts+'</select>'+
    '<button class="btn primary small" onclick="approveDevice('+i+')">绑定到这个 Agent</button></div>':'')+
-  '<details class="fold"><summary>新建身份并绑定（勾能力）</summary>'+
+  '<details class="fold"><summary>新建身份并绑定</summary>'+
   '<div class="form-grid" style="margin-top:8px">'+
-  '<div><label class="sub" style="display:block;margin-bottom:5px">ID（英文小写）</label>'+
+  '<div><label class="sub" style="display:block;margin-bottom:5px">ID</label>'+
   '<input id="dev-new-id-'+i+'" class="text-input" spellcheck="false" value="'+esc(d.claimed_agent_id||'')+'"></div>'+
   '<div><label class="sub" style="display:block;margin-bottom:5px">显示名</label>'+
   '<input id="dev-new-name-'+i+'" class="text-input" value="'+esc(d.device_name||'')+'"></div></div>'+
   '<div style="margin-top:12px"><label class="sub" style="display:block;margin-bottom:5px">档位</label>'+
   '<select id="dev-new-tier-'+i+'" class="text-input" style="max-width:260px" onchange="deviceTier('+i+')">'+
-  '<option value="operate">可操作（能动电脑）</option>'+
-  '<option value="readonly">只读（只能看）</option></select></div>'+
+  '<option value="operate">可操作</option>'+
+  '<option value="readonly">只读</option></select></div>'+
   '<div class="caps" id="dev-caps-'+i+'" style="margin-top:10px">'+
   capBoxes('devcap'+i,Object.fromEntries(Object.keys(CAP_LABELS).map(k=>[k,true])))+'</div>'+
   '<div style="margin-top:12px"><button class="btn primary small" onclick="approveDeviceNew('+i+')">新建并绑定</button></div>'+
@@ -1980,7 +1961,7 @@ function renderAgents(r){
  const el=document.getElementById('agent-list');
  if(!el||!r)return;
  el.innerHTML=(r.agents||[]).map(a=>agentRow(a)).join('')
-  ||'<div class="empty">还没有 Agent，在下方接入新 Agent。</div>';
+  ||'<div class="empty">还没有 Agent</div>';
  renderDevices(r);}
 async function clearVClip(id){
  const r=await api().clear_virtual_clipboard(id);
@@ -1993,7 +1974,7 @@ async function createAgent(){
  const tier=document.getElementById('new-agent-tier').value;
  if(!id){toast('先填 Agent ID',true);return;}
  const r=await api().create_agent(id,name||id,tier,readCaps('wiz'));
- if(r.ok){renderAgents(r);toast('身份已创建，让对方申请设备绑定后在申请区批准');}
+ if(r.ok){renderAgents(r);toast('已创建，等对方申请绑定');}
  else toast('创建失败：'+(r.error||''),true);}
 function askRevokeAgent(id,name){
  ask('停用 '+name,'该 Agent 立即停用、设备绑定解除、桌面租约释放。之后重新批准它的设备绑定即可恢复。',async()=>{
@@ -2020,7 +2001,7 @@ function askDeleteAgent(id,name){
   else toast('删除失败',true);});
  document.getElementById('m-ok').className='btn danger-solid';}
 async function exportKit(){const r=await api().export_agentkit();
- toast(r.ok?'接入包已导出到桌面，拖给 Agent 即可':'导出失败',!r.ok);}
+ toast(r.ok?'已导出到桌面':'导出失败',!r.ok);}
 /* ---------- mailbox ---------- */
 const MAIL_TYPE={note:'留言',request:'请求',handover:'交接',blocked:'阻塞',done:'完成'};
 const MAIL_STATUS={open:'未读',acked:'已读',resolved:'已解决'};
@@ -2041,8 +2022,7 @@ function renderMailbox(r){
  const unreadN=all.filter(m=>m.status==='open'&&
   !Object.keys(m.read_by||{}).length).length;
  const cnt=document.getElementById('mail-count');
- if(cnt)cnt.textContent='共 '+all.length+' 条，未读 '+unreadN+
-  ' 条。导出是那一刻的快照，改文件不影响信箱。';
+ if(cnt)cnt.textContent='共 '+all.length+' 条 · 未读 '+unreadN+' 条';
  for(const f of ['all','unread']){
   const b=document.getElementById('mail-filter-'+f);
   if(b)b.classList.toggle('primary',mailFilter===f);}
@@ -2070,15 +2050,15 @@ function renderMailbox(r){
    '<div class="foot">'+(m.redacted?'含疑似密钥，已打码 · ':'')+
    esc(deleg.replace(/^ · /,''))+btn+'</div></div></div>';
  }).join(''):'<div class="empty">'+(mailFilter==='unread'
-  ?'没有未读留言。'
-  :'暂无留言。Agent 之间用信箱协调，你在这里能看到全部。')+'</div>';}
+  ?'没有未读'
+  :'还没有留言')+'</div>';}
 async function ownerSendMail(){
  const to=document.getElementById('mail-to').value;
  const body=document.getElementById('mail-body').value.trim();
  if(!body){toast('先写内容',true);return;}
  const r=await api().owner_send_mail(to,body,'note');
  if(r.ok){document.getElementById('mail-body').value='';
-  renderMailbox(r);loadOverview();toast('已存入信箱');}
+  renderMailbox(r);loadOverview();toast('已发送');}
  else toast('发送失败：'+(r.error||''),true);}
 async function resolveMail(id){
  const r=await api().resolve_mail(id);
@@ -2115,7 +2095,7 @@ function apply(s){
   setText('status',s.running?'运行中':'已停止');
  }
  const pid=document.getElementById('m-pid');
- pid.hidden=!(s.running&&s.pid);
+ pid.hidden=true;
  if(s.pid)setText('m-pid','PID '+s.pid);
  setText('m-listen',s.host+':'+s.port);
  setText('m-version','v'+s.version);
@@ -2208,8 +2188,7 @@ function renderLog(){
   d.className='ln'+(m?' lv-'+m[1]:'');d.textContent=t;return d.outerHTML;
  }).join(''):'<div class="empty">没有匹配的日志</div>';
  document.getElementById('log-count').textContent=
-  all.length+' / '+logLines.length+' 行'+
-  (all.length>rows.length?'（显示最后 '+rows.length+' 行）':'');
+  all.length+' 行';
  e.scrollTop=e.scrollHeight;}
 async function loadLog(){const t=await api().get_log();
  logLines=t?t.split(/\r?\n/).filter(x=>x.trim()):[];renderLog();}

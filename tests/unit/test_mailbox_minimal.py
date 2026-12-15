@@ -124,6 +124,6 @@ def test_panel_mailbox_entry_and_export(tmp_path, monkeypatch):
     assert saved.parent == desktop and saved.suffix == ".md"
     assert "面板导出测试" in saved.read_text(encoding="utf-8")
     # panel entry: filter + export + count, human labels
-    for needle in ("只看未读", "导出 md 快照", "mail-count",
+    for needle in ("未读", "导出", "mail-count",
                    "exportMailboxMd", "setMailFilter"):
         assert needle in PANEL_HTML
