@@ -84,7 +84,12 @@ class PanelApi:
             "resume_request": settings.resume_request,
             "auto_update_check": settings.auto_update_check,
             "admission_mode": settings.admission_mode,
-            "token_masked": control.mask_token(settings.token),
+            "token_masked": control.mask_token(settings.token)
+            if settings.token else (
+                "已吊销" if settings.legacy_token_mode == "revoked"
+                else "已哈希存储" if settings.legacy_token_mode
+                == "hashed" else "（未生成）"),
+            "legacy_token_mode": settings.legacy_token_mode,
             "allowed_ips": sorted(settings.allowed_ips),
         }
 
@@ -138,12 +143,6 @@ class PanelApi:
             return {"ok": clipboard.copy_text(settings.token)}
         except Exception:
             return {"ok": False}
-
-    def regen_token(self) -> dict:
-        control.regenerate_token(settings)
-        return {"ok": True,
-                "token_masked": control.mask_token(settings.token),
-                "running": bool(self._app.status.get("running"))}
 
     def save_host(self, host: str) -> dict:
         host = (host or "").strip()
@@ -220,6 +219,95 @@ class PanelApi:
         return {"ok": True, "confirmation": item,
                 **self.get_timeline(100)}
 
+    # ------------------------------------------------ multi-agent
+    def get_agents(self) -> dict:
+        """Agent registry + presence facts for the panel page.
+        Hashes/plaintext never cross this bridge (rotate/create
+        return a fresh token exactly once)."""
+        from .agents import AgentStore, PresenceStore, agent_summaries
+        from .protocol import ProtocolStore
+        store = AgentStore(data_dir=settings.data_dir)
+        presence = PresenceStore(data_dir=settings.data_dir)
+        protocol = ProtocolStore(data_dir=settings.data_dir)
+        lease = (presence.snapshot().get("lease"))
+        summary = agent_summaries(store, presence,
+                                  tasks=protocol.list_tasks(100),
+                                  lease=lease)
+        stats = {r["agent_id"]: r
+                 for r in protocol.stats().get("per_agent", [])}
+        for row in summary["agents"]:
+            row["stats"] = stats.get(row["agent_id"], {})
+        summary["legacy"]["stats"] = stats.get("legacy", {})
+        summary["legacy"]["plaintext_present"] = bool(settings.token)
+        return {"ok": True, **summary}
+
+    def create_agent(self, agent_id: str, display_name: str,
+                     tier: str = "operate") -> dict:
+        from .agents import AgentStore
+        store = AgentStore(data_dir=settings.data_dir)
+        try:
+            agent = store.create_agent(agent_id, display_name, tier)
+            _meta, token = store.issue_token(agent["agent_id"])
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        # Shown once in the panel; only the hash is stored.
+        return {"ok": True, "agent": agent, "token_once": token,
+                **self.get_agents()}
+
+    def rotate_agent(self, agent_id: str) -> dict:
+        from .agents import AgentStore
+        store = AgentStore(data_dir=settings.data_dir)
+        try:
+            _meta, token = store.issue_token(str(agent_id))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "token_once": token,
+                **self.get_agents()}
+
+    def revoke_agent(self, agent_id: str) -> dict:
+        from .agents import AgentStore
+        store = AgentStore(data_dir=settings.data_dir)
+        if not store.revoke_agent(str(agent_id)):
+            return {"ok": False, "error": "agent not found"}
+        self._force_release_lease(str(agent_id))
+        return {"ok": True, **self.get_agents()}
+
+    def _force_release_lease(self, agent_id: str | None) -> None:
+        import json as _json
+        import time as _time
+        settings.ensure_dirs()
+        path = settings.data_dir / "lease-control.json"
+        path.write_text(_json.dumps(
+            {"at": _time.time(), "agent_id": agent_id}),
+            encoding="utf-8")
+
+    def force_release_lease(self, agent_id: str = "") -> dict:
+        self._force_release_lease(str(agent_id) or None)
+        return {"ok": True, **self.get_agents()}
+
+    def revoke_legacy(self) -> dict:
+        """Revoke the shared legacy token: registry flag (service
+        rejects immediately), plaintext removed from config and
+        token file, no regeneration."""
+        from .agents import AgentStore
+        AgentStore(data_dir=settings.data_dir).revoke_legacy()
+        settings.token = ""
+        settings.legacy_token_mode = "revoked"
+        control.save_config(settings, {
+            "token": "", "legacy_token_mode": "revoked"})
+        try:
+            if settings.token_file and settings.token_file.is_file():
+                settings.token_file.unlink()
+        except OSError:
+            pass
+        return {"ok": True, **self.get_agents()}
+
+    def copy_text(self, text: str) -> dict:
+        try:
+            return {"ok": clipboard.copy_text(str(text or ""))}
+        except Exception:
+            return {"ok": False}
+
     def get_log(self) -> str:
         return control.tail_log(settings, lines=500)
 
@@ -249,6 +337,7 @@ class PanelApi:
             "client.py": "src/fastmesh1211/client.py",
             "AGENTS.md": "AGENTS.md",
             "START-HERE.md": "agentkit/START-HERE.md",
+            "CONNECT.md": "agentkit/CONNECT.md",
             "install.py": "agentkit/install.py",
             "manifest.json": "agentkit/manifest.json",
         }
@@ -267,8 +356,17 @@ class PanelApi:
                     cfg = {
                         "FASTMESH1211_URL":
                             f"http://{settings.host}:{settings.port}",
-                        "FASTMESH1211_TOKEN": settings.token,
                     }
+                    if settings.token:
+                        # Legacy plaintext still present (transition).
+                        cfg["FASTMESH1211_TOKEN"] = settings.token
+                        cfg["FASTMESH1211_AGENT_ID"] = "legacy"
+                    else:
+                        # Per-agent tokens are hash-only on the PC:
+                        # issue one in the panel Agent page and fill
+                        # it in on the agent side.
+                        cfg["FASTMESH1211_AGENT_ID"] = ""
+                        cfg["FASTMESH1211_TOKEN"] = ""
                     z.writestr(
                         "FastMesh-AgentKit/connection.json",
                         __import__("json").dumps(cfg, indent=2))
@@ -909,6 +1007,7 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
   <button data-page="home" class="active">__ICON_dashboard__概览</button>
   <button data-page="listeners">__ICON_bell__监听</button>
   <button data-page="timeline">__ICON_logs__时间线</button>
+  <button data-page="agents">__ICON_key__Agent</button>
   <button data-page="settings">__ICON_settings__设置</button>
   <button data-page="logs">__ICON_logs__日志</button>
   <button data-page="agent">__ICON_key__接入</button>
@@ -976,6 +1075,28 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
   </div>
   <p class="hint">只记录电脑能证明的：任务、执行、效果证据。状态未知表示一段时间没收到 Agent 的下一步，不代表它离线。</p>
  </section>
+ <section class="page" id="page-agents">
+  <h1>Agent</h1>
+  <div class="sect">
+   <div class="sect-head"><h2>已登记 Agent</h2>
+    <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
+   <div id="agent-list"><div class="ev-empty">加载中…</div></div>
+  </div>
+  <div class="sect"><h2>新增 Agent</h2>
+   <div style="display:flex;gap:8px;flex-wrap:wrap;padding:12px 2px">
+    <input id="new-agent-id" class="text-input" style="flex:1;min-width:120px"
+     placeholder="ID（英文，如 muse-1）" spellcheck="false">
+    <input id="new-agent-name" class="text-input" style="flex:1;min-width:120px"
+     placeholder="显示名" spellcheck="false">
+    <select id="new-agent-tier" class="text-input" style="flex:0 0 130px">
+     <option value="operate">operate 可操作</option>
+     <option value="readonly">readonly 只读</option>
+    </select>
+    <button class="btn primary" onclick="createAgent()">创建并发 Token</button>
+   </div>
+   <p class="hint">一个 Agent 一份 Token，电脑只存哈希，原文只在创建/轮换时显示一次。吊销只影响对应 Agent。</p>
+  </div>
+ </section>
  <section class="page" id="page-settings">
   <h1>设置</h1>
   <div class="sect"><h2>通用</h2>
@@ -1012,12 +1133,12 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
     <label class="switch"><input type="checkbox" id="admission-strict"
      onchange="setAdmission(this)"><i></i></label></div>
    <div class="row token-row"><div class="row-main">
-    <div class="label">__ICON_key__Token</div>
-    <div class="sub">重新生成后旧 Token 失效</div></div>
+    <div class="label">__ICON_key__旧 Token（共用）</div>
+    <div class="sub">多 Agent 迁移期双接受；各 Agent 的 Token 在「Agent」页管理。两个 Agent 都换上自己的 Token 后，在这里吊销旧的。</div></div>
     <div class="token-actions">
      <span class="token" id="token">—</span>
-     <button class="btn" onclick="copyToken()">__ICON_copy__复制</button>
-     <button class="btn" onclick="askRegen()">重新生成</button></div></div>
+     <button class="btn" id="btn-copy-token" onclick="copyToken()">__ICON_copy__复制</button>
+     <button class="btn danger" onclick="askRevokeLegacy()">吊销旧 Token</button></div></div>
    <div class="field">
     <div class="label" style="margin-bottom:10px">监听地址</div>
     <div style="display:flex;gap:8px">
@@ -1105,6 +1226,7 @@ function goPage(name){
  if(name==='logs')loadLog();
  if(name==='listeners')loadListeners();
  if(name==='timeline')loadTimeline();
+ if(name==='agents')loadAgents();
  if(name==='home')loadHomeEvents();
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>goPage(b.dataset.page));
@@ -1158,7 +1280,7 @@ function renderTimeline(r){
   const cl=document.getElementById('confirm-list');
   if(cl){const pending=r.confirmations||[];
    cl.innerHTML=pending.length?pending.map(c=>
-    '<div class="ev"><span class="etype">待你确认（高风险）</span>'+
+    '<div class="ev"><span class="etype">待你确认（高风险）'+(c.agent_display_name?' · '+esc(c.agent_display_name):'')+'</span>'+
     '<span class="ecwd">'+esc(c.summary)+' · '+Math.ceil(c.expires_in_seconds)+' 秒内有效'+
     ' <button class="btn small" onclick="decideConfirm(\''+c.id+'\',true)">批准</button>'+
     ' <button class="btn ghost small" onclick="decideConfirm(\''+c.id+'\',false)">拒绝</button></span></div>').join('')
@@ -1173,13 +1295,81 @@ function renderTimeline(r){
     +' <button class="btn ghost small" onclick="reconcileExec(\''+e.task_id+'\',\''+e.id+'\',\'void\')">作废</button>':'';
    const indent='&nbsp;'.repeat(Math.min(6,(e.depth||0)*3))+(e.depth?'└ ':'');
    return '<div class="ev"><time>'+esc(t)+'</time><span class="etype">'+indent+
-    esc(e.task_title||'')+' · '+esc(TL_STATUS[e.task_status]||e.task_status||'')+'</span>'+
+    esc(e.owner_display_name||'')+' · '+esc(e.task_title||'')+' · '+esc(TL_STATUS[e.task_status]||e.task_status||'')+'</span>'+
     '<span class="ecwd">'+esc(e.summary||'')+' · '+esc(e.outcome||'')+
     ' · '+(e.duration_ms!=null?e.duration_ms+'ms':'')+
     (e.retries?' · 重试'+e.retries:'')+' · '+esc(TL_EFFECT[eff]||eff)+
     (e.would_reject?' · 未登记（审计）':'')+(recon?' · 待核对':'')+btns+'</span></div>';
   }).join('');
 }
+function agoText(sec){
+ if(sec==null)return'尚未连接';
+ if(sec<60)return Math.floor(sec)+' 秒前有请求';
+ if(sec<3600)return Math.floor(sec/60)+' 分钟前有请求';
+ if(sec<86400)return Math.floor(sec/3600)+' 小时前有请求';
+ return Math.floor(sec/86400)+' 天前有请求';}
+function agentRow(a,isLegacy){
+ const st=a.stats||{};
+ const task=a.current_task?('当前任务：'+a.current_task.title):'无进行中任务';
+ const lease=a.holds_gui_lease?' · 持 GUI 租约':'';
+ const toks=isLegacy?'':(a.tokens||[]).filter(t=>t.active).map(t=>
+  esc(t.prefix)+(t.last_used_at?'':'（未使用）')).join('、');
+ const name=isLegacy?'旧 Token（共用，身份未验证）':a.display_name;
+ const sub=isLegacy
+  ?(a.revoked?'已吊销':agoText(a.last_seen_age_seconds)+' · '+task+lease)
+  :(a.agent_id+' · '+a.tier+(a.enabled?'':' · 已吊销')+' · '
+    +agoText(a.last_seen_age_seconds)+' · '+task+lease
+    +(toks?'<br>Token：'+toks:'<br>无可用 Token')
+    +'<br>执行 '+(st.executions||0)+' · 失败 '+(st.failed||0)
+    +' · 未确认 '+(st.unconfirmed||0)
+    +' · GUI 租约 '+(st.gui_lease_acquisitions||0)+' 次');
+ const dot=isLegacy?'#b45309':(a.color||'#64748b');
+ const btns=isLegacy
+  ?(a.revoked?'':'<button class="btn danger small" onclick="askRevokeLegacy()">吊销旧 Token</button>')
+  :('<button class="btn small" onclick="rotateAgent(\''+a.agent_id+'\')">轮换 Token</button>'
+   +(a.holds_gui_lease?'<button class="btn ghost small" onclick="forceRelease(\''+a.agent_id+'\')">释放租约</button>':'')
+   +(a.enabled?'<button class="btn danger small" onclick="askRevokeAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">吊销</button>':''));
+ return '<div class="row"><div class="row-main"><div class="label">'
+  +'<span style="width:9px;height:9px;border-radius:50%;background:'+dot+';display:inline-block"></span>'
+  +esc(name)+'</div><div class="sub">'+sub+'</div></div>'
+  +'<div class="row-side">'+btns+'</div></div>';}
+function renderAgents(r){
+ const el=document.getElementById('agent-list');
+ if(!el||!r)return;
+ el.innerHTML=(r.agents||[]).map(a=>agentRow(a,false)).join('')
+  +agentRow(r.legacy||{},true);}
+async function loadAgents(){
+ try{renderAgents(await api().get_agents());}catch(e){}}
+function showTokenOnce(token){
+ ask('新 Token（只显示这一次）',token,async()=>{
+  const r=await api().copy_text(token);
+  toast(r.ok?'Token 已复制':'复制失败，请手动抄下',!r.ok);});
+ document.getElementById('m-ok').textContent='复制 Token';}
+async function createAgent(){
+ const id=document.getElementById('new-agent-id').value.trim();
+ const name=document.getElementById('new-agent-name').value.trim();
+ const tier=document.getElementById('new-agent-tier').value;
+ if(!id){toast('先填 Agent ID',true);return;}
+ const r=await api().create_agent(id,name||id,tier);
+ if(r.ok){renderAgents(r);showTokenOnce(r.token_once);}
+ else toast('创建失败：'+(r.error||''),true);}
+async function rotateAgent(id){
+ const r=await api().rotate_agent(id);
+ if(r.ok){renderAgents(r);showTokenOnce(r.token_once);}
+ else toast('轮换失败：'+(r.error||''),true);}
+function askRevokeAgent(id,name){
+ ask('吊销 '+name,'该 Agent 的全部 Token 立即失效，GUI 租约释放。之后可用「轮换 Token」重新发一份。',async()=>{
+  const r=await api().revoke_agent(id);
+  if(r.ok){renderAgents(r);toast('已吊销');}
+  else toast('吊销失败',true);});}
+async function forceRelease(id){
+ const r=await api().force_release_lease(id);
+ if(r.ok){renderAgents(r);toast('租约已释放');}}
+function askRevokeLegacy(){
+ ask('吊销旧 Token','吊销后用旧共用 Token 的请求将返回 401，无法恢复。确认两个 Agent 都已换上自己的 Token 再吊销。',async()=>{
+  const r=await api().revoke_legacy();
+  if(r.ok){renderAgents(r);refresh();toast('旧 Token 已吊销');}
+  else toast('吊销失败',true);});}
 async function loadHomeEvents(){
  try{
   const r=await api().get_recent_events(5);
@@ -1198,7 +1388,8 @@ function toast(t,isError){const e=document.getElementById('toast');
  e.textContent=t;e.className='show'+(isError?' error':'');
  clearTimeout(toastTimer);
  toastTimer=setTimeout(()=>{e.className='';},isError?4200:2200);}
-function ask(title,text,cb){document.getElementById('m-title').textContent=title;
+function ask(title,text,cb){document.getElementById('m-ok').textContent='确定';
+ document.getElementById('m-title').textContent=title;
  document.getElementById('m-text').textContent=text;modalCb=cb;
  document.getElementById('modal').classList.add('show');}
 function closeModal(){document.getElementById('modal').classList.remove('show');}
@@ -1240,6 +1431,8 @@ function apply(s){
  setChecked('ov-takeover',s.takeover_pause);
  setChecked('ov-resume-req',s.resume_request);
  setText('token',s.token_masked);
+ document.getElementById('btn-copy-token').disabled=
+  !!s.legacy_token_mode;
  const ips=document.getElementById('ips');
  const ipsText=s.allowed_ips.join('\n');
  if(document.activeElement!==ips&&ips.value!==ipsText)
@@ -1296,12 +1489,6 @@ async function setAutoUpdate(el){const r=await api().set_auto_update(el.checked)
 async function copyToken(){try{const r=await api().copy_token();
  toast(r.ok?'Token 已复制':'复制失败',!r.ok);}
  catch(e){toast('复制失败',true);}}
-function askRegen(){ask('重新生成 Token',
- '旧 Token 立即失效（重启服务后生效），Agent 侧需同步更新。',async()=>{
- const r=await api().regen_token();
- document.getElementById('token').textContent=r.token_masked;
- if(r.running)ask('重新生成 Token','新 Token 已保存。现在重启服务使其生效吗？',
-  ()=>act('restart_service'));else toast('新 Token 已保存');});}
 async function saveHost(){const r=await api().save_host(
  document.getElementById('host').value);
  if(!r.ok){toast(r.error);return;}

@@ -19,8 +19,8 @@ import socket
 import ssl
 import threading
 import time
-import uuid
 import urllib.parse
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +99,11 @@ class _TaskScope:
 class FastMesh1211Client:
     """Client for a FastMesh1211 service.
 
+    Identity (0.10.34): each agent has its OWN token; the server
+    derives who you are from the token. Configure
+    FASTMESH1211_AGENT_ID (or agent_id=) alongside your token —
+    it is sent as X-FastMesh-Agent-Id and the server rejects a
+    mismatched pairing instead of letting you act as another agent.
     Token resolution: explicit argument > FASTMESH1211_TOKEN >
     FASTMESH1211_TOKEN_FILE > ~/.config/fastmesh1211/token.txt.
     Legacy MUSE_AGENT_* variables and the pre-rename token path are
@@ -116,6 +121,7 @@ class FastMesh1211Client:
         proxy: str | None = None,
         timeout: float = 60,
         retries: int = 2,
+        agent_id: str | None = None,
     ):
         self.base_url = (base_url
                          or os.environ.get("FASTMESH1211_URL")
@@ -137,6 +143,9 @@ class FastMesh1211Client:
                     token = candidate.read_text(encoding="utf-8").strip()
                     break
         self.token = token or ""
+        self.agent_id = (agent_id
+                         or os.environ.get("FASTMESH1211_AGENT_ID")
+                         or "")
         self.protocol_task_id: str | None = None
         self.timeout = timeout
         self.retries = max(0, retries)
@@ -149,6 +158,12 @@ class FastMesh1211Client:
         self._conn: http.client.HTTPConnection | None = None
         self._lock = threading.Lock()
         self.connections_opened = 0
+
+    def _auth_headers(self) -> dict:
+        headers = {"X-FastMesh-Token": self.token}
+        if getattr(self, "agent_id", ""):
+            headers["X-FastMesh-Agent-Id"] = self.agent_id
+        return headers
 
     # ---------------------------------------------------------- transport
     def _open_connection(self, timeout: float) -> http.client.HTTPConnection:
@@ -275,7 +290,7 @@ class FastMesh1211Client:
                 raw: bool = False, raw_body: bytes | None = None,
                 extra_headers: dict | None = None,
                 timeout: float | None = None):
-        headers = {"X-FastMesh-Token": self.token,
+        headers = {**self._auth_headers(),
                    "Accept-Encoding": "gzip",
                    "Connection": "keep-alive"}
         if getattr(self, "protocol_task_id", None):
@@ -497,7 +512,7 @@ class FastMesh1211Client:
                 "timeout": timeout, "heartbeat_seconds": heartbeat_seconds,
                 "request_id": self._rid(request_id),
                 "after_seq": after_seq}
-        headers = {"X-FastMesh-Token": self.token,
+        headers = {**self._auth_headers(),
                    "Content-Type": "application/json"}
         if self.protocol_task_id:
             headers["X-FastMesh-Task"] = self.protocol_task_id
@@ -569,7 +584,7 @@ class FastMesh1211Client:
             dest.unlink()
         if have == total and total > 0:
             return {"path": str(dest), "size": total, "resumed_from": have}
-        headers = {"X-FastMesh-Token": self.token}
+        headers = self._auth_headers()
         if have:
             headers["Range"] = f"bytes={have}-"
         query = urllib.parse.urlencode({"path": remote_path})
@@ -608,7 +623,8 @@ class FastMesh1211Client:
         start remembers the id: later writes carry it automatically
         (X-FastMesh-Task auto-injected). parent_task_id makes a
         subtask; claimed_actor_id is self-report traceability only
-        (server auth_principal stays token-holder)."""
+        (server auth_principal is your token's agent; tasks are
+        owned by that agent and other agents cannot advance them)."""
         if action == "start":
             out = self.request("POST", "/protocol/tasks",
                                {"title": title or "未命名任务",
@@ -669,6 +685,23 @@ class FastMesh1211Client:
     def stats(self):
         """Trusted server-derived counts; no self-reported metrics."""
         return self.request("GET", "/protocol/stats")
+
+    def agent_me(self):
+        """Who this token belongs to (server-derived identity)."""
+        return self.request("GET", "/agents/me")
+
+    def agents(self):
+        """Registry + presence facts (last request/current task/
+        GUI lease holder). No fake online state."""
+        return self.request("GET", "/agents")
+
+    def gui_lease(self):
+        return self.request("GET", "/gui/lease")
+
+    def release_gui_lease(self):
+        """Release MY GUI lease (409 GUI_BUSY for others until
+        release or 5 min idle)."""
+        return self.request("POST", "/gui/lease/release", {})
 
     def task_tree(self, limit: int = 100):
         return self.request("GET", f"/protocol/tree?limit={limit}")

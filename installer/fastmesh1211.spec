@@ -27,6 +27,7 @@ a = Analysis(
            (str(ROOT / "AGENTS.md"), "."),
            (str(ROOT / "skills"), "skills"),
            (str(ROOT / "agentkit" / "START-HERE.md"), "agentkit"),
+           (str(ROOT / "agentkit" / "CONNECT.md"), "agentkit"),
            (str(ROOT / "agentkit" / "install.py"), "agentkit"),
            (str(ROOT / "agentkit" / "manifest.json"), "agentkit"),
            (str(ROOT / "docs" / "API.md"), "docs"),

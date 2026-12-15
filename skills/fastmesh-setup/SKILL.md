@@ -6,7 +6,11 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
 # FastMesh Setup
 
 - Config from env only: `FASTMESH1211_URL`, `FASTMESH1211_TOKEN`
-  (full machine control; header only, never log/echo/URL).
+  (YOUR OWN per-agent token, `fm_<agent-id>_…`; full machine
+  control; header only, never log/echo/URL) and
+  `FASTMESH1211_AGENT_ID` (must match your token; mismatch = 403).
+  Identity comes from the token — verify with `agent_me` /
+  `GET /agents/me`. Never borrow another agent's token.
 - Same overlay network required. First call `health`, then
   `protocol_task(action="start", title=...)` per owner request.
   Strict admission (new-install default) rejects unregistered

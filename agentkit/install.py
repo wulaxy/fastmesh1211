@@ -7,6 +7,7 @@ from pathlib import Path
 
 ENTRY = {"command": "fastmesh1211-mcp",
          "env": {"FASTMESH1211_URL": "${FASTMESH1211_URL}",
+                 "FASTMESH1211_AGENT_ID": "${FASTMESH1211_AGENT_ID}",
                  "FASTMESH1211_TOKEN": "${FASTMESH1211_TOKEN}"}}
 
 

@@ -57,7 +57,8 @@ fastmesh1211/
 | `app.py` | FastAPI 工厂：中间件（IP 白名单、审计日志、选择性 gzip）、统一错误格式、挂载各路由 |
 | `config.py` | 配置加载：环境变量 > 配置文件 > 安全默认值；首次运行生成 Token |
 | `core.py` | 全局 settings、审计日志（轮转 2MB×3）、psutil 可选导入 |
-| `security.py` | Token 鉴权（含失败限速）、日志脱敏（参数/查询串打码） |
+| `security.py` | Token 鉴权→Agent 身份（含失败限速）、日志脱敏（参数/查询串打码） |
+| `agents.py` | 多 Agent 注册表（Token 只存哈希、旧 Token 双接受/吊销）、在场事实（上次请求/当前任务）、GUI 租约仲裁（空闲 5 分钟释放、主人接管收回） |
 | `errors.py` | 统一错误体 `{detail, code, message}` |
 | `tasks.py` | 命令执行：`/exec` 后台任务、`/exec/stream` NDJSON 流式、任务落盘、超时杀进程树 |
 | `files.py` | 文件上传/下载/列表/压缩包，分片断点续传会话，Range 下载 |

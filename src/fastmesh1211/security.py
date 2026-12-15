@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import re
-import secrets
 import threading
 import time
 
 from fastapi import Header, HTTPException, Request
 
-from .core import settings
+from .agents import Identity, agent_store, presence_store
+from .core import logger, settings
 
 _SENSITIVE_RE = re.compile(
     r"(token|password|passwd|secret|api[_-]?key|authorization|credential)",
@@ -77,6 +77,29 @@ def _clear_auth_failures(ip: str) -> None:
         _auth_failures.pop(ip, None)
 
 
+def authenticate_value(supplied: str | None) -> Identity | None:
+    """Resolve a token to its agent identity (per-agent token hash
+    or, during transition, the legacy shared token). Pure lookup:
+    no rate-limit or presence side effects, safe for middleware."""
+    return agent_store.authenticate(supplied, settings.token)
+
+
+def identity_from_headers(headers) -> Identity | None:
+    supplied = headers.get("x-fastmesh-token") or \
+        headers.get("x-muse-token")
+    return authenticate_value(supplied)
+
+
+def identity_from_request(request) -> Identity | None:
+    identity = getattr(getattr(request, "state", None),
+                       "fastmesh_identity", None)
+    if identity is not None:
+        return identity
+    if request is not None:
+        return identity_from_headers(request.headers)
+    return None
+
+
 async def require_token(
     request: Request,
     x_fastmesh_token: str | None = Header(default=None,
@@ -85,6 +108,9 @@ async def require_token(
                                         alias="X-Muse-Token"),
 ) -> None:
     # X-Muse-Token is the pre-rename header, kept for compatibility.
+    # Identity comes from the token itself (0.10.34): per-agent
+    # tokens map to their agent; the shared token maps to the
+    # explicit legacy identity until the owner revokes it.
     ip = request.client.host if request.client else ""
     now = time.monotonic()
     if _auth_rate_limited(ip, now):
@@ -93,8 +119,26 @@ async def require_token(
             detail="too many failed authentication attempts; "
                    "wait a minute and retry")
     supplied = x_fastmesh_token or x_legacy_token
-    if (not settings.token or not supplied
-            or not secrets.compare_digest(supplied, settings.token)):
+    identity = authenticate_value(supplied)
+    if identity is None:
         _record_auth_failure(ip, now)
+        logger.warning("audit auth failure ip=%s path=%s",
+                       ip, request.url.path)
         raise HTTPException(status_code=401, detail="unauthorized")
     _clear_auth_failures(ip)
+    # Optional configured identity header (SDK FASTMESH1211_AGENT_ID):
+    # a mismatch with a per-agent token means the wrong token is
+    # paired with this agent — fail loudly instead of acting as
+    # someone else. Legacy token + header is the transition state
+    # and stays allowed (identity remains legacy, honestly).
+    claimed = (request.headers.get("x-fastmesh-agent-id") or "").strip()
+    if claimed and not identity.legacy \
+            and claimed != identity.agent_id:
+        raise HTTPException(status_code=403, detail={
+            "ok": False, "code": "AGENT_IDENTITY_MISMATCH",
+            "message": "configured agent id does not match token",
+            "instruction": "FASTMESH1211_AGENT_ID 与 Token 所属 "
+                           "Agent 不一致：换上自己那份 Token，"
+                           "不要借用别的 Agent 的。"})
+    request.state.fastmesh_identity = identity
+    presence_store.touch(identity)

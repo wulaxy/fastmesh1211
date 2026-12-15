@@ -1,0 +1,34 @@
+# FastMesh 连接配置（每个 Agent 一份）
+
+FastMesh 是多 Agent 的：一个 Agent 一份 Token，服务端靠 Token
+认人，不靠自报。你的任务归你所有，别的 Agent 只能读不能推进；
+GUI 同一时刻只有一个持有者（租约），抢不到会收到带持有者名字
+的 409 `GUI_BUSY`，不要重试循环。
+
+主人给你三样东西，通过环境变量配置（不要写进代码仓库、不要
+发到聊天/日志里）：
+
+```bash
+export FASTMESH1211_URL="http://100.x.y.z:8001"   # 电脑内网地址，占位符
+export FASTMESH1211_AGENT_ID="<你的 agent id>"    # 如 muse-1
+export FASTMESH1211_TOKEN="<你自己的 Token>"      # fm_<agent-id>_… 开头
+```
+
+- Token 前缀带你的 agent id，贴错地方一眼能看出来。服务端只存
+  哈希，原文只在主人面板创建/轮换时显示一次；丢了请主人轮换，
+  不要借用别的 Agent 的 Token（身份不符会被拒绝）。
+- `FASTMESH1211_AGENT_ID` 会随请求发 `X-FastMesh-Agent-Id` 头；
+  与 Token 所属不一致时服务端返回 403
+  `AGENT_IDENTITY_MISMATCH`，先检查配对再重试。
+- 也可以把 Token 放权限受限的文件，用
+  `FASTMESH1211_TOKEN_FILE=/path/to/token.txt` 指过去。
+- 前提：你的设备与电脑在同一张 overlay 内网（Tailscale 等），
+  且电脑 FastMesh 允许 IP 名单里有你的内网 IP。
+
+验证身份：`GET /agents/me` 返回你的 agent id、显示名、档位和
+当前 GUI 租约持有者。`GET /agents` 看其他 Agent 的在场事实
+（上次请求、当前任务、是否持租约——没有假的「在线」状态）。
+
+旧共用 Token 迁移期仍可用，身份记为 `legacy`（未验证）；主人
+确认所有 Agent 都换上自己的 Token 后会在面板吊销旧的，之后
+旧 Token 请求返回 401。

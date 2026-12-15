@@ -642,8 +642,10 @@ def gui_request_resume(body: RequestResumeBody | None = None):
 @router.get("/gui/control-state", dependencies=AUTH)
 def gui_control_state():
     """Who owns the desktop right now: normal / user_takeover /
-    resuming.  Read-only; safe to poll while locked."""
-    return activity.control_state()
+    resuming, plus the GUI lease holder.  Read-only."""
+    from .agents import gui_lease
+    return {**activity.control_state(),
+            "gui_lease": gui_lease.current()}
 
 
 @router.get("/gui/wait-resume", dependencies=AUTH)

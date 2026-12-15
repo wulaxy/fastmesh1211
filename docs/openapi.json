@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.33"
+    "version": "0.10.34"
   },
   "paths": {
     "/health": {
@@ -2850,7 +2850,7 @@
     "/gui/control-state": {
       "get": {
         "summary": "Gui Control State",
-        "description": "Who owns the desktop right now: normal / user_takeover /\nresuming.  Read-only; safe to poll while locked.",
+        "description": "Who owns the desktop right now: normal / user_takeover /\nresuming, plus the GUI lease holder.  Read-only.",
         "operationId": "gui_control_state_gui_control_state_get",
         "parameters": [
           {
@@ -3450,7 +3450,7 @@
     "/protocol/tasks": {
       "post": {
         "summary": "Create Task",
-        "description": "Register a task before working; returns task with id.\nPass the id as X-FastMesh-Task on write calls.",
+        "description": "Register a task before working; returns task with id.\nPass the id as X-FastMesh-Task on write calls. The task is\nowned by the token's agent; other agents can read it but\ncannot advance it (403 TASK_NOT_OWNED). A subtask's parent\nmust belong to the same agent (cross-agent delegation is a\nlater phase, not an implicit takeover).",
         "operationId": "create_task_protocol_tasks_post",
         "parameters": [
           {
@@ -3952,7 +3952,7 @@
     "/protocol/tasks/{task_id}/reconcile": {
       "post": {
         "summary": "Reconcile Task",
-        "description": "Resolve one needs_reconciliation execution after checking\nreality: confirm = effect happened, void = it did not (or was\nsuperseded). Task completion is blocked until none pending.",
+        "description": "Resolve one needs_reconciliation execution after checking\nreality: confirm = effect happened, void = it did not (or was\nsuperseded). Task completion is blocked until none pending.\nOwner agent only (panel reconcile is the owner path).",
         "operationId": "reconcile_task_protocol_tasks__task_id__reconcile_post",
         "parameters": [
           {
@@ -4238,6 +4238,249 @@
               "title": "Limit"
             }
           },
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents/me": {
+      "get": {
+        "summary": "Agent Me",
+        "description": "Who this token belongs to (identity from credential).",
+        "operationId": "agent_me_agents_me_get",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents": {
+      "get": {
+        "summary": "Agents List",
+        "description": "Registry + presence facts (last request, current task,\nlease holder). No hashes, no fake online state.",
+        "operationId": "agents_list_agents_get",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/gui/lease": {
+      "get": {
+        "summary": "Gui Lease Status",
+        "operationId": "gui_lease_status_gui_lease_get",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/gui/lease/release": {
+      "post": {
+        "summary": "Gui Lease Release",
+        "description": "Release MY GUI lease (agents cannot release each other's;\nthe owner force-releases from the panel).",
+        "operationId": "gui_lease_release_gui_lease_release_post",
+        "parameters": [
           {
             "name": "X-FastMesh-Token",
             "in": "header",

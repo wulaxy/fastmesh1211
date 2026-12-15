@@ -28,7 +28,17 @@
 
    Token 保管：只放环境变量或权限受限的密钥文件
    （`FASTMESH1211_TOKEN_FILE`），不进代码、日志、聊天和 URL。
-   Token 等于整机控制权，泄露即换新。
+   Token 等于整机控制权，泄露即请主人轮换。
+   多 Agent（0.10.34）：一个 Agent 一份 Token（面板「Agent」页
+   创建/轮换/吊销，服务端只存哈希），再配
+   `FASTMESH1211_AGENT_ID=<你的 id>`；身份靠 Token 证明，
+   配置 id 与 Token 所属不一致返回 403。任务归创建者所有，
+   别的 Agent 写它返回 403 `TASK_NOT_OWNED`；GUI 同一时刻
+   只有一个租约持有者，409 `GUI_BUSY` 带持有者名字与任务
+   （空闲 5 分钟自动释放）。旧共用 Token 迁移期仍可用，
+   身份记为 `legacy`，主人确认后在面板吊销。先
+   `GET /agents/me` 确认自己是谁，`GET /agents` 看其他
+   Agent 的上次请求/当前任务/租约（没有假在线状态）。
 3. 探活：`GET $FASTMESH1211_URL/health` 返回 `{"status":"ok"}`。
 4. 选一种调用方式：
    - Python 客户端：`pip install .` 后用
@@ -71,7 +81,8 @@
 等窗口/元素出现用 `POST /wait` 一次长轮询，不要循环查。
 sequence/launch 带 `request_id` 重试安全：返回原结果不重跑，
 状态 interrupted/unknown 如实报告（unknown 先截图确认再决定）。
-GUI 操作服务端串行执行，并发请求排队、超时返回 `409 GUI_BUSY`。
+GUI 操作服务端串行执行；跨 Agent 由 GUI 租约仲裁，别人持有时
+立即返回带持有者信息的 `409 GUI_BUSY`（不要重试循环）。
 把 snapshot/截图时的 epoch 带在后续 GUI 操作的 `expected_epoch`
 里：主人接管/恢复后 epoch 会变，过期操作返回 409 `STALE_EPOCH`，
 这时重新截图确认，不要沿用旧坐标。响应头
@@ -164,8 +175,8 @@ Agent 收到后必须：**立即停止桌面输入，不要重试**；用
 - `/health` 不通：先查内网隧道；有 SSH 就
   `schtasks /run /tn FastMesh1211` 唤醒，等几秒再探活。
   不擅自加看门狗或防火墙规则。
-- `401` Token 不对、`403` 来源 IP 不在白名单：停下来告诉主人，
-  不猜 Token、不扫端口。
+- `401` Token 不对/已被吊销、`403` 来源 IP 不在白名单或身份
+  不符：停下来告诉主人，不猜 Token、不扫端口、不借别人的。
 - 截图报拒绝访问：多半锁屏或 UAC 安全桌面，查 `/snapshot` 的 `desktop_state` 后等主人。
 - 点击/打字无反应：目标窗口可能未聚焦或为管理员窗口，
   按 GUI 流程重新确认。

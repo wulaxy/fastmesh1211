@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.10.34 - 2026-12-15
+
+- 多 Agent MVP：一个 Agent 一份 Token（`fm_<agent-id>_…`），
+  服务端只存哈希，面板「Agent」页创建/轮换/吊销、看档位
+  （operate/readonly）、上次请求、当前任务与租约。身份靠
+  Token 证明，`FASTMESH1211_AGENT_ID` 配错直接 403；自报
+  `claimed_actor_id` 冒充别的已登记 Agent 会被标记。
+- 任务归属：任务归创建者所有，别的 Agent 只能读，写操作
+  执行前 403 `TASK_NOT_OWNED`。GUI 租约仲裁：同一时刻只有
+  一个 Agent 能动桌面，抢不到 409 `GUI_BUSY` 带持有者名字
+  与任务；空闲 5 分钟自动释放，主人接管（423）收回租约，
+  面板可强制释放。气泡显示是谁在操作；统计按 Agent 分桶
+  （服务端派生，不评分），共用 Token 时期归 legacy 桶。
+- 旧共用 Token 双接受迁移：身份记为 legacy（未验证），可
+  迁为哈希存储去掉明文；面板可吊销，吊销后旧 Token 401
+  且不自动生成新明文。readonly 档位写操作与 L3 请求在
+  服务端拒绝；L3 确认绑定 Agent+任务+参数哈希。
+- SDK/MCP/CLI/skills/AgentKit 同步：`FASTMESH1211_AGENT_ID`、
+  `agent_me`/`agents`/`gui_lease`/`release_gui_lease`、
+  CONNECT.md。信箱与跨 Agent 委派是下一批（见
+  docs/multi-agent-design.md）。
+
 ## 0.10.33 - 2026-12-15
 
 - 修复面板「复制 Token」必失败：面板私有的剪贴板代码没声明

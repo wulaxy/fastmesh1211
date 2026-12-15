@@ -43,17 +43,17 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 import threading
 import time
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from .agents import LEGACY_ID, agent_store, gui_lease, presence_store
 from .core import logger, settings
-from .security import require_token
+from .security import identity_from_headers, require_token
 
 TASK_STATUSES = ("registered", "active", "waiting_user", "stale",
                  "needs_reconciliation",
@@ -95,6 +95,41 @@ def _recon_reason(ex: dict) -> str:
     return f"execution {ex.get('outcome')}"
 
 
+def _claimed_mismatch(claimed: str, owner_agent_id: str,
+                      store=None) -> bool:
+    claimed = sanitize_text(claimed, 80)
+    if not claimed or claimed == owner_agent_id:
+        return False
+    for agent in (store or agent_store).list_agents():
+        if agent["agent_id"] != owner_agent_id and claimed in (
+                agent["agent_id"], agent["display_name"]):
+            return True
+    return False
+
+
+def task_owner(task: dict | None) -> str:
+    if not task:
+        return LEGACY_ID
+    owner = task.get("owner_agent_id") or task.get("auth_principal")
+    # Pre-0.10.34 tasks were created under the shared token.
+    return LEGACY_ID if owner in (None, "", "token-holder") else owner
+
+
+def task_not_owned_error(task: dict, identity) -> HTTPException:
+    owner = task_owner(task)
+    return HTTPException(403, detail={
+        "ok": False, "code": "TASK_NOT_OWNED",
+        "message": "task belongs to another agent",
+        "owner_agent_id": owner,
+        "owner_display_name": task.get("owner_display_name")
+        or agent_store.display_name(owner),
+        "task_id": task.get("id"), "task_title": task.get("title"),
+        "do_not_retry": True,
+        "instruction": "这个任务属于别的 Agent，你只能读不能推进。"
+                       "登记自己的任务，或请主人处理；不要重试"
+                       "写这个任务。"})
+
+
 def _pending_recon(task: dict) -> list[dict]:
     return [ex for ex in task.get("executions", [])
             if (ex.get("reconciliation") or {}).get("state")
@@ -104,6 +139,7 @@ def _pending_recon(task: dict) -> list[dict]:
 class ProtocolStore:
     def __init__(self, data_dir=None, stale_seconds: float | None = None):
         self._dir = data_dir
+        self.agent_store = agent_store
         self._lock = threading.RLock()
         self._tasks: dict[str, dict] = {}
         self._loaded = False
@@ -192,7 +228,9 @@ class ProtocolStore:
                     activity_note: str = "",
                     parent_task_id: str | None = None,
                     claimed_actor_id: str = "",
-                    delegation_note: str = "") -> dict:
+                    delegation_note: str = "",
+                    owner_agent_id: str = LEGACY_ID,
+                    owner_display_name: str = "") -> dict:
         now = _now()
         with self._lock:
             self._ensure_loaded()
@@ -218,10 +256,20 @@ class ProtocolStore:
             "temporary": temporary,
             "parent_task_id": parent_task_id,
             "claimed_actor_id": sanitize_text(claimed_actor_id, 80),
-            # Server-confirmed principal: single-token installs can
-            # only prove "token holder"; claimed_actor_id above is
-            # self-report for traceability, never authorization.
-            "auth_principal": "token-holder",
+            # Server-confirmed principal from the credential
+            # (0.10.34): the agent whose token created the task.
+            # claimed_actor_id is self-report traceability only;
+            # a mismatch is flagged, never trusted.
+            "auth_principal": owner_agent_id,
+            "owner_agent_id": owner_agent_id,
+            "owner_display_name": owner_display_name
+            or agent_store.display_name(owner_agent_id),
+            # Flag only impersonation-shaped claims: naming a
+            # DIFFERENT registered agent. Sub-agent labels under
+            # the same identity are normal delegation traceability.
+            "claimed_mismatch": _claimed_mismatch(
+                claimed_actor_id, owner_agent_id,
+                store=self.agent_store),
             "delegation_note": sanitize_text(delegation_note),
             "depth": (int(parent.get("depth") or 0) + 1)
                      if parent else 0,
@@ -268,6 +316,30 @@ class ProtocolStore:
             task = self._tasks.get(task_id)
             return bool(task and not task.get("temporary")
                         and task.get("status") not in TERMINAL)
+
+    def task_owner_id(self, task_id: str | None) -> str | None:
+        if not task_id:
+            return None
+        with self._lock:
+            self._ensure_loaded()
+            task = self._tasks.get(task_id)
+            return task_owner(task) if task else None
+
+    def owned_task(self, task_id: str | None, identity) -> dict | None:
+        """Raw task if it exists; raises TASK_NOT_OWNED when the
+        caller is not its owner (identity None = panel/owner path,
+        unaffected)."""
+        if not task_id:
+            return None
+        with self._lock:
+            self._ensure_loaded()
+            task = self._tasks.get(task_id)
+            if task is None:
+                return None
+            if identity is not None and \
+                    task_owner(task) != identity.agent_id:
+                raise task_not_owned_error(task, identity)
+            return task
 
     def reconcile(self, task_id: str, execution_id: str,
                   action: str, note: str = "") -> dict | None:
@@ -347,6 +419,9 @@ class ProtocolStore:
             task["updated_at"] = now
             task["last_activity_at"] = now
             self._save_locked()
+            if task.get("status") in TERMINAL:
+                gui_lease.release(reason="task_finished",
+                                  task_id=task_id)
             return self._public(task, full=True)
 
     def _refresh_stale_locked(self, task: dict) -> None:
@@ -371,7 +446,8 @@ class ProtocolStore:
                          would_reject: bool = False,
                          rejected_unregistered: bool = False,
                          operation: dict | None = None,
-                         recon: bool = True) -> dict:
+                         recon: bool = True,
+                         agent_id: str | None = None) -> dict:
         """Attach an execution; auto-create temp task if unregistered
         (audit mode only — strict rejects before execution).
 
@@ -381,7 +457,9 @@ class ProtocolStore:
             self._ensure_loaded()
             task = self._tasks.get(task_id) if task_id else None
             if task is None:
-                created = self.create_task("未登记操作", temporary=True)
+                created = self.create_task(
+                    "未登记操作", temporary=True,
+                    owner_agent_id=agent_id or LEGACY_ID)
                 task = self._tasks[created["id"]]
             now = _now()
             started = started_at or now
@@ -400,6 +478,7 @@ class ProtocolStore:
                 "evidence": evidence,
                 "would_reject": bool(would_reject),
                 "rejected_unregistered": bool(rejected_unregistered),
+                "agent_id": agent_id or task_owner(task),
             }
             if operation is not None:
                 # Intent-lane Operation record (0.10.32): explicit
@@ -447,7 +526,14 @@ class ProtocolStore:
                                      task.get("parent_task_id"),
                                  "depth": int(task.get("depth") or 0),
                                  "claimed_actor_id":
-                                     task.get("claimed_actor_id", "")})
+                                     task.get("claimed_actor_id", ""),
+                                 "owner_agent_id": task_owner(task),
+                                 "owner_display_name":
+                                     task.get("owner_display_name")
+                                     or agent_store.display_name(
+                                         task_owner(task)),
+                                 "agent_id": ex.get("agent_id")
+                                 or task_owner(task)})
             rows.sort(key=lambda r: r.get("started_at") or 0,
                       reverse=True)
             return rows[:max(1, min(500, limit))]
@@ -459,6 +545,20 @@ class ProtocolStore:
         with self._lock:
             self._ensure_loaded()
             per_task = {}
+            per_agent: dict[str, dict] = {}
+
+            def agent_row(agent_id: str) -> dict:
+                return per_agent.setdefault(agent_id, {
+                    "agent_id": agent_id,
+                    "display_name": agent_store.display_name(agent_id),
+                    "tasks": 0, "open_tasks": 0,
+                    "completed_tasks": 0, "failed_tasks": 0,
+                    "executions": 0, "failed": 0, "unconfirmed": 0,
+                    "pending_reconciliation": 0, "screenshots": 0,
+                    "intent_operations": 0, "intent_l1": 0,
+                    "intent_l2": 0, "intent_l3": 0,
+                    "rejected_unregistered": 0, "would_reject": 0})
+
             totals = {"executions": 0, "rejected_unregistered": 0,
                       "would_reject": 0, "failed": 0,
                       "unconfirmed": 0, "pending_reconciliation": 0,
@@ -468,8 +568,17 @@ class ProtocolStore:
                       "open_tasks": 0}
             for task in self._tasks.values():
                 self._refresh_stale_locked(task)
+                arow = agent_row(task_owner(task))
+                arow["tasks"] += 1
+                arow["pending_reconciliation"] += len(
+                    _pending_recon(task))
                 if task.get("status") not in TERMINAL:
                     totals["open_tasks"] += 1
+                    arow["open_tasks"] += 1
+                elif task.get("status") == "completed":
+                    arow["completed_tasks"] += 1
+                elif task.get("status") == "failed":
+                    arow["failed_tasks"] += 1
                 row = {"task_id": task["id"], "title": task["title"],
                        "status": task["status"],
                        "parent_task_id": task.get("parent_task_id"),
@@ -481,6 +590,27 @@ class ProtocolStore:
                 for ex in task.get("executions", []):
                     totals["executions"] += 1
                     row["executions"] += 1
+                    erow = agent_row(ex.get("agent_id")
+                                     or task_owner(task))
+                    erow["executions"] += 1
+                    if ex.get("rejected_unregistered"):
+                        erow["rejected_unregistered"] += 1
+                    if ex.get("would_reject"):
+                        erow["would_reject"] += 1
+                    if ex.get("outcome") == "failed":
+                        erow["failed"] += 1
+                    if (ex.get("evidence") or {}).get(
+                            "effect_status") in (
+                            "not_confirmed", "violated", "unknown"):
+                        erow["unconfirmed"] += 1
+                    _op = ex.get("operation") or {}
+                    if _op:
+                        erow["intent_operations"] += 1
+                        _lane = str(_op.get("lane") or "").lower()
+                        if _lane in ("l1", "l2", "l3"):
+                            erow[f"intent_{_lane}"] += 1
+                    if ex.get("kind") == "screenshot":
+                        erow["screenshots"] += 1
                     if ex.get("rejected_unregistered"):
                         totals["rejected_unregistered"] += 1
                     if ex.get("would_reject"):
@@ -507,8 +637,19 @@ class ProtocolStore:
                     row["pending_reconciliation"]
                 if row["executions"]:
                     per_task[task["id"]] = row
+            # Presence counters (lease time/conflicts) merge in:
+            # still server-derived, still no scoring.
+            for agent_id, arow in per_agent.items():
+                counters = presence_store.agent_presence(
+                    agent_id)["counters"]
+                for key in ("gui_lease_acquisitions",
+                            "gui_lease_seconds", "gui_busy_conflicts",
+                            "takeover_rejections"):
+                    arow[key] = counters.get(key, 0)
             return {"source": "server-derived",
                     "totals": totals,
+                    "per_agent": sorted(per_agent.values(),
+                                        key=lambda r: r["agent_id"]),
                     "per_task": sorted(
                         per_task.values(),
                         key=lambda r: -r["executions"])[:50]}
@@ -537,7 +678,8 @@ class ProtocolStore:
             return roots[:max(1, min(200, limit))]
 
     def active_task(self) -> dict | None:
-        """Most recently active non-terminal task, for the bubble."""
+        """Task for the bubble: the GUI lease holder's task when
+        someone is actually driving, else most recently active."""
         with self._lock:
             self._ensure_loaded()
             candidates = []
@@ -553,9 +695,25 @@ class ProtocolStore:
                 candidates = done
             if not candidates:
                 return None
-            task = max(candidates,
-                       key=lambda t: t.get("updated_at") or 0)
-            return self._public(task, full=True)
+            lease = gui_lease.current()
+            task = None
+            if lease:
+                task = next(
+                    (t for t in candidates
+                     if t["id"] == lease.get("holder_task_id")), None)
+                if task is None:
+                    task = next(
+                        (t for t in candidates
+                         if task_owner(t)
+                         == lease["holder_agent_id"]), None)
+            if task is None:
+                task = max(candidates,
+                           key=lambda t: t.get("updated_at") or 0)
+            out = self._public(task, full=True)
+            out["open_task_count"] = len([
+                t for t in candidates
+                if t.get("status") not in TERMINAL])
+            return out
 
     def _public(self, task: dict, full: bool = False) -> dict:
         out = {
@@ -574,8 +732,11 @@ class ProtocolStore:
             "pending_reconciliation": len(_pending_recon(task)),
             "parent_task_id": task.get("parent_task_id"),
             "claimed_actor_id": task.get("claimed_actor_id", ""),
-            "auth_principal": task.get("auth_principal",
-                                       "token-holder"),
+            "auth_principal": task_owner(task),
+            "owner_agent_id": task_owner(task),
+            "owner_display_name": task.get("owner_display_name")
+            or agent_store.display_name(task_owner(task)),
+            "claimed_mismatch": bool(task.get("claimed_mismatch")),
             "delegation_note": task.get("delegation_note", ""),
             "depth": int(task.get("depth") or 0),
         }
@@ -605,15 +766,32 @@ class TaskUpdate(BaseModel):
     title: str | None = None
 
 
+def _identity(request: Request):
+    from .security import identity_from_request
+    identity = identity_from_request(request)
+    if identity is None:  # require_token already ran; defensive
+        raise HTTPException(401, detail="unauthorized")
+    return identity
+
+
 @router.post("/protocol/tasks", dependencies=AUTH)
-def create_task(req: TaskCreate):
+def create_task(req: TaskCreate, request: Request):
     """Register a task before working; returns task with id.
-    Pass the id as X-FastMesh-Task on write calls."""
+    Pass the id as X-FastMesh-Task on write calls. The task is
+    owned by the token's agent; other agents can read it but
+    cannot advance it (403 TASK_NOT_OWNED). A subtask's parent
+    must belong to the same agent (cross-agent delegation is a
+    later phase, not an implicit takeover)."""
+    identity = _identity(request)
+    if req.parent_task_id:
+        store.owned_task(req.parent_task_id, identity)
     return {"ok": True, "task": store.create_task(
         req.title, activity_note=req.activity_note,
         parent_task_id=req.parent_task_id,
         claimed_actor_id=req.claimed_actor_id,
-        delegation_note=req.delegation_note)}
+        delegation_note=req.delegation_note,
+        owner_agent_id=identity.agent_id,
+        owner_display_name=identity.display_name)}
 
 
 @router.get("/protocol/tasks", dependencies=AUTH)
@@ -631,7 +809,8 @@ def get_task(task_id: str):
 
 @router.patch("/protocol/tasks/{task_id}", dependencies=AUTH)
 @router.post("/protocol/tasks/{task_id}/update", dependencies=AUTH)
-def update_task(task_id: str, req: TaskUpdate):
+def update_task(task_id: str, req: TaskUpdate, request: Request):
+    store.owned_task(task_id, _identity(request))
     task = store.update_task(task_id, status=req.status,
                              activity_note=req.activity_note,
                              title=req.title)
@@ -641,13 +820,15 @@ def update_task(task_id: str, req: TaskUpdate):
 
 
 @router.post("/protocol/tasks/{task_id}/complete", dependencies=AUTH)
-def complete_task(task_id: str):
-    return update_task(task_id, TaskUpdate(status="completed"))
+def complete_task(task_id: str, request: Request):
+    return update_task(task_id, TaskUpdate(status="completed"),
+                       request)
 
 
 @router.post("/protocol/tasks/{task_id}/cancel", dependencies=AUTH)
-def cancel_task(task_id: str):
-    return update_task(task_id, TaskUpdate(status="cancelled"))
+def cancel_task(task_id: str, request: Request):
+    return update_task(task_id, TaskUpdate(status="cancelled"),
+                       request)
 
 
 class ReconcileRequest(BaseModel):
@@ -658,10 +839,13 @@ class ReconcileRequest(BaseModel):
 
 @router.post("/protocol/tasks/{task_id}/reconcile",
              dependencies=AUTH)
-def reconcile_task(task_id: str, req: ReconcileRequest):
+def reconcile_task(task_id: str, req: ReconcileRequest,
+                   request: Request):
     """Resolve one needs_reconciliation execution after checking
     reality: confirm = effect happened, void = it did not (or was
-    superseded). Task completion is blocked until none pending."""
+    superseded). Task completion is blocked until none pending.
+    Owner agent only (panel reconcile is the owner path)."""
+    store.owned_task(task_id, _identity(request))
     task = store.reconcile(task_id, req.execution_id, req.action,
                            req.note)
     if task is None:
@@ -697,6 +881,40 @@ def protocol_stats():
 def protocol_tree(limit: int = 100):
     """Task tree: roots with nested children (subtasks)."""
     return {"ok": True, "roots": store.task_tree(limit)}
+
+
+@router.get("/agents/me", dependencies=AUTH)
+def agent_me(request: Request):
+    """Who this token belongs to (identity from credential)."""
+    identity = _identity(request)
+    return {"ok": True, "agent": identity.public(),
+            "gui_lease": gui_lease.current()}
+
+
+@router.get("/agents", dependencies=AUTH)
+def agents_list(request: Request):
+    """Registry + presence facts (last request, current task,
+    lease holder). No hashes, no fake online state."""
+    from .agents import agent_summaries
+    return {"ok": True,
+            **agent_summaries(tasks=store.list_tasks(100))}
+
+
+@router.get("/gui/lease", dependencies=AUTH)
+def gui_lease_status(request: Request):
+    return {"ok": True, "gui_lease": gui_lease.current(),
+            "agent": _identity(request).public()}
+
+
+@router.post("/gui/lease/release", dependencies=AUTH)
+def gui_lease_release(request: Request):
+    """Release MY GUI lease (agents cannot release each other's;
+    the owner force-releases from the panel)."""
+    identity = _identity(request)
+    released = gui_lease.release(agent_id=identity.agent_id,
+                                 reason="explicit")
+    return {"ok": True, "released": released,
+            "gui_lease": gui_lease.current()}
 
 
 # ------------------------------------------------- recording middleware
@@ -795,13 +1013,16 @@ class ProtocolMiddleware:
                         holder["status"] = message["status"]
                     await send(message)
                 await self.app(scope, receive, shot_send)
+                ident = identity_from_headers(hdrs)
                 if tid and store.valid_task(tid) and \
-                        holder.get("status", 500) < 400:
+                        holder.get("status", 500) < 400 and ident \
+                        and store.task_owner_id(tid) == ident.agent_id:
                     try:
                         store.record_execution(
                             tid, kind="screenshot",
                             summary="POST /screenshot",
-                            outcome="done", started_at=started_s)
+                            outcome="done", started_at=started_s,
+                            agent_id=ident.agent_id)
                     except Exception:
                         logger.exception("protocol: record failed")
                 return
@@ -814,14 +1035,69 @@ class ProtocolMiddleware:
         admitted = store.valid_task(task_id0)
         # Only enforce for authenticated, allowlisted callers;
         # others fall through to the normal 401/403.
-        supplied = headers0.get("x-fastmesh-token") or \
-            headers0.get("x-muse-token") or ""
-        authed = bool(settings.token and supplied and
-                      secrets.compare_digest(supplied,
-                                             settings.token))
+        identity = identity_from_headers(headers0)
+        authed = identity is not None
         client = scope["client"][0] if scope.get("client") else ""
         allowlisted = not settings.allowed_ips or \
             client in settings.allowed_ips
+        scope = {**scope, "fastmesh_identity": identity}
+        if authed and allowlisted and identity.readonly:
+            body = json.dumps({
+                "ok": False, "code": "READONLY_AGENT",
+                "message": "readonly agent cannot write",
+                "agent_id": identity.agent_id, "do_not_retry": True,
+                "instruction": "你的档位是 readonly（只读）：只能"
+                               "观察和读，不能执行写操作。需要写"
+                               "请主人把档位升到 operate。",
+                "result": {"transport": "rejected",
+                           "execution": "rejected",
+                           "verification": "not_requested",
+                           "task": "unregistered"},
+            }, ensure_ascii=False).encode()
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [(b"content-type",
+                                     b"application/json"),
+                                    (b"content-length",
+                                     str(len(body)).encode())]})
+            await send({"type": "http.response.body", "body": body})
+            return
+        if authed and allowlisted and admitted and \
+                store.task_owner_id(task_id0) != identity.agent_id:
+            # Another agent's task: reject BEFORE execution and
+            # record on the caller's own temp task, never mutating
+            # the owner's task.
+            try:
+                store.record_execution(
+                    None, kind=kind,
+                    summary=f"{method} {path} -> rejected "
+                            f"(task owned by another agent)",
+                    outcome="rejected", transport="rejected",
+                    agent_id=identity.agent_id, recon=False)
+            except Exception:
+                logger.exception("protocol: record failed")
+            owner_id = store.task_owner_id(task_id0)
+            body = json.dumps({
+                "ok": False, "code": "TASK_NOT_OWNED",
+                "message": "task belongs to another agent",
+                "owner_agent_id": owner_id,
+                "owner_display_name":
+                    agent_store.display_name(owner_id),
+                "task_id": task_id0, "do_not_retry": True,
+                "instruction": "这个任务属于别的 Agent，你只能读"
+                               "不能推进。登记自己的任务，或请"
+                               "主人处理；不要重试写这个任务。",
+                "result": {"transport": "rejected",
+                           "execution": "rejected",
+                           "verification": "not_requested",
+                           "task": "not_owned"},
+            }, ensure_ascii=False).encode()
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [(b"content-type",
+                                     b"application/json"),
+                                    (b"content-length",
+                                     str(len(body)).encode())]})
+            await send({"type": "http.response.body", "body": body})
+            return
         if authed and allowlisted and not admitted:
             if settings.admission_mode == "strict":
                 try:
@@ -830,7 +1106,8 @@ class ProtocolMiddleware:
                         summary=f"{method} {path} -> rejected "
                                 f"(no registered task)",
                         outcome="rejected", transport="rejected",
-                        rejected_unregistered=True)
+                        rejected_unregistered=True,
+                        agent_id=identity.agent_id)
                 except Exception:
                     logger.exception("protocol: record failed")
                 body = json.dumps({
@@ -895,7 +1172,11 @@ class ProtocolMiddleware:
                         summary=f"POST /exec/stream -> {st} {outcome}",
                         outcome=outcome, started_at=started_s,
                         would_reject=bool(
-                            scope.get("fastmesh_would_reject")))
+                            scope.get("fastmesh_would_reject")),
+                        agent_id=(scope.get("fastmesh_identity")
+                                  .agent_id if scope.get(
+                                      "fastmesh_identity")
+                                  else None))
                 except Exception:
                     logger.exception("protocol: record failed")
             return
@@ -965,7 +1246,10 @@ class ProtocolMiddleware:
                     outcome=outcome, started_at=started,
                     request_id=request_id, evidence=evidence,
                     would_reject=bool(
-                        scope.get("fastmesh_would_reject")))
+                        scope.get("fastmesh_would_reject")),
+                    agent_id=(scope.get("fastmesh_identity").agent_id
+                              if scope.get("fastmesh_identity")
+                              else None))
                 if isinstance(payload, dict):
                     payload = {**payload,
                                "protocol_task_id": ex["task_id"],

@@ -1,12 +1,15 @@
 # FastMesh AgentKit — start here
 
-1. Read `AGENTS.md` (routing), then the matching skill in `skills/`.
-2. Owner supplies `FASTMESH1211_URL` + `FASTMESH1211_TOKEN` via env
-   (not in this package; never commit or echo the token).
+1. Read `CONNECT.md` (your agent identity + connection), then
+   `AGENTS.md` (routing) and the matching skill in `skills/`.
+2. Owner supplies `FASTMESH1211_URL` + `FASTMESH1211_AGENT_ID` +
+   your OWN `FASTMESH1211_TOKEN` via env (never commit or echo
+   the token; never borrow another agent's).
 3. Optional: `python install.py --config <mcp-config.json>` merges
    the FastMesh MCP server entry without overwriting other servers.
    `--check` verifies, `--uninstall` removes only our entry.
-4. First calls: `health`. Small ops use `intent` lanes: L1
+4. First calls: `health`, then `agent_me` to confirm identity.
+   Small ops use `intent` lanes: L1
    (open_app_and_wait/focus_window/wait_for/observe_readonly)
    needs no task ceremony; L2/L3 and generic writes need
    `protocol_task` start per request (strict admission rejects

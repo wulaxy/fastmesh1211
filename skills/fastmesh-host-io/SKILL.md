@@ -10,8 +10,11 @@ description: Run commands and manage files/processes on the owner's PC via FastM
   `result{transport,execution,verification,task}`: HTTP 200 with
   nonzero exit is execution failed. Complete/cancel at the end;
   completion is blocked while reconciliation is pending or
-  child subtasks are open. Delegating: pass your task_id down;
-  the child starts a subtask (parent_task_id+claimed_actor_id).
+  child subtasks are open. Tasks belong to your agent identity
+  (from your token); another agent's task is read-only for you
+  (403 TASK_NOT_OWNED). Delegating to your own sub-agent: pass
+  your task_id down; the child starts a subtask
+  (parent_task_id+claimed_actor_id, same identity).
 - `exec`: no shell; `request_id` safe retry; `wait_seconds` inline
   for fast commands; detached for GUI/long-lived. Exit code and
   output are the evidence; no screenshot needed.

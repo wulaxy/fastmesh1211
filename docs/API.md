@@ -1,8 +1,13 @@
 # FastMesh1211 API
 
-Base URL is wherever the service is bound (default `http://127.0.0.1:8001`).
-Every route except `GET /health` requires header `X-FastMesh-Token: <token>`
-(legacy `X-Muse-Token` also accepted).
+Every route except `GET /health` requires header
+`X-FastMesh-Token: <token>` (legacy `X-Muse-Token` also accepted).
+Since 0.10.34 each agent has its OWN token (`fm_<agent-id>_…`);
+identity is derived from the token, never from self-report
+(legacy `X-Muse-Token` header also accepted).
+Configure `FASTMESH1211_AGENT_ID` alongside your token — it is
+sent as `X-FastMesh-Agent-Id` and a mismatch with the token's
+agent is rejected `403 AGENT_IDENTITY_MISMATCH`.
 If `allowed_ips` is configured, other source IPs get `403`.
 Runtime `/docs`, `/redoc` and `/openapi.json` are disabled; the offline
 schema is in `openapi.json` next to this file.
@@ -19,6 +24,67 @@ the takeover epoch tracked without extra calls. Reuse one keep-alive
 connection: over a relay tunnel a fresh connection costs an extra
 handshake round trip (measured ~0.5s) on top of the request itself.
 
+## Multi-agent identity, ownership, GUI lease (0.10.34)
+
+One agent, one credential: the panel Agent page creates agents
+(tier `operate` / `readonly`), issues/rotates/revokes per-agent
+tokens. The server stores **SHA-256 hashes only** (`agents.json`);
+plaintext is shown once at issue time. Revoking an agent (or one
+token) takes effect immediately, no restart. The pre-multi-agent
+shared token keeps working during transition as the explicit
+`legacy` identity (bubble/timeline mark it 未验证） until the owner
+revokes it in the panel; it can be migrated to hash-only storage
+(`legacy_token_mode: hashed` in config, plaintext removed) and
+revocation removes the plaintext and never regenerates it.
+
+- `GET /agents/me` → `{agent: {agent_id, display_name, tier,
+  legacy}, gui_lease}` — who this token belongs to
+- `GET /agents` → registry + presence facts per agent: tier,
+  enabled, token prefixes + last used, `last_seen_at` (last real
+  request — no heartbeat, no fake online), current task, GUI
+  lease holder, legacy state
+- `GET /gui/lease` → current lease holder or null
+- `POST /gui/lease/release` → release MY lease (agents cannot
+  release each other's; owner force-releases in the panel)
+
+**Task ownership.** A protocol task is owned by its creator's
+agent (`owner_agent_id` = `auth_principal`). Other agents may
+read it but cannot advance it: update/complete/cancel/reconcile,
+writes carrying its id, mutating intents under it, and subtasks
+under it all reject **before execution** with
+`403 TASK_NOT_OWNED` (+ owner name, `do_not_retry`). Pre-0.10.34
+tasks belong to the `legacy` bucket. `claimed_actor_id` remains
+traceability only; naming a different registered agent sets
+`claimed_mismatch: true` and grants nothing.
+
+**GUI lease.** The first GUI write (click/type/focus/launch/
+sequence/element/clipboard-set/window-action, mutating intents)
+implicitly acquires the single GUI lease for that agent+task.
+Another agent's GUI write gets an immediate `409 GUI_BUSY` with
+`holder_agent_id`, `holder_display_name`, `holder_task_id`,
+`holder_task_title`, `held_seconds`, `idle_seconds`,
+`do_not_retry: true` — do non-GUI work or wait and re-observe,
+never retry-loop. Same-agent calls serialize as before. The
+lease auto-releases after 5 min without GUI activity, on task
+completion, on explicit release, and owner takeover (423)
+revokes it outright (nobody auto-regains it after resume).
+Read-only observation (screenshot/elements/windows/snapshot)
+never needs the lease. The bubble names the operating agent;
+with several open tasks it shows the lease holder's task plus a
+`+N 个任务进行中` tail.
+
+**Tiers.** `readonly` agents may observe/read and use read-only
+intents; writes reject `403 READONLY_AGENT` before execution and
+L3 confirmation requests are refused. `operate` is full access
+within ownership/lease/admission rules. L3 confirmations bind
+agent + task + exact params hash + single use; another agent
+presenting your confirmation gets
+`409 CONFIRMATION_AGENT_MISMATCH`. Stats (`/protocol/stats`)
+gain a `per_agent` bucket (executions/failed/unconfirmed/
+screenshots/intent lanes/lease acquisitions+seconds/GUI_BUSY
+conflicts/takeover rejections) — server-derived, no scoring;
+shared-token history stays in the `legacy` bucket, never guessed.
+
 ## Health and system
 
 - `GET /health` → `{"status":"ok"}` (unauthenticated, no version disclosure)
@@ -31,8 +97,8 @@ handshake round trip (measured ~0.5s) on top of the request itself.
   windows, control state (with `epoch`), `desktop_state`
   (normal/locked/secure-desktop; folded in from the removed
   the old gui/state route), foreground window, cursor, monitors, recent
-  software-event summary, and `capabilities` (version feature
-  flags). `include=elements` adds the foreground window's lean UIA
+  software-event summary, `capabilities` (version feature
+  flags), your `agent` identity and the `gui_lease` holder. `include=elements` adds the foreground window's lean UIA
   tree (`elements_depth`/`elements_max` bound it),
   `include=screenshot` (or legacy `screenshot=1`) embeds a small
   JPEG as base64 — screenshot+windows+elements+epoch in ONE round
@@ -109,28 +175,29 @@ Write responses gain `protocol_task_id` + `execution_id`.
 
 **Subtasks & delegation (0.10.31).** `POST /protocol/tasks`
 accepts `parent_task_id`, `claimed_actor_id`, `delegation_note`.
-Parent must exist and be non-terminal. `claimed_actor_id` is
-agent self-report for traceability only; `auth_principal` is the
-server-confirmed principal (`token-holder` on single-token
-installs) — never conflated, claimed identity grants nothing.
+Parent must exist, be non-terminal and belong to the same agent.
+`claimed_actor_id` is agent self-report for traceability only;
+`auth_principal`/`owner_agent_id` is the token's agent (or
+`legacy` for the shared token) — never conflated, claimed
+identity grants nothing.
 Parent completion → 409 `CHILD_TASKS_OPEN` while any child is
 non-terminal (incl. needs_reconciliation). Timeline rows carry
 `depth`/`parent_task_id`; panel indents subtasks.
 
-**Conflict hint (0.10.31).** Desktop conflicts say who holds it:
+**Conflict hint.** Desktop conflicts say who holds it:
 423 `USER_TAKEOVER` = `conflict_kind: user_takeover`,
 `holder: owner`, `do_not_retry: true`, epoch + wait/request
 endpoints — only the owner resuming helps. 409 `GUI_BUSY` =
-`conflict_kind: other_agent`, `holder_task_id`, `same_task`,
-`do_not_retry: true` — wait, re-observe via `/snapshot`, never
-retry-loop or run GUI ops concurrently.
+`conflict_kind: other_agent` + GUI lease holder agent/task facts
+(see Multi-agent section), `do_not_retry: true` — wait,
+re-observe via `/snapshot`, never retry-loop.
 
-**Trusted stats (0.10.31).** `GET /protocol/stats` counts are
-derived server-side from recorded executions only: rejected
+**Trusted stats.** `GET /protocol/stats` counts are derived
+server-side from recorded executions only: rejected
 unregistered, would_reject, failed, unconfirmed, pending
-reconciliation, screenshots (per task + totals; screenshots
-carrying a valid task are recorded, still admission-exempt).
-No agent self-reported metrics, no scoring/ranking.
+reconciliation, screenshots (per task, per agent + totals;
+screenshots carrying your own valid task are recorded, still
+admission-exempt). No agent self-reported metrics, no scoring.
 
 **SDK (0.10.31).** Python client auto-injects `X-FastMesh-Task`
 and generates `request_id` defaults (click/type/sequence/launch/
@@ -468,6 +535,9 @@ client.click(960, 540)
 
 ```bash
 fastmesh1211-client --url http://127.0.0.1:8001 health
+fastmesh1211-client whoami        # your agent identity
+fastmesh1211-client agents        # presence facts + lease holder
+fastmesh1211-client release-gui-lease
 fastmesh1211-client windows
 fastmesh1211-client focus --process notepad.exe
 fastmesh1211-client screenshot shot.jpg --max-width 1280
@@ -479,6 +549,7 @@ fastmesh1211-client upload big.zip 'D:\\tmp\\big.zip'   # resumable
 fastmesh1211-client download 'D:\\tmp\\big.zip' big.zip  # resumable
 ```
 
+Agent identity: `--agent-id` > `FASTMESH1211_AGENT_ID`.
 Token resolution for the client: `--token` > `FASTMESH1211_TOKEN` >
 `FASTMESH1211_TOKEN_FILE` > `~/.config/fastmesh1211/token.txt` > `./token.txt`
 (legacy `MUSE_AGENT_*` variables and token path honoured as fallbacks).

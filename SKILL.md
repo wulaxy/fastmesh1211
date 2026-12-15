@@ -20,9 +20,15 @@ Configuration comes from the environment — never hard-code or echo it:
 
 - `FASTMESH1211_URL` — base URL of the service on the private network,
   e.g. `http://100.x.y.z:8001` (placeholder; use the configured value).
-- `FASTMESH1211_TOKEN` — the token. **The token is full control of the
-  machine.** Never print it, log it, put it in a URL, or send it anywhere
-  except the `X-FastMesh-Token` header to `FASTMESH1211_URL`.
+- `FASTMESH1211_TOKEN` — YOUR OWN per-agent token
+  (`fm_<agent-id>_…`). **The token is full control of the
+  machine.** Never print it, log it, put it in a URL, or send it
+  anywhere except the `X-FastMesh-Token` header to
+  `FASTMESH1211_URL`. Identity comes from the token; also set
+  `FASTMESH1211_AGENT_ID` to your id (mismatch = 403). Never
+  borrow another agent's token. Verify with `GET /agents/me`;
+  `GET /agents` shows other agents' last request / current task /
+  GUI lease holder (presence facts, no fake online).
 - You must be on the same overlay network as the PC. If requests time
   out, check the tunnel first; do not retry in a tight loop — the tunnel
   can be slow (seconds per request is normal).
@@ -68,7 +74,13 @@ passes task_id; child registers a subtask with
 `parent_task_id`+`claimed_actor_id` (self-report traceability,
 not authorization; server auth_principal is token-holder);
 parent cannot complete while children are open. Conflicts:
-423=user takeover (wait for owner), 409 GUI_BUSY=other task
+Tasks are owned by their creator agent — writing under another
+agent's task is 403 TASK_NOT_OWNED (read-only for you). GUI is a
+single lease: first GUI write acquires it, another agent gets
+409 GUI_BUSY naming the holder agent+task (idle 5 min
+auto-release; POST /gui/lease/release frees your own).
+423=user takeover (wait for owner, lease revoked), 409
+GUI_BUSY=other agent holds the lease
 (wait, re-observe) — never retry-loop either. Trusted stats:
 `GET /protocol/stats` (server-derived, no self-report/scoring).
 Skills: `skills/fastmesh-{setup,desktop,host-io}`, routing in

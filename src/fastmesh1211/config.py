@@ -95,6 +95,11 @@ class Settings:
     # them and records would_reject (deprecation path for existing
     # installs; removed in a future major version).
     admission_mode: str = "strict"
+    # Legacy shared token state (0.10.34): "" = plaintext in config
+    # (pre-multi-agent installs), "hashed" = only its SHA-256 lives
+    # in agents.json, "revoked" = owner revoked it in the panel.
+    # hashed/revoked must NOT auto-generate a fresh plaintext token.
+    legacy_token_mode: str = ""
 
     def __post_init__(self) -> None:
         if not str(self.data_dir).strip() or str(self.data_dir) == '.':
@@ -166,10 +171,18 @@ def load_settings(
         resume_request=bool(raw.get('resume_request', True)),
         auto_update_check=bool(raw.get('auto_update_check', True)),
         admission_mode=_admission_mode(env, raw, path),
+        legacy_token_mode=str(raw.get("legacy_token_mode") or ""),
     )
-    if not settings.token and settings.token_file and settings.token_file.is_file():
+    if settings.legacy_token_mode in ("hashed", "revoked") \
+            and not _env(env, "TOKEN"):
+        # Plaintext was deliberately removed; never resurrect it
+        # from a stale token file or by generating a new one.
+        settings.token = ""
+    if not settings.token and settings.token_file and settings.token_file.is_file() \
+            and settings.legacy_token_mode not in ("hashed", "revoked"):
         settings.token = settings.token_file.read_text(encoding="utf-8").strip()
-    if not settings.token and generate_token:
+    if not settings.token and generate_token \
+            and settings.legacy_token_mode not in ("hashed", "revoked"):
         import secrets  # lazy: ~30ms import, only on first run
         settings.ensure_dirs()
         settings.token = secrets.token_urlsafe(32)

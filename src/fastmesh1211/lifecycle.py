@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException, Request
 
+from .agents import gui_lease
 from .core import logger, settings
 
 GUI_QUEUE_WAIT = 60.0
@@ -46,40 +47,86 @@ _gui_lock = threading.Lock()
 _gui_holder: dict = {"task_id": None}
 
 
-def gui_serial(request: Request = None):
-    """Yield dependency: hold the global GUI lock for the handler.
+def _request_identity(request):
+    if request is None:
+        return None
+    identity = getattr(getattr(request, "state", None),
+                       "fastmesh_identity", None)
+    if identity is not None:
+        return identity
+    # Intent lanes pass a SimpleNamespace with headers only.
+    from .security import identity_from_headers
+    return identity_from_headers(request.headers)
 
-    Conflict hint (0.10.31): GUI_BUSY means ANOTHER agent/task
-    holds the desktop (not the owner — that is 423 USER_TAKEOVER).
-    The holder's protocol task id is reported when known so the
-    caller can tell its own subtask from a stranger; do not retry
-    in a loop, wait and re-observe."""
+
+def gui_busy_error(holder_lease: dict | None,
+                   holder_task_id=None, task_id=None):
+    lease = holder_lease or {}
+    holder_name = lease.get("holder_display_name") or "另一个 Agent"
+    return HTTPException(status_code=409, detail={
+        "ok": False,
+        "code": "GUI_BUSY",
+        "conflict_kind": "other_agent",
+        "holder": lease.get("holder_agent_id") or "other_task",
+        "holder_agent_id": lease.get("holder_agent_id"),
+        "holder_display_name": lease.get("holder_display_name"),
+        "holder_task_id": holder_task_id
+        or lease.get("holder_task_id"),
+        "holder_task_title": lease.get("holder_task_title", ""),
+        "held_seconds": lease.get("held_seconds"),
+        "idle_seconds": lease.get("idle_seconds"),
+        "same_task": bool(holder_task_id and task_id
+                          and holder_task_id == task_id),
+        "do_not_retry": True,
+        "message": f"{holder_name} holds the GUI lease",
+        "instruction": f"{holder_name} 正在操作桌面（GUI 租约），"
+            "不是主人接管（主人接管是 423）。不要循环重试：先做"
+            "非 GUI 的部分，或等几秒后 GET /snapshot 重新观察；"
+            "租约空闲 5 分钟自动释放。",
+        "wait_endpoint": "/snapshot",
+    })
+
+
+def gui_serial(request: Request = None):
+    """Yield dependency: GUI lease arbitration + serial execution.
+
+    Lease (0.10.34): the first GUI write implicitly acquires the
+    single GUI lease for that agent; another agent's GUI write is
+    rejected immediately with 409 GUI_BUSY + holder facts (never
+    queued across agents, never interleaved). Same-agent calls
+    queue on the serial lock as before. Owner takeover (423)
+    revokes the lease; idle 5 min auto-releases."""
     task_id = None
     if request is not None:
         task_id = request.headers.get("x-fastmesh-task")
+    identity = _request_identity(request)
+    if identity is not None:
+        task_title = ""
+        if task_id:
+            try:
+                from .protocol import store as _pstore
+                task = _pstore.get_task(task_id)
+                task_title = (task or {}).get("title", "")
+            except Exception:
+                task_title = ""
+        granted, holder = gui_lease.acquire(identity, task_id,
+                                            task_title)
+        if not granted:
+            raise gui_busy_error(holder, task_id=task_id)
     acquired = _gui_lock.acquire(timeout=GUI_QUEUE_WAIT)
     if not acquired:
-        holder = _gui_holder.get("task_id")
-        raise HTTPException(status_code=409, detail={
-            "ok": False,
-            "code": "GUI_BUSY",
-            "conflict_kind": "other_agent",
-            "holder": "other_task",
-            "holder_task_id": holder,
-            "same_task": bool(holder and task_id
-                              and holder == task_id),
-            "do_not_retry": True,
-            "message": "another GUI operation is still running",
-            "instruction": "另一个任务正在操作桌面（不是主人接管，"
-                "主人接管是 423）。不要循环重试：等几秒后先 "
-                "GET /snapshot 重新观察，再决定；不要并发发 GUI 操作。",
-            "wait_endpoint": "/snapshot",
-        })
+        raise gui_busy_error(gui_lease.current(),
+                             holder_task_id=_gui_holder.get("task_id"),
+                             task_id=task_id)
     _gui_holder["task_id"] = task_id
+    _gui_holder["agent_id"] = identity.agent_id if identity else None
     try:
         yield
     finally:
         _gui_holder["task_id"] = None
+        _gui_holder["agent_id"] = None
+        if identity is not None:
+            gui_lease.touch_activity(identity.agent_id)
         _gui_lock.release()
 
 

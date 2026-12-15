@@ -20,7 +20,7 @@ def test_subtask_tree_and_parent_block(store):
                               delegation_note="派活")
     assert child["depth"] == 1
     assert child["claimed_actor_id"] == "sub-1"
-    assert child["auth_principal"] == "token-holder"
+    assert child["auth_principal"] == "legacy"  # shared-token bucket
     with pytest.raises(HTTPException) as ei:
         store.update_task(parent["id"], status="completed")
     assert ei.value.status_code == 409

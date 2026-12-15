@@ -20,15 +20,16 @@ from __future__ import annotations
 import base64
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from . import __version__
 from .activity import manager as activity
+from .agents import gui_lease
 from .core import logger, psutil
 from .events import bus
 from .gui import desktop_state, fresh_state
 from .screenshot import _monitors
-from .security import require_token
+from .security import identity_from_request, require_token
 from .system import _top_processes_native, _top_processes_psutil
 from .windows import enum_windows
 
@@ -111,11 +112,16 @@ CAPABILITIES = {
         "open_app_and_wait", "focus_window", "wait_for",
         "observe_readonly", "fill_form", "copy_reply",
         "activate_element"],
+    "multi_agent": True,
+    "per_agent_tokens": True,
+    "task_ownership": True,
+    "gui_lease_idle_seconds": 300,
 }
 
 
 @router.get("/snapshot", dependencies=[Depends(require_token)])
-def snapshot(events: int = Query(default=5, ge=0, le=50),
+def snapshot(request: Request,
+             events: int = Query(default=5, ge=0, le=50),
              screenshot: bool = Query(default=False),
              include: str | None = Query(default=None),
              elements_depth: int = Query(default=6, ge=0, le=12),
@@ -147,6 +153,9 @@ def snapshot(events: int = Query(default=5, ge=0, le=50),
         "events": _event_summary(events),
         "desktop_state": desktop_state(),
         "capabilities": CAPABILITIES,
+        "agent": (identity_from_request(request).public()
+                  if identity_from_request(request) else None),
+        "gui_lease": gui_lease.current(),
     }
     if "elements" in wanted:
         from .uia import foreground_elements

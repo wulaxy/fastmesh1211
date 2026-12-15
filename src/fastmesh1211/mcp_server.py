@@ -2,8 +2,12 @@
 
 Wraps the HTTP API as MCP tools so MCP-capable agents can operate the
 PC without speaking HTTP themselves. Configuration is the same as the
-Python client: FASTMESH1211_URL and FASTMESH1211_TOKEN (or
-FASTMESH1211_TOKEN_FILE). The token is never logged or returned.
+Python client: FASTMESH1211_URL, FASTMESH1211_TOKEN (your OWN
+per-agent token; or FASTMESH1211_TOKEN_FILE) and
+FASTMESH1211_AGENT_ID. Identity comes from the token; tasks are
+owned by your agent and the GUI lease arbitrates between agents
+(409 GUI_BUSY names the holder — do not retry-loop). The token is
+never logged or returned.
 
 Requires the optional dependency:  pip install "fastmesh1211[mcp]"
 Run:  fastmesh1211-mcp
@@ -56,7 +60,12 @@ def _guard(fn: Callable[..., Any]) -> Callable[..., Any]:
                     "code": exc.code,
                     "conflict_kind": detail.get("conflict_kind"),
                     "holder": detail.get("holder"),
+                    "holder_agent_id": detail.get("holder_agent_id"),
+                    "holder_display_name":
+                        detail.get("holder_display_name"),
                     "holder_task_id": detail.get("holder_task_id"),
+                    "holder_task_title":
+                        detail.get("holder_task_title"),
                     "do_not_retry": True,
                     "epoch": exc.epoch,
                     "instruction": exc.instruction or exc.message,
@@ -168,6 +177,10 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "window_close": client.window_close,
         "processes": client.processes,
         "process_kill": client.process_kill,
+        "agent_me": client.agent_me,
+        "agents": client.agents,
+        "gui_lease": client.gui_lease,
+        "release_gui_lease": client.release_gui_lease,
     }
     return {name: _guard(fn) for name, fn in tools.items()}
 
@@ -211,13 +224,17 @@ TOOL_DESCRIPTIONS = {
     "intent": "Intent lanes, prefer for small ops: open_app_and_wait|focus_window|wait_for|observe_readonly = L1, no task ceremony (server auto-records Operation+verify+diff); fill_form (never submits)|copy_reply (clipboard-guarded)|activate_element = L2, task required. Submit/pay/delete/send semantics escalate L3: owner panel confirmation bound to exact params. Generic click/type never L1.",
     "protocol_task": "REQUIRED first (except L1 intents): action=start (title) registers a task, auto-injected into writes; strict rejects unregistered (428). Subtask: start with parent_task_id+claimed_actor_id. update/complete/cancel/list/get; complete blocked (409) by open children or pending reconciliation. Read result{transport,execution,verification,task}; HTTP 200 is not success.",
     "timeline": "Recent executions across protocol tasks with evidence + server-derived stats.",
-    "stats": "Trusted server-derived counts: rejected unregistered, failed, unconfirmed, screenshots per task. No self-reported metrics, no scoring.",
+    "stats": "Trusted server-derived counts per task AND per agent (executions, failed, unconfirmed, screenshots, lease time/conflicts). No self-reported metrics, no scoring.",
     "text_read": "Read a UTF-8 text file (1MB cap) with sha256.",
     "text_write": "Atomic UTF-8 write; expected_hash guards overwrites (409). request_id makes retries safe (24h). Returns confirmed hash evidence.",
     "window_action": "Focus/minimize/maximize/restore a window by hwnd (expected_pid/process guards HWND reuse).",
     "window_close": "Ask a window to close (WM_CLOSE, not a kill); evidence waits for it to disappear.",
     "processes": "List processes with pid/name/create_time.",
     "process_kill": "Kill by pid+create_time only (never by name; PID reuse = 409). Destructive: confirm with the user first.",
+    "agent_me": "Who your token belongs to (agent id, display name, tier) + current GUI lease holder.",
+    "agents": "All agents with presence facts: last request time, current task, GUI lease holder. No fake online state.",
+    "gui_lease": "Current GUI lease holder (agent + task + held/idle seconds), or null.",
+    "release_gui_lease": "Release YOUR GUI lease so another agent can drive. Leases also auto-release after 5 min idle or on owner takeover.",
     "wait_for": "Long-poll a desktop condition server-side instead of polling: condition={kind: window_exists|window_gone|window_title, title_contains/process/hwnd} or {kind: element_exists, name/automation_id/control_type} (foreground window) or {kind: event, since, source, type} or {kind: control_state, state}. Returns met=true with the match, or timed_out=true after timeout seconds (max 120).",
 }
 

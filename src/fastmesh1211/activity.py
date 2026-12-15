@@ -28,6 +28,8 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
+from .agents import gui_lease, presence_store
+
 USER_TAKEOVER_INSTRUCTION = (
     "用户正在接管桌面。停止鼠标和键盘操作，不要重试，"
     "用 /gui/wait-resume 等待用户恢复。等了一阵还没恢复时，"
@@ -189,6 +191,7 @@ class Operation:
     spec: OperationSpec
     started_at: float
     label: str = ""
+    agent_name: str = ""
 
     def __post_init__(self) -> None:
         if not self.label:
@@ -302,11 +305,20 @@ class ActivityManager:
                 pass
 
     # ------------------------------------------------------------ operations
-    def begin(self, spec: OperationSpec | None) -> Operation | None:
+    def begin(self, spec: OperationSpec | None,
+              agent_name: str = "") -> Operation | None:
         if spec is None:
             return None
         with self._lock:
-            op = Operation(next(self._ids), spec, self._clock())
+            op = Operation(next(self._ids), spec, self._clock(),
+                           agent_name=agent_name)
+            if agent_name:
+                # Bubble names WHO is operating: Muse 正在接管 /
+                # 大肥鱼 查看屏幕 / 旧 Token 执行命令.
+                label = op.label
+                if label.startswith("Agent "):
+                    label = label[len("Agent "):]
+                op.label = f"{agent_name} {label}"
             self._ops[op.id] = op
             if spec.gui_input:
                 self._last_gui_input_at = op.started_at
@@ -316,8 +328,10 @@ class ActivityManager:
 
     def begin_request(self, method: str, path: str,
                       query: Mapping[str, str] | None = None,
+                      agent_name: str = "",
                       ) -> Operation | None:
-        return self.begin(classify(method, path, query))
+        return self.begin(classify(method, path, query),
+                          agent_name=agent_name)
 
     def begin_background(self, kind: str, label: str = "") -> Operation:
         return self.begin(OperationSpec(kind, label or _LABELS[kind]))
@@ -536,6 +550,9 @@ class ActivityManager:
                 # Fresh lock: previous request/cooldown do not carry.
                 self._clear_resume_request_locked()
         if triggered:
+            # Owner takeover revokes every GUI lease (0.10.34):
+            # after resume nobody auto-regains the desktop.
+            gui_lease.release(reason="owner_takeover")
             self._notify()
             if self.on_user_takeover is not None:
                 try:
@@ -830,6 +847,12 @@ async def require_agent_control(request: Request) -> None:
     (any gated route) or an expected_epoch body field (checked in
     the handler)."""
     if manager.is_locked():
+        if request is not None:
+            from .security import identity_from_request
+            identity = identity_from_request(request)
+            if identity is not None:
+                presence_store.counter(identity.agent_id,
+                                       "takeover_rejections")
         raise user_takeover_error()
     if request is not None:
         raw = request.headers.get("x-fastmesh-expected-epoch")
@@ -863,7 +886,19 @@ class ActivityMiddleware:
                 scope.get("query_string", b"").decode("utf-8", "replace")
             ).items() if v
         }
-        op = self.manager.begin_request(scope.get("method", ""), path, query)
+        agent_name = ""
+        try:
+            from .security import identity_from_headers
+            hdrs = {k.decode("latin-1").lower(): v.decode("latin-1")
+                    for k, v in scope.get("headers", [])}
+            identity = identity_from_headers(hdrs)
+            if identity is not None:
+                agent_name = ("旧 Token" if identity.legacy
+                              else identity.display_name)
+        except Exception:
+            agent_name = ""
+        op = self.manager.begin_request(scope.get("method", ""), path,
+                                        query, agent_name=agent_name)
         if op is not None:
             scope["fastmesh_activity_op"] = op
             scope.setdefault("state", {})["fastmesh_activity_op"] = op
@@ -940,5 +975,13 @@ def _protocol_display() -> DisplayState | None:
                 status not in ("completed",):
             phrase, dot = "操作失败", "red"
     title = (task.get("title") or "任务")[:24]
-    return DisplayState("protocol", f"{title} · {phrase} · {age_text}",
+    owner = task.get("owner_display_name") or ""
+    if task.get("owner_agent_id") == "legacy":
+        owner = "旧 Token"
+    text = f"{owner} · {title} · {phrase} · {age_text}" if owner \
+        else f"{title} · {phrase} · {age_text}"
+    open_count = task.get("open_task_count") or 0
+    if open_count > 1:
+        text += f" · +{open_count - 1} 个任务进行中"
+    return DisplayState("protocol", text,
                         dot=dot, idle=(status == "stale"))
