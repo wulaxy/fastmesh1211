@@ -15,7 +15,7 @@ import threading
 import webbrowser
 from pathlib import Path
 
-from . import __version__, control
+from . import __version__, clipboard, control
 from .config import load_settings
 from .core import logger, settings
 from .tray import TrayIcon
@@ -36,27 +36,6 @@ def _acquire_gui_singleton() -> bool:
         return ctypes.windll.kernel32.GetLastError() != 183
     except Exception:
         return True
-
-
-def _copy_to_clipboard(text: str) -> bool:
-    if sys.platform != "win32":
-        return False
-    try:
-        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
-        if not user32.OpenClipboard(None):
-            return False
-        try:
-            user32.EmptyClipboard()
-            data = text.encode("utf-16-le") + b"\x00\x00"
-            handle = kernel32.GlobalAlloc(0x0002, len(data))
-            ptr = kernel32.GlobalLock(handle)
-            ctypes.memmove(ptr, data, len(data))
-            kernel32.GlobalUnlock(handle)
-            return bool(user32.SetClipboardData(13, handle))  # CF_UNICODETEXT
-        finally:
-            user32.CloseClipboard()
-    except Exception:
-        return False
 
 
 class PanelApi:
@@ -150,8 +129,15 @@ class PanelApi:
             return {"ok": False, "error": str(exc)}
 
     def copy_token(self) -> dict:
-        return {"ok": bool(settings.token)
-                and _copy_to_clipboard(settings.token)}
+        # clipboard.copy_text declares pointer-sized ctypes types
+        # and reads back; a private copy here truncated the 64-bit
+        # handle, emptied the clipboard and always failed (0.10.33).
+        if not settings.token:
+            return {"ok": False}
+        try:
+            return {"ok": clipboard.copy_text(settings.token)}
+        except Exception:
+            return {"ok": False}
 
     def regen_token(self) -> dict:
         control.regenerate_token(settings)
@@ -1307,8 +1293,9 @@ async function setAutoUpdate(el){const r=await api().set_auto_update(el.checked)
  if(r.ok){autoUpdate=el.checked;
   toast(el.checked?'已开启自动检查更新':'已关闭自动检查更新');}
  else{el.checked=!el.checked;toast('设置失败',true);}}
-async function copyToken(){const r=await api().copy_token();
- toast(r.ok?'Token 已复制':'复制失败');}
+async function copyToken(){try{const r=await api().copy_token();
+ toast(r.ok?'Token 已复制':'复制失败',!r.ok);}
+ catch(e){toast('复制失败',true);}}
 function askRegen(){ask('重新生成 Token',
  '旧 Token 立即失效（重启服务后生效），Agent 侧需同步更新。',async()=>{
  const r=await api().regen_token();

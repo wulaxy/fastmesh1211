@@ -885,7 +885,8 @@ def _restore_clipboard(previous, copied_text, post_copy_seq,
     if get_text() != copied_text:
         return False, "clipboard content changed since copy; " \
                       "refusing to overwrite"
-    set_text(previous)
+    if set_text(previous) is False:
+        return False, "clipboard restore failed"
     return True, ""
 
 
@@ -966,13 +967,17 @@ def _do_copy_reply(params: dict, cap: dict, ctx: dict):
         time.sleep(0.1)
     copied = clipboard.get_text() if seq_after != seq_before else None
     restored, restore_note = False, ""
-    if copied is not None and params.get("restore", True):
+    if seq_after != seq_before and params.get("restore", True):
+        # Also when the copy produced no readable text (non-text
+        # formats, empty): the owner's previous clipboard was
+        # already overwritten, so put it back if it is still
+        # exactly what this copy left behind.
         restored, restore_note = _restore_clipboard(
             previous, copied, seq_after,
             clipboard.sequence_number, clipboard.get_text,
             clipboard.set_text)
     after = _desktop_view()
-    confirmed = copied is not None
+    confirmed = bool(copied)
     evidence = {
         "effect_status": "confirmed" if confirmed
         else "not_confirmed",

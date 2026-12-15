@@ -166,10 +166,26 @@ def _mouse_input(flags: int, data: int = 0, dx: int = 0, dy: int = 0) -> _INPUT:
     return inp
 
 
+def _scan_code(vk: int) -> int:
+    """Hardware scan code for a virtual key (0 when unknown).
+
+    SendInput chords with wScan=0 are ignored by apps that read
+    scan codes instead of virtual keys (some terminals/games), so
+    Ctrl+C/Ctrl+V through sequence/key must carry both.
+    """
+    if sys.platform != "win32":
+        return 0
+    try:
+        return int(ctypes.windll.user32.MapVirtualKeyW(vk, 0)) & 0xFF
+    except Exception:
+        return 0
+
+
 def _key_input(vk: int, up: bool, extended: bool) -> _INPUT:
     inp = _INPUT()
     inp.type = _INPUT_KEYBOARD
     inp.u.ki.wVk = vk
+    inp.u.ki.wScan = _scan_code(vk)
     inp.u.ki.dwFlags = ((_KEYEVENTF_EXTENDEDKEY if extended else 0)
                         | (_KEYEVENTF_KEYUP if up else 0))
     return inp

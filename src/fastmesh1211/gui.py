@@ -425,10 +425,11 @@ def gui_clipboard_get():
 @router.post("/gui/clipboard", dependencies=GATED)
 def gui_clipboard_set(req: GuiClipboard):
     activity.check_epoch(req.expected_epoch)
-    clipboard.set_text(req.text)
+    accepted = clipboard.set_text(req.text)
     time.sleep(0.1)
     back = clipboard.get_text()
-    ok = (back == req.text) or (req.text == "" and back in ("", None))
+    ok = accepted and ((back == req.text)
+                       or (req.text == "" and back in ("", None)))
     logger.info("gui clipboard set chars=%d ok=%s", len(req.text), ok)
     if not ok:
         raise HTTPException(
