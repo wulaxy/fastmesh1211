@@ -1,4 +1,11 @@
-"""Multi-agent identity registry, presence facts and GUI lease (0.10.34).
+"""Multi-agent identity registry, presence facts and GUI lease.
+
+0.10.35 adds the identity card: editable display name, per-agent
+capability checkboxes (authoritative, enforced before execution),
+optional expiry and IP binding. Identity-card editing itself is
+owner-panel only — no HTTP route grants it, whatever the
+``agent_admin`` capability says (that capability only covers
+non-identity admin such as toggling listener adapters).
 
 Identity comes from the credential, never from self-report: each
 agent has its own token(s), the server stores only SHA-256 hashes
@@ -33,6 +40,24 @@ from datetime import UTC, datetime
 from .core import logger, settings
 
 TIERS = ("operate", "readonly")
+# Identity-card capability checkboxes (0.10.35). The stored dict is
+# authoritative; tier only supplies defaults for agents created
+# before/without explicit capabilities. operate = everything on
+# (preserves pre-0.10.35 behaviour, incl. adapter toggling under
+# agent_admin); readonly = file_read + intent_l1 only (mutating L1
+# intents additionally need desktop_gui, L2 needs intent_l2, L3
+# needs l3_request — so readonly behaviour is preserved too).
+CAPABILITIES = ("desktop_gui", "exec", "file_read", "file_write",
+                "clipboard", "intent_l1", "intent_l2",
+                "l3_request", "agent_admin")
+CAPABILITY_LABELS = {
+    "desktop_gui": "桌面 GUI", "exec": "执行命令",
+    "file_read": "读文件", "file_write": "写文件",
+    "clipboard": "剪贴板", "intent_l1": "意图 L1",
+    "intent_l2": "意图 L2", "l3_request": "请求 L3 确认",
+    "agent_admin": "Agent 管理（监听配置）",
+}
+OWNER_ID = "owner"
 LEGACY_ID = "legacy"
 LEGACY_DISPLAY = "旧 Token（身份未验证）"
 LEASE_IDLE_SECONDS = 300.0
@@ -66,6 +91,92 @@ def normalize_tier(tier: str | None) -> str:
     return value if value in TIERS else "readonly"
 
 
+def default_capabilities(tier: str | None) -> dict:
+    if normalize_tier(tier) == "readonly":
+        return {c: c in ("file_read", "intent_l1")
+                for c in CAPABILITIES}
+    return {c: True for c in CAPABILITIES}
+
+
+def normalize_capabilities(tier: str | None,
+                           caps: object = None) -> dict:
+    """Stored checkboxes win; missing keys fall back to the tier
+    default so pre-0.10.35 registry rows keep their behaviour."""
+    out = default_capabilities(tier)
+    if isinstance(caps, dict):
+        for key in CAPABILITIES:
+            if key in caps:
+                out[key] = bool(caps[key])
+    return out
+
+
+def _parse_expiry(value: object) -> float | None:
+    """Epoch seconds, ISO string, or None/'' = never expires."""
+    if value in (None, "", 0):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) or None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return float(text) or None
+    except ValueError:
+        pass
+    try:
+        parsed = datetime.fromisoformat(
+            text.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(f"invalid expiry: {text!r}") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
+
+
+def _parse_ips(value: object) -> list[str]:
+    if value in (None, ""):
+        return []
+    if isinstance(value, str):
+        parts = re.split(r"[\s,;]+", value)
+    elif isinstance(value, (list, tuple)):
+        parts = [str(v) for v in value]
+    else:
+        raise ValueError("allowed_ips must be a list or string")
+    out = []
+    for part in parts:
+        ip = part.strip()
+        if ip and ip not in out:
+            out.append(ip[:64])
+    return out[:32]
+
+
+def capability_for_route(method: str, path: str) -> str | None:
+    """Route -> required capability (None = observation / task
+    management / mailbox, allowed for every authenticated agent).
+    Enforced in ProtocolMiddleware BEFORE execution."""
+    method = method.upper()
+    if path in ("/exec", "/exec/stream", "/system/process-kill"):
+        return "exec"
+    if path.startswith("/events/adapters/") and method == "POST":
+        return "agent_admin"
+    if path == "/gui/clipboard":
+        return "clipboard"
+    if method == "GET" and path in (
+            "/files/download", "/files/download-archive",
+            "/files/list", "/files/stat", "/files/text-read"):
+        return "file_read"
+    if path.startswith("/files/upload") or \
+            path == "/files/text-write":
+        return "file_write"
+    if method in ("POST", "PUT", "PATCH", "DELETE") and (
+            re.match(r"^/gui/(click|type|key|move|scroll|drag|"
+                     r"focus|launch|sequence|window-action|"
+                     r"window-close|request-resume)$", path)
+            or re.match(r"^/gui/element/(click|focus)$", path)):
+        return "desktop_gui"
+    return None
+
+
 @dataclass(frozen=True)
 class Identity:
     agent_id: str
@@ -74,20 +185,35 @@ class Identity:
     token_id: str | None = None
     legacy: bool = False
     color: str = "#64748b"
+    capabilities: dict | None = None
+    expires_at: float | None = None
+    allowed_ips: tuple = ()
 
     @property
     def readonly(self) -> bool:
         return self.tier == "readonly"
 
+    def has(self, capability: str) -> bool:
+        caps = self.capabilities
+        if caps is None:
+            caps = default_capabilities(self.tier)
+        return bool(caps.get(capability))
+
     def public(self) -> dict:
         return {"agent_id": self.agent_id,
                 "display_name": self.display_name,
                 "tier": self.tier, "legacy": self.legacy,
-                "color": self.color}
+                "color": self.color,
+                "capabilities": normalize_capabilities(
+                    self.tier, self.capabilities),
+                "expires_at": _iso(self.expires_at),
+                "allowed_ips": list(self.allowed_ips)}
 
 
-LEGACY_IDENTITY = Identity(LEGACY_ID, LEGACY_DISPLAY, "operate",
-                           legacy=True, color="#b45309")
+LEGACY_IDENTITY = Identity(
+    LEGACY_ID, LEGACY_DISPLAY, "operate", legacy=True,
+    color="#b45309",
+    capabilities=default_capabilities("operate"))
 
 
 class AgentStore:
@@ -155,11 +281,15 @@ class AgentStore:
     # ---------------------------------------------------------- agents
     def create_agent(self, agent_id: str, display_name: str,
                      tier: str = "operate",
-                     color: str = "") -> dict:
+                     color: str = "",
+                     capabilities: dict | None = None,
+                     expires_at=None,
+                     allowed_ips=None) -> dict:
         agent_id = str(agent_id or "").strip().lower()
-        if not _AGENT_ID_RE.match(agent_id) or agent_id == LEGACY_ID:
+        if not _AGENT_ID_RE.match(agent_id) or agent_id in (
+                LEGACY_ID, OWNER_ID, "all"):
             raise ValueError("agent_id must be a lowercase slug "
-                             "(a-z, 0-9, -, _), not 'legacy'")
+                             "(a-z, 0-9, -, _), not a reserved id")
         with self._lock:
             self._ensure_loaded()
             if agent_id in self._data["agents"]:
@@ -176,6 +306,10 @@ class AgentStore:
                 "enabled": True,
                 "created_at": _now(),
                 "tokens": [],
+                "capabilities": normalize_capabilities(
+                    tier, capabilities),
+                "expires_at": _parse_expiry(expires_at),
+                "allowed_ips": _parse_ips(allowed_ips),
             }
             self._data["agents"][agent_id] = agent
             self._audit_locked("agent_created", agent_id,
@@ -196,7 +330,64 @@ class AgentStore:
                 self._data["agents"].values(),
                 key=lambda a: a.get("created_at") or 0)]
 
+    def update_agent(self, agent_id: str, *,
+                     display_name: str | None = None,
+                     tier: str | None = None,
+                     capabilities: dict | None = None,
+                     expires_at=..., allowed_ips=...,
+                     color: str | None = None) -> dict | None:
+        """Identity-card save (owner panel only; no HTTP route).
+        ``...`` = leave unchanged; expires_at/allowed_ips accept
+        None/''/[] to clear. Changing tier without explicit
+        capabilities resets checkboxes to that tier's defaults."""
+        with self._lock:
+            self._ensure_loaded()
+            agent = self._data["agents"].get(agent_id)
+            if agent is None:
+                return None
+            if display_name is not None:
+                name = str(display_name).strip()[:40]
+                if not name:
+                    raise ValueError("display_name cannot be empty")
+                agent["display_name"] = name
+            if tier is not None:
+                agent["tier"] = normalize_tier(tier)
+                if capabilities is None:
+                    agent["capabilities"] = default_capabilities(
+                        agent["tier"])
+            if capabilities is not None:
+                agent["capabilities"] = normalize_capabilities(
+                    agent.get("tier"), capabilities)
+            if expires_at is not ...:
+                agent["expires_at"] = _parse_expiry(expires_at)
+            if allowed_ips is not ...:
+                agent["allowed_ips"] = _parse_ips(allowed_ips)
+            if color:
+                agent["color"] = str(color)[:16]
+            self._audit_locked("agent_updated", agent_id,
+                               f"tier={agent.get('tier')}")
+            self._save_locked()
+            return self._public_agent(agent)
+
+    def delete_agent(self, agent_id: str) -> bool:
+        """Remove the registry row entirely (owner panel only;
+        for throwaway/test agents). Revoke is the normal path —
+        delete also drops the audit-visible row, so the panel
+        confirms first."""
+        with self._lock:
+            self._ensure_loaded()
+            if agent_id not in self._data["agents"]:
+                return False
+            del self._data["agents"][agent_id]
+            self._audit_locked("agent_deleted", agent_id)
+            self._save_locked()
+            return True
+
     def display_name(self, agent_id: str | None) -> str:
+        if agent_id == OWNER_ID:
+            return "主人"
+        if agent_id == "all":
+            return "全部 Agent"
         if not agent_id or agent_id in (LEGACY_ID, "token-holder"):
             return LEGACY_DISPLAY
         with self._lock:
@@ -204,7 +395,9 @@ class AgentStore:
             agent = self._data["agents"].get(agent_id)
             return agent["display_name"] if agent else agent_id
 
-    def issue_token(self, agent_id: str) -> tuple[dict, str]:
+    def issue_token(self, agent_id: str, *,
+                    expires_at=None,
+                    allowed_ips=None) -> tuple[dict, str]:
         """Create a token; plaintext returned ONCE to the caller
         (panel shows it once / deployment writes it to its owner).
         Only the hash is stored. Issuing re-enables a revoked agent
@@ -221,6 +414,11 @@ class AgentStore:
                 "hash": token_hash(plaintext),
                 "created_at": _now(),
                 "revoked_at": None,
+                # Optional per-token expiry / IP binding; the
+                # agent-level card values apply on top (both
+                # enforced when set).
+                "expires_at": _parse_expiry(expires_at),
+                "allowed_ips": _parse_ips(allowed_ips),
             }
             agent.setdefault("tokens", []).append(meta)
             agent["enabled"] = True
@@ -293,10 +491,18 @@ class AgentStore:
 
     # ---------------------------------------------------------- auth
     def authenticate(self, supplied: str | None,
-                     legacy_plaintext: str = "") -> Identity | None:
+                     legacy_plaintext: str = "",
+                     client_ip: str | None = None,
+                     now: float | None = None) -> Identity | None:
+        """Resolve token -> identity. Expiry (agent card or token)
+        and IP binding (either level, when set) are enforced here;
+        failures look like a bad token (401, no detail leak).
+        client_ip None = caller could not determine it (internal
+        lookups); HTTP paths always pass it."""
         if not supplied:
             return None
         digest = token_hash(supplied)
+        now = _now() if now is None else now
         with self._lock:
             self._ensure_loaded()
             for agent in self._data["agents"].values():
@@ -307,13 +513,29 @@ class AgentStore:
                         continue
                     if secrets.compare_digest(
                             digest, str(meta.get("hash") or "")):
+                        for expiry in (agent.get("expires_at"),
+                                       meta.get("expires_at")):
+                            if expiry and now >= float(expiry):
+                                return None
+                        for bound in (agent.get("allowed_ips"),
+                                      meta.get("allowed_ips")):
+                            if bound and client_ip is not None \
+                                    and client_ip not in bound:
+                                return None
+                        tier = normalize_tier(agent.get("tier"))
                         return Identity(
                             agent["agent_id"],
                             agent.get("display_name")
                             or agent["agent_id"],
-                            normalize_tier(agent.get("tier")),
+                            tier,
                             token_id=meta.get("token_id"),
-                            color=agent.get("color") or "#64748b")
+                            color=agent.get("color") or "#64748b",
+                            capabilities=normalize_capabilities(
+                                tier, agent.get("capabilities")),
+                            expires_at=agent.get("expires_at")
+                            or meta.get("expires_at"),
+                            allowed_ips=tuple(
+                                agent.get("allowed_ips") or ()))
             legacy = self._data.get("legacy") or {}
             if not legacy.get("revoked"):
                 stored_hash = str(legacy.get("hash") or "")
@@ -337,6 +559,8 @@ class AgentStore:
                 "prefix": meta.get("prefix", ""),
                 "created_at": _iso(meta.get("created_at")),
                 "revoked_at": _iso(meta.get("revoked_at")),
+                "expires_at": _iso(meta.get("expires_at")),
+                "allowed_ips": list(meta.get("allowed_ips") or []),
                 "active": not meta.get("revoked_at")}
 
     def _public_agent(self, agent: dict) -> dict:
@@ -348,6 +572,11 @@ class AgentStore:
             "color": agent.get("color") or "#64748b",
             "enabled": bool(agent.get("enabled", True)),
             "created_at": _iso(agent.get("created_at")),
+            "capabilities": normalize_capabilities(
+                agent.get("tier"), agent.get("capabilities")),
+            "capability_labels": CAPABILITY_LABELS,
+            "expires_at": _iso(agent.get("expires_at")),
+            "allowed_ips": list(agent.get("allowed_ips") or []),
             "tokens": [self._public_token(m)
                        for m in agent.get("tokens", [])],
         }

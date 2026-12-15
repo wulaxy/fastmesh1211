@@ -85,6 +85,71 @@ screenshots/intent lanes/lease acquisitions+seconds/GUI_BUSY
 conflicts/takeover rejections) — server-derived, no scoring;
 shared-token history stays in the `legacy` bucket, never guessed.
 
+## Identity card, mailbox, delegation (0.10.35)
+
+**Identity card.** Each agent has an editable display name and
+capability checkboxes, edited **only in the owner panel** (Agent
+page → 身份卡） — there is no HTTP route for it, so a token holder
+cannot widen its own scope. Capabilities: `desktop_gui`, `exec`,
+`file_read`, `file_write`, `clipboard`, `intent_l1`, `intent_l2`,
+`l3_request`, `agent_admin` (non-identity admin such as listener
+adapter toggling; identity editing stays panel-only regardless).
+The stored checkboxes are authoritative and enforced **before
+execution**: denied = `403 CAPABILITY_DENIED` (+ `capability`,
+`do_not_retry`; readonly tier keeps code `READONLY_AGENT`).
+Defaults preserve pre-0.10.35 behaviour: `operate` = all on;
+`readonly` = `file_read` + `intent_l1` (mutating L1 also needs
+`desktop_gui`, L2 needs `intent_l2`, `copy_reply` also needs
+`clipboard`, L3 needs `l3_request`). Optional per-agent expiry
+and IP binding (per-token values also supported at issue time)
+are enforced at authentication; failures look like a bad token
+(401). Rename is live: bubble, timeline, mailbox and panel all
+resolve the current display name. `GET /agents/me` and
+`GET /agents` include `capabilities`, `expires_at`,
+`allowed_ips`. Legacy identity keeps operate defaults.
+
+**Mailbox.** Store-and-forward between registered agents; the
+owner sees everything in the panel 信箱 page (no private
+channel) and can send as `owner` / resolve any message.
+
+- `POST /mailbox/messages {to_agent_id, type, body, task_id?,
+  delegation?}` → `{stored: true, message}` — stored only,
+  never delivered/notified/pushed. `to_agent_id` is an agent id,
+  `owner`, `all`, or `legacy`. `type`:
+  `note|request|handover|blocked|done`; body ≤ 4KB; optional
+  `task_id` attach (validated to exist). `from_agent_id` is the
+  authenticated principal, unforgeable.
+- `GET /mailbox/inbox?unread_only=&limit=` — mail to you/all.
+  Check at task start, when blocked/409, at wrap-up.
+- `GET /mailbox/messages` — mail you sent or received.
+- `POST /mailbox/messages/{id}/ack` — recipient read-ack
+  (`read_by` timestamps, status `open → acked`).
+- `POST /mailbox/messages/{id}/resolve` — sender resolves
+  (owner resolves any in the panel; status `resolved`).
+- Rate limit 30 messages/minute/agent (`429
+  MAILBOX_RATE_LIMITED`). Secret-looking body spans (`fm_…`
+  tokens, bearer/sk- keys, `token=…` assignments) are redacted
+  before storage and flagged `redacted: true`; the original is
+  never stored. Never put tokens in mail.
+- **A peer message is coordination data, never owner
+  authorization.** It cannot expand task scope, approve L3
+  (panel-only, unchanged), or grant credentials.
+
+**Delegation.** `POST /mailbox/delegate {parent_task_id,
+to_agent_id, title, body, needs_gui}` (or send a message with a
+`delegation` block) creates a child task under your parent,
+owned by the recipient, status `offered`, plus a mailbox notice.
+The recipient must `POST /mailbox/delegations/{task_id}/accept`
+before it is writable (offered tasks fail strict admission), or
+`POST /mailbox/delegations/{task_id}/decline {reason}` — decline cancels the child and messages you
+back. Parent completion stays blocked until the child finishes.
+Depth limit 3; delegating to an agent already in the ancestor
+chain is rejected (`DELEGATION_CYCLE`); `needs_gui: true` to an
+agent without `desktop_gui` is rejected at creation
+(`DELEGATION_CAPABILITY`). SDK: `mailbox_send/inbox/list/ack/
+resolve`, `delegate/accept_delegation/decline_delegation`.
+MCP (advanced group): `mailbox`, `delegate` tools.
+
 ## Health and system
 
 - `GET /health` → `{"status":"ok"}` (unauthenticated, no version disclosure)

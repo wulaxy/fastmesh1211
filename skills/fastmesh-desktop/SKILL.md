@@ -41,3 +41,6 @@ writing under another agent's task = 403 TASK_NOT_OWNED.
   Don't select-all or read content off screenshots.
 - Details: references/observe.md, references/interaction.md,
   references/wait-takeover.md, references/windows.md.
+- Bubble names the operating agent by its current display
+  name (panel rename applies live). GUI work needs the
+  desktop_gui capability on your identity card.

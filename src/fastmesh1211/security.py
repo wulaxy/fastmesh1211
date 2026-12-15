@@ -77,17 +77,21 @@ def _clear_auth_failures(ip: str) -> None:
         _auth_failures.pop(ip, None)
 
 
-def authenticate_value(supplied: str | None) -> Identity | None:
+def authenticate_value(supplied: str | None,
+                       client_ip: str | None = None) -> Identity | None:
     """Resolve a token to its agent identity (per-agent token hash
     or, during transition, the legacy shared token). Pure lookup:
-    no rate-limit or presence side effects, safe for middleware."""
-    return agent_store.authenticate(supplied, settings.token)
+    no rate-limit or presence side effects, safe for middleware.
+    Expiry / IP binding (identity card) enforced in the store."""
+    return agent_store.authenticate(supplied, settings.token,
+                                    client_ip=client_ip)
 
 
-def identity_from_headers(headers) -> Identity | None:
+def identity_from_headers(headers,
+                          client_ip: str | None = None) -> Identity | None:
     supplied = headers.get("x-fastmesh-token") or \
         headers.get("x-muse-token")
-    return authenticate_value(supplied)
+    return authenticate_value(supplied, client_ip=client_ip)
 
 
 def identity_from_request(request) -> Identity | None:
@@ -96,7 +100,10 @@ def identity_from_request(request) -> Identity | None:
     if identity is not None:
         return identity
     if request is not None:
-        return identity_from_headers(request.headers)
+        client = getattr(request, "client", None)
+        return identity_from_headers(
+            request.headers,
+            client_ip=client.host if client else None)
     return None
 
 
@@ -119,7 +126,7 @@ async def require_token(
             detail="too many failed authentication attempts; "
                    "wait a minute and retry")
     supplied = x_fastmesh_token or x_legacy_token
-    identity = authenticate_value(supplied)
+    identity = authenticate_value(supplied, client_ip=ip)
     if identity is None:
         _record_auth_failure(ip, now)
         logger.warning("audit auth failure ip=%s path=%s",

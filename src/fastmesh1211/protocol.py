@@ -51,11 +51,12 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .agents import LEGACY_ID, agent_store, gui_lease, presence_store
+from .agents import (LEGACY_ID, agent_store, capability_for_route,
+                     gui_lease, presence_store)
 from .core import logger, settings
 from .security import identity_from_headers, require_token
 
-TASK_STATUSES = ("registered", "active", "waiting_user", "stale",
+TASK_STATUSES = ("registered", "offered", "active", "waiting_user", "stale",
                  "needs_reconciliation",
                  "completed", "cancelled", "failed")
 TERMINAL = ("completed", "cancelled", "failed")
@@ -115,14 +116,15 @@ def task_owner(task: dict | None) -> str:
     return LEGACY_ID if owner in (None, "", "token-holder") else owner
 
 
-def task_not_owned_error(task: dict, identity) -> HTTPException:
+def task_not_owned_error(task: dict, identity,
+                         store=None) -> HTTPException:
     owner = task_owner(task)
     return HTTPException(403, detail={
         "ok": False, "code": "TASK_NOT_OWNED",
         "message": "task belongs to another agent",
         "owner_agent_id": owner,
-        "owner_display_name": task.get("owner_display_name")
-        or agent_store.display_name(owner),
+        "owner_display_name": (store or agent_store)
+            .display_name(owner),
         "task_id": task.get("id"), "task_title": task.get("title"),
         "do_not_retry": True,
         "instruction": "这个任务属于别的 Agent，你只能读不能推进。"
@@ -185,7 +187,8 @@ class ProtocolStore:
                         "state": "needed",
                         "reason": _recon_reason(ex)}
                     changed = True
-            if task.get("status") not in TERMINAL:
+            if task.get("status") not in TERMINAL \
+                    and task.get("status") != "offered":
                 if _pending_recon(task):
                     task["status"] = "needs_reconciliation"
                 else:
@@ -230,7 +233,10 @@ class ProtocolStore:
                     claimed_actor_id: str = "",
                     delegation_note: str = "",
                     owner_agent_id: str = LEGACY_ID,
-                    owner_display_name: str = "") -> dict:
+                    owner_display_name: str = "",
+                    assignee_agent_id: str | None = None,
+                    delegated_from_agent_id: str | None = None,
+                    needs_gui: bool = False) -> dict:
         now = _now()
         with self._lock:
             self._ensure_loaded()
@@ -252,7 +258,16 @@ class ProtocolStore:
         task = {
             "id": uuid.uuid4().hex[:16],
             "title": sanitize_text(title, 120) or "未命名任务",
-            "status": "registered",
+            # Cross-agent delegation (0.10.35): child starts
+            # "offered" to the assignee; only accept makes it
+            # writable, decline cancels it. Owner = assignee so
+            # executions/evidence carry the real actor.
+            "status": "offered" if assignee_agent_id else "registered",
+            "assignee_agent_id": assignee_agent_id,
+            "delegated_from_agent_id": delegated_from_agent_id,
+            "delegation_state": ("offered" if assignee_agent_id
+                                 else None),
+            "delegation_needs_gui": bool(needs_gui),
             "temporary": temporary,
             "parent_task_id": parent_task_id,
             "claimed_actor_id": sanitize_text(claimed_actor_id, 80),
@@ -315,7 +330,8 @@ class ProtocolStore:
             self._ensure_loaded()
             task = self._tasks.get(task_id)
             return bool(task and not task.get("temporary")
-                        and task.get("status") not in TERMINAL)
+                        and task.get("status") not in TERMINAL
+                        and task.get("status") != "offered")
 
     def task_owner_id(self, task_id: str | None) -> str | None:
         if not task_id:
@@ -338,8 +354,67 @@ class ProtocolStore:
                 return None
             if identity is not None and \
                     task_owner(task) != identity.agent_id:
-                raise task_not_owned_error(task, identity)
+                raise task_not_owned_error(task, identity,
+                                           store=self.agent_store)
             return task
+
+    def ancestor_agents(self, task_id: str) -> list[str]:
+        """Owners/delegators up the parent chain (cycle guard for
+        cross-agent delegation)."""
+        with self._lock:
+            self._ensure_loaded()
+            out, seen, cur = [], set(), task_id
+            while cur and cur not in seen:
+                seen.add(cur)
+                task = self._tasks.get(cur)
+                if task is None:
+                    break
+                for agent_id in (task_owner(task),
+                                 task.get("delegated_from_agent_id")):
+                    if agent_id and agent_id not in out:
+                        out.append(agent_id)
+                cur = task.get("parent_task_id")
+            return out
+
+    def accept_delegation(self, task_id: str, identity) -> dict:
+        with self._lock:
+            self._ensure_loaded()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise HTTPException(404, "task not found")
+            if task_owner(task) != identity.agent_id:
+                raise task_not_owned_error(task, identity)
+            if task.get("status") != "offered":
+                raise HTTPException(409, detail={
+                    "ok": False, "code": "DELEGATION_NOT_OFFERED",
+                    "message": "task is not awaiting acceptance",
+                    "do_not_retry": True})
+            task["status"] = "registered"
+            task["delegation_state"] = "accepted"
+            task["updated_at"] = task["last_activity_at"] = _now()
+            self._save_locked()
+            return self._public(task, full=True)
+
+    def decline_delegation(self, task_id: str, identity,
+                           reason: str = "") -> dict:
+        with self._lock:
+            self._ensure_loaded()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise HTTPException(404, "task not found")
+            if task_owner(task) != identity.agent_id:
+                raise task_not_owned_error(task, identity)
+            if task.get("status") != "offered":
+                raise HTTPException(409, detail={
+                    "ok": False, "code": "DELEGATION_NOT_OFFERED",
+                    "message": "task is not awaiting acceptance",
+                    "do_not_retry": True})
+            task["status"] = "cancelled"
+            task["delegation_state"] = "declined"
+            task["decline_reason"] = sanitize_text(reason)
+            task["updated_at"] = task["last_activity_at"] = _now()
+            self._save_locked()
+            return self._public(task, full=True)
 
     def reconcile(self, task_id: str, execution_id: str,
                   action: str, note: str = "") -> dict | None:
@@ -381,6 +456,16 @@ class ProtocolStore:
             if task is None:
                 return None
             now = _now()
+            if task.get("status") == "offered" and status not in (
+                    None, "cancelled"):
+                raise HTTPException(409, detail={
+                    "ok": False, "code": "DELEGATION_NOT_ACCEPTED",
+                    "message": "offered delegation must be accepted "
+                               "or declined first",
+                    "do_not_retry": True,
+                    "instruction": "先 POST /mailbox/delegations/"
+                        f"{task_id}/accept 接受，或 /decline 拒绝，"
+                        "再推进这个子任务。"})
             if status == "completed":
                 open_children = [t for t in self._tasks.values()
                                  if t.get("parent_task_id") == task_id
@@ -427,7 +512,8 @@ class ProtocolStore:
     def _refresh_stale_locked(self, task: dict) -> None:
         if task.get("status") in TERMINAL or task.get("temporary"):
             return
-        if task.get("status") in ("stale", "needs_reconciliation"):
+        if task.get("status") in ("stale", "needs_reconciliation",
+                                  "offered"):
             return
         if _now() - (task.get("last_activity_at") or 0) \
                 > self.stale_seconds:
@@ -529,8 +615,7 @@ class ProtocolStore:
                                      task.get("claimed_actor_id", ""),
                                  "owner_agent_id": task_owner(task),
                                  "owner_display_name":
-                                     task.get("owner_display_name")
-                                     or agent_store.display_name(
+                                     self.agent_store.display_name(
                                          task_owner(task)),
                                  "agent_id": ex.get("agent_id")
                                  or task_owner(task)})
@@ -734,11 +819,24 @@ class ProtocolStore:
             "claimed_actor_id": task.get("claimed_actor_id", ""),
             "auth_principal": task_owner(task),
             "owner_agent_id": task_owner(task),
-            "owner_display_name": task.get("owner_display_name")
-            or agent_store.display_name(task_owner(task)),
+            # Live lookup: panel rename reflects everywhere
+            # (bubble/timeline/mailbox), not the creation snapshot.
+            "owner_display_name": self.agent_store.display_name(
+                task_owner(task)),
             "claimed_mismatch": bool(task.get("claimed_mismatch")),
             "delegation_note": task.get("delegation_note", ""),
             "depth": int(task.get("depth") or 0),
+            "assignee_agent_id": task.get("assignee_agent_id"),
+            "delegated_from_agent_id":
+                task.get("delegated_from_agent_id"),
+            "delegated_from_display_name": (
+                self.agent_store.display_name(
+                    task["delegated_from_agent_id"])
+                if task.get("delegated_from_agent_id") else None),
+            "delegation_state": task.get("delegation_state"),
+            "delegation_needs_gui":
+                bool(task.get("delegation_needs_gui")),
+            "decline_reason": task.get("decline_reason", ""),
         }
         if full:
             out["executions"] = task.get("executions", [])
@@ -983,6 +1081,30 @@ def _execution_outcome(status: int, payload) -> str:
     return "done"
 
 
+async def _capability_reject(send, identity, capability, path):
+    code = "READONLY_AGENT" if identity.readonly else \
+        "CAPABILITY_DENIED"
+    body = json.dumps({
+        "ok": False, "code": code,
+        "message": f"capability not granted: {capability}",
+        "capability": capability,
+        "agent_id": identity.agent_id, "do_not_retry": True,
+        "instruction": "你的身份卡没有勾选这项能力（"
+                       f"{capability}），服务端已在执行前拒绝。"
+                       "需要开通请主人在面板 Agent 页勾选，"
+                       "不要换接口绕过。",
+        "result": {"transport": "rejected",
+                   "execution": "rejected",
+                   "verification": "not_requested",
+                   "task": "unregistered"},
+    }, ensure_ascii=False).encode()
+    await send({"type": "http.response.start", "status": 403,
+                "headers": [(b"content-type", b"application/json"),
+                            (b"content-length",
+                             str(len(body)).encode())]})
+    await send({"type": "http.response.body", "body": body})
+
+
 class ProtocolMiddleware:
     """Record write executions; inject task/execution ids into JSON
     responses when the body is small JSON (best-effort, additive)."""
@@ -998,6 +1120,21 @@ class ProtocolMiddleware:
         path = scope.get("path", "")
         kind = _write_kind(method, path)
         if kind is None:
+            cap = capability_for_route(method, path)
+            if cap:
+                hdrs = {k.decode("latin-1").lower():
+                        v.decode("latin-1")
+                        for k, v in scope.get("headers", [])}
+                client0 = scope["client"][0] \
+                    if scope.get("client") else ""
+                ident0 = identity_from_headers(
+                    hdrs, client_ip=client0)
+                if ident0 is not None and (
+                        not settings.allowed_ips
+                        or client0 in settings.allowed_ips) \
+                        and not ident0.has(cap):
+                    await _capability_reject(send, ident0, cap, path)
+                    return
             # Observation counting for trusted stats: a screenshot
             # carrying a valid task is recorded (kind=screenshot);
             # it stays exempt from admission.
@@ -1013,7 +1150,9 @@ class ProtocolMiddleware:
                         holder["status"] = message["status"]
                     await send(message)
                 await self.app(scope, receive, shot_send)
-                ident = identity_from_headers(hdrs)
+                ident = identity_from_headers(
+                        hdrs, client_ip=scope["client"][0]
+                        if scope.get("client") else None)
                 if tid and store.valid_task(tid) and \
                         holder.get("status", 500) < 400 and ident \
                         and store.task_owner_id(tid) == ident.agent_id:
@@ -1035,31 +1174,24 @@ class ProtocolMiddleware:
         admitted = store.valid_task(task_id0)
         # Only enforce for authenticated, allowlisted callers;
         # others fall through to the normal 401/403.
-        identity = identity_from_headers(headers0)
-        authed = identity is not None
         client = scope["client"][0] if scope.get("client") else ""
+        identity = identity_from_headers(headers0, client_ip=client)
+        authed = identity is not None
         allowlisted = not settings.allowed_ips or \
             client in settings.allowed_ips
         scope = {**scope, "fastmesh_identity": identity}
-        if authed and allowlisted and identity.readonly:
-            body = json.dumps({
-                "ok": False, "code": "READONLY_AGENT",
-                "message": "readonly agent cannot write",
-                "agent_id": identity.agent_id, "do_not_retry": True,
-                "instruction": "你的档位是 readonly（只读）：只能"
-                               "观察和读，不能执行写操作。需要写"
-                               "请主人把档位升到 operate。",
-                "result": {"transport": "rejected",
-                           "execution": "rejected",
-                           "verification": "not_requested",
-                           "task": "unregistered"},
-            }, ensure_ascii=False).encode()
-            await send({"type": "http.response.start", "status": 403,
-                        "headers": [(b"content-type",
-                                     b"application/json"),
-                                    (b"content-length",
-                                     str(len(body)).encode())]})
-            await send({"type": "http.response.body", "body": body})
+        cap = capability_for_route(method, path)
+        if authed and allowlisted and cap and not identity.has(cap):
+            try:
+                store.record_execution(
+                    None, kind=kind,
+                    summary=f"{method} {path} -> rejected "
+                            f"(capability {cap} not granted)",
+                    outcome="rejected", transport="rejected",
+                    agent_id=identity.agent_id, recon=False)
+            except Exception:
+                logger.exception("protocol: record failed")
+            await _capability_reject(send, identity, cap, path)
             return
         if authed and allowlisted and admitted and \
                 store.task_owner_id(task_id0) != identity.agent_id:

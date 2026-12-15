@@ -1,6 +1,6 @@
 # FastMesh 多 Agent 设计
 
-状态：MVP（P0）已于 v0.10.34 实现并部署；信箱/委派（P1）未做。基线 v0.10.32（strict 准入、Task/Execution/Evidence、子任务树、L1/L2/L3 车道、423 主人接管、409 GUI_BUSY、可信统计、气泡报任务与状态）。
+状态：MVP（P0）已于 v0.10.34 实现并部署；信箱/委派（P1）与身份卡（显示名/能力勾选/到期/IP 绑定）已于 v0.10.35 实现。基线 v0.10.32（strict 准入、Task/Execution/Evidence、子任务树、L1/L2/L3 车道、423 主人接管、409 GUI_BUSY、可信统计、气泡报任务与状态）。
 现状（实现后）：Muse（agent-a）与大肥鱼（muse-1）各一份 Token、均为 operate 档；旧共用 Token 双接受为 legacy 身份，待主人确认后在面板吊销。
 
 ## 一句话结论

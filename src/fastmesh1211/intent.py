@@ -1185,12 +1185,16 @@ def create_confirmation(req: ConfirmationCreate,
             "message": f"unknown intent {req.intent!r}",
             "capabilities": sorted(CAPABILITIES)})
     identity = identity_from_request(request)
-    if identity is not None and identity.readonly:
+    if identity is not None and not identity.has("l3_request"):
         raise HTTPException(403, detail={
-            "ok": False, "code": "READONLY_AGENT",
-            "message": "readonly agent cannot request L3",
+            "ok": False,
+            "code": "READONLY_AGENT" if identity.readonly
+                    else "CAPABILITY_DENIED",
+            "message": "agent cannot request L3",
+            "capability": "l3_request",
             "do_not_retry": True,
-            "instruction": "readonly 档位不能请求 L3 确认。"})
+            "instruction": "你的身份卡没有勾选「请求 L3 确认」，"
+                           "不能请求 L3。需要请主人在面板勾选。"})
     task_id = _task_id(request)
     if not protocol_store.valid_task(task_id):
         raise HTTPException(428, detail={
@@ -1245,17 +1249,33 @@ def run_intent(req: IntentRequest, request: Request):
                            "通用接口。通用 click/type 永远不是 L1。"})
     cap = CAPABILITIES[cap_id]
     lane, reasons = classify(cap_id, params)
-    if identity is not None and identity.readonly and cap["mutating"]:
+    # Identity-card capabilities (0.10.35), authoritative:
+    # lane checkbox + desktop_gui for mutating intents +
+    # clipboard for copy_reply + l3_request for L3.
+    needed = [f"intent_{lane.lower()}"] if lane in ("L1", "L2") \
+        else ["l3_request", "intent_l2"]
+    if cap["mutating"]:
+        needed.append("desktop_gui")
+    if cap_id == "copy_reply":
+        needed.append("clipboard")
+    missing = [c for c in needed
+               if identity is not None and not identity.has(c)]
+    if missing:
         _record(None, cap_id, lane, "rejected", started,
                 implicit=True, request_id=req.request_id,
-                recon=False, summary_suffix=" (readonly agent)",
+                recon=False,
+                summary_suffix=f" (capability {missing[0]} denied)",
                 agent_id=agent_id)
         raise HTTPException(403, detail={
-            "ok": False, "code": "READONLY_AGENT",
-            "message": "readonly agent cannot run mutating intents",
+            "ok": False,
+            "code": "READONLY_AGENT" if identity.readonly
+                    else "CAPABILITY_DENIED",
+            "message": f"capability not granted: {missing[0]}",
+            "capability": missing[0],
             "do_not_retry": True,
-            "instruction": "readonly 档位只能用只读意图"
-                           "（wait_for/observe_readonly）。"})
+            "instruction": "你的身份卡没有勾选这项能力（"
+                           f"{missing[0]}），已在执行前拒绝。"
+                           "需要请主人在面板 Agent 页勾选。"})
     if valid_task and identity is not None and \
             protocol_store.task_owner_id(task_id) != agent_id:
         if cap["mutating"]:

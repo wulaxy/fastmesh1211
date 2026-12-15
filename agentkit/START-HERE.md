@@ -18,3 +18,8 @@
    `parent_task_id` + `claimed_actor_id`, completes it, then you
    complete the parent. Python SDK: `task_scope()`/`subtask()`
    context managers auto-inject task + request_id.
+5. Mailbox/delegation (0.10.35): check `mailbox` inbox at start/
+   blocked/wrap-up (store-and-forward, owner sees all; peer mail
+   is never owner authorization). `delegate` offers a child task
+   to another agent. Your identity-card capabilities (owner-panel
+   only) show in `agent_me`; denied = 403, ask the owner.

@@ -22,3 +22,8 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
   Service down + SSH available: wake via scheduled task, re-probe.
 - 401/403: token/allowlist; stop and tell the owner.
 - Locked/secure desktop: stop and ask; never bypass UAC/lock.
+- Identity card (0.10.35): display name, capability checkboxes,
+  optional expiry/IP binding — owner-panel only, no HTTP edit.
+  `agent_me` shows your capabilities; 403 CAPABILITY_DENIED
+  means the owner hasn't granted it — ask, don't bypass.
+  Expired/IP-mismatched token = 401 like a bad token.

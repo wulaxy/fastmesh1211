@@ -302,6 +302,68 @@ class PanelApi:
             pass
         return {"ok": True, **self.get_agents()}
 
+    def update_agent_card(self, agent_id: str, display_name: str,
+                          tier: str, capabilities: dict,
+                          expires_at: str = "",
+                          allowed_ips: str = "") -> dict:
+        """Identity-card save: rename + capability checkboxes +
+        optional expiry/IP binding. Owner-panel only — there is
+        deliberately no HTTP route for this."""
+        from .agents import AgentStore
+        store = AgentStore(data_dir=settings.data_dir)
+        try:
+            agent = store.update_agent(
+                str(agent_id), display_name=display_name,
+                tier=tier, capabilities=capabilities or {},
+                expires_at=(expires_at or "").strip() or None,
+                allowed_ips=allowed_ips or "")
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        if agent is None:
+            return {"ok": False, "error": "agent not found"}
+        return {"ok": True, "agent": agent, **self.get_agents()}
+
+    def delete_agent(self, agent_id: str) -> dict:
+        from .agents import AgentStore
+        store = AgentStore(data_dir=settings.data_dir)
+        if not store.delete_agent(str(agent_id)):
+            return {"ok": False, "error": "agent not found"}
+        self._force_release_lease(str(agent_id))
+        return {"ok": True, **self.get_agents()}
+
+    # ------------------------------------------------ mailbox
+    def get_mailbox(self, limit: int = 200) -> dict:
+        """Owner view: every message, no private channel."""
+        from .mailbox import MailboxStore
+        store = MailboxStore(data_dir=settings.data_dir)
+        return {"ok": True, "messages": store.list_all(limit),
+                "agents": self.get_agents().get("agents", [])}
+
+    def owner_send_mail(self, to_agent_id: str, body: str,
+                        msg_type: str = "note") -> dict:
+        from .mailbox import MailboxStore
+        store = MailboxStore(data_dir=settings.data_dir)
+        try:
+            message = store.send(
+                from_agent_id="owner",
+                to_agent_id=str(to_agent_id).strip().lower(),
+                msg_type=msg_type or "note", body=str(body or ""))
+        except Exception as exc:
+            detail = getattr(exc, "detail", None)
+            return {"ok": False, "error": str(detail or exc)}
+        return {"ok": True, "message": message,
+                **self.get_mailbox()}
+
+    def resolve_mail(self, message_id: str) -> dict:
+        from .mailbox import MailboxStore
+        store = MailboxStore(data_dir=settings.data_dir)
+        try:
+            store.resolve(str(message_id), "owner")
+        except Exception as exc:
+            detail = getattr(exc, "detail", None)
+            return {"ok": False, "error": str(detail or exc)}
+        return {"ok": True, **self.get_mailbox()}
+
     def copy_text(self, text: str) -> dict:
         try:
             return {"ok": clipboard.copy_text(str(text or ""))}
@@ -1008,6 +1070,7 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
   <button data-page="listeners">__ICON_bell__监听</button>
   <button data-page="timeline">__ICON_logs__时间线</button>
   <button data-page="agents">__ICON_key__Agent</button>
+  <button data-page="mailbox">__ICON_bell__信箱</button>
   <button data-page="settings">__ICON_settings__设置</button>
   <button data-page="logs">__ICON_logs__日志</button>
   <button data-page="agent">__ICON_key__接入</button>
@@ -1095,6 +1158,23 @@ div.log .empty{color:#7d8ea3;padding:8px 6px}
     <button class="btn primary" onclick="createAgent()">创建并发 Token</button>
    </div>
    <p class="hint">一个 Agent 一份 Token，电脑只存哈希，原文只在创建/轮换时显示一次。吊销只影响对应 Agent。</p>
+  </div>
+ </section>
+ <section class="page" id="page-mailbox">
+  <h1>信箱</h1>
+  <div class="sect">
+   <div class="sect-head"><h2>Agent 之间的留言（你能看到全部）</h2>
+    <button class="btn ghost small" onclick="loadMailbox()">刷新</button></div>
+   <div id="mail-list"><div class="ev-empty">加载中…</div></div>
+  </div>
+  <div class="sect"><h2>以主人身份发一条</h2>
+   <div style="display:flex;gap:8px;flex-wrap:wrap;padding:12px 2px">
+    <select id="mail-to" class="text-input" style="flex:0 0 180px"></select>
+    <input id="mail-body" class="text-input" style="flex:1;min-width:200px"
+     placeholder="内容（对方下次查信箱时看到，不会推送）">
+    <button class="btn primary" onclick="ownerSendMail()">发送</button>
+   </div>
+   <p class="hint">信箱是存转发：只保证存下，不保证对方马上看到。Agent 之间的消息不是你的授权，高风险操作仍要你在时间线批准。</p>
   </div>
  </section>
  <section class="page" id="page-settings">
@@ -1227,6 +1307,7 @@ function goPage(name){
  if(name==='listeners')loadListeners();
  if(name==='timeline')loadTimeline();
  if(name==='agents')loadAgents();
+ if(name==='mailbox')loadMailbox();
  if(name==='home')loadHomeEvents();
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>goPage(b.dataset.page));
@@ -1269,7 +1350,7 @@ function renderListeners(r){
 }
 async function loadListeners(){
  try{renderListeners(await api().get_listeners());}catch(e){}}
-const TL_STATUS={registered:'已登记',active:'进行中',waiting_user:'等待你',stale:'状态未知',needs_reconciliation:'结果未确认',completed:'已完成',cancelled:'已取消',failed:'失败'};
+const TL_STATUS={registered:'已登记',active:'进行中',waiting_user:'等待你',stale:'状态未知',needs_reconciliation:'结果未确认',offered:'等待接受委派',completed:'已完成',cancelled:'已取消',failed:'失败'};
 const TL_EFFECT={confirmed:'效果已确认',not_confirmed:'结果未确认',violated:'效果不符',unknown:'效果未知',not_requested:'未验证'};
 async function loadTimeline(){
  try{renderTimeline(await api().get_timeline(100));}catch(e){}}
@@ -1332,7 +1413,8 @@ function agentRow(a,isLegacy){
  return '<div class="row"><div class="row-main"><div class="label">'
   +'<span style="width:9px;height:9px;border-radius:50%;background:'+dot+';display:inline-block"></span>'
   +esc(name)+'</div><div class="sub">'+sub+'</div></div>'
-  +'<div class="row-side">'+btns+'</div></div>';}
+  +'<div class="row-side">'+btns+'</div></div>'
+  +(isLegacy?'':identityCard(a));}
 function renderAgents(r){
  const el=document.getElementById('agent-list');
  if(!el||!r)return;
@@ -1370,6 +1452,77 @@ function askRevokeLegacy(){
   const r=await api().revoke_legacy();
   if(r.ok){renderAgents(r);refresh();toast('旧 Token 已吊销');}
   else toast('吊销失败',true);});}
+
+const CAP_LABELS={desktop_gui:'桌面 GUI',exec:'执行命令',file_read:'读文件',file_write:'写文件',clipboard:'剪贴板',intent_l1:'意图 L1',intent_l2:'意图 L2',l3_request:'请求 L3 确认',agent_admin:'Agent 管理（监听配置）'};
+function identityCard(a){
+ const caps=a.capabilities||{};
+ const boxes=Object.keys(CAP_LABELS).map(k=>
+  '<label class="check" style="padding:3px 0"><input type="checkbox" id="cap-'+a.agent_id+'-'+k+'" '+(caps[k]?'checked':'')+'>'+CAP_LABELS[k]+'</label>').join('');
+ const expiry=a.expires_at?a.expires_at.slice(0,16):'';
+ return '<details style="padding:0 2px 14px;border-top:1px solid var(--line)">'
+  +'<summary style="cursor:pointer;color:var(--blue);font-size:13px;padding:10px 0 4px">身份卡：改名 / 能力 / 到期 / IP 绑定</summary>'
+  +'<div style="display:flex;gap:8px;flex-wrap:wrap;padding:8px 0">'
+  +'<input id="name-'+a.agent_id+'" class="text-input" style="flex:1;min-width:120px" value="'+esc(a.display_name)+'" placeholder="显示名">'
+  +'<select id="tier-'+a.agent_id+'" class="text-input" style="flex:0 0 150px">'
+  +'<option value="operate"'+(a.tier==='operate'?' selected':'')+'>operate 可操作</option>'
+  +'<option value="readonly"'+(a.tier==='readonly'?' selected':'')+'>readonly 只读</option></select></div>'
+  +'<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:0 14px">'+boxes+'</div>'
+  +'<div style="display:flex;gap:8px;flex-wrap:wrap;padding:8px 0">'
+  +'<input id="expiry-'+a.agent_id+'" type="datetime-local" class="text-input" style="flex:1;min-width:170px" value="'+esc(expiry)+'" title="到期时间（空=不过期）">'
+  +'<input id="ips-'+a.agent_id+'" class="text-input" style="flex:1;min-width:170px" value="'+esc((a.allowed_ips||[]).join(' '))+'" placeholder="绑定 IP（空=不限，空格分隔）" spellcheck="false"></div>'
+  +'<div style="display:flex;gap:8px"><button class="btn primary small" onclick="saveAgentCard(\''+a.agent_id+'\')">保存身份卡</button>'
+  +'<button class="btn danger small" onclick="askDeleteAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">删除 Agent</button></div>'
+  +'<p class="hint">能力勾选是权威：没勾的服务端执行前直接拒绝。身份卡只能在这里改，Agent 自己改不了。改名后气泡、时间线、信箱都显示新名字。</p></details>';
+}
+async function saveAgentCard(id){
+ const caps={};
+ Object.keys(CAP_LABELS).forEach(k=>{caps[k]=document.getElementById('cap-'+id+'-'+k).checked;});
+ const expiry=document.getElementById('expiry-'+id).value;
+ const r=await api().update_agent_card(id,
+  document.getElementById('name-'+id).value,
+  document.getElementById('tier-'+id).value,caps,
+  expiry?new Date(expiry).toISOString():'',
+  document.getElementById('ips-'+id).value);
+ if(r.ok){renderAgents(r);toast('身份卡已保存');}
+ else toast('保存失败：'+(r.error||''),true);}
+function askDeleteAgent(id,name){
+ ask('删除 '+name,'注册表里这一行和它的 Token 全部删除，无法恢复。一般停用用「吊销」就够，删除只用于测试/临时 Agent。',async()=>{
+  const r=await api().delete_agent(id);
+  if(r.ok){renderAgents(r);toast('已删除');}
+  else toast('删除失败',true);});}
+const MAIL_TYPE={note:'留言',request:'请求',handover:'交接',blocked:'阻塞',done:'完成'};
+const MAIL_STATUS={open:'未读',acked:'已读',resolved:'已解决'};
+async function loadMailbox(){
+ try{renderMailbox(await api().get_mailbox());}catch(e){}}
+function renderMailbox(r){
+ const sel=document.getElementById('mail-to');
+ if(sel&&r.agents)sel.innerHTML=r.agents.map(a=>
+  '<option value="'+esc(a.agent_id)+'">'+esc(a.display_name)+'</option>').join('')
+  +'<option value="all">全部 Agent</option>';
+ const el=document.getElementById('mail-list');
+ if(!el)return;
+ el.innerHTML=(r.messages||[]).length?r.messages.map(m=>{
+  const t=m.created_at?new Date(m.created_at).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+  const read=Object.keys(m.read_by||{}).length?'已读':'未读';
+  const deleg=m.delegation?' · 委派子任务 '+esc(m.delegation.state||''):'';
+  const btn=m.status!=='resolved'?' <button class="btn ghost small" onclick="resolveMail(\''+m.id+'\')">标已解决</button>':'';
+  return '<div class="ev" style="align-items:flex-start"><time>'+esc(t)+'</time>'
+   +'<span class="etype">'+esc(m.from_display_name)+' → '+esc(m.to_display_name)
+   +' · '+esc(MAIL_TYPE[m.type]||m.type)+'</span>'
+   +'<span class="ecwd" style="white-space:normal">'+esc(m.body)
+   +'<br><span style="color:var(--faint)">'+esc(MAIL_STATUS[m.status]||m.status)
+   +' · '+read+(m.redacted?' · 含疑似密钥已打码':'')+deleg+'</span>'+btn+'</span></div>';
+ }).join(''):'<div class="ev-empty">暂无留言。Agent 之间用信箱协调，你在这里能看到全部。</div>';}
+async function ownerSendMail(){
+ const to=document.getElementById('mail-to').value;
+ const body=document.getElementById('mail-body').value.trim();
+ if(!body){toast('先写内容',true);return;}
+ const r=await api().owner_send_mail(to,body,'note');
+ if(r.ok){document.getElementById('mail-body').value='';renderMailbox(r);toast('已存入信箱');}
+ else toast('发送失败：'+(r.error||''),true);}
+async function resolveMail(id){
+ const r=await api().resolve_mail(id);
+ if(r.ok)renderMailbox(r);}
 async function loadHomeEvents(){
  try{
   const r=await api().get_recent_events(5);

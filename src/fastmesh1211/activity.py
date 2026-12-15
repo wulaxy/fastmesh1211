@@ -956,6 +956,7 @@ def _protocol_display() -> DisplayState | None:
     status = task.get("status")
     phrase, dot = {
         "waiting_user": ("等待你", "amber"),
+        "offered": ("等待接受委派", "amber"),
         "needs_reconciliation": ("结果未确认", "amber"),
         "stale": ("状态未知", "grey"),
         "completed": ("已完成", "blue"),

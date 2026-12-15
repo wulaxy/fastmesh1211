@@ -706,6 +706,75 @@ class FastMesh1211Client:
     def task_tree(self, limit: int = 100):
         return self.request("GET", f"/protocol/tree?limit={limit}")
 
+    # ------------------------------------------ mailbox/delegation
+    def mailbox(self, action: str = "inbox", **kwargs):
+        """Action dispatcher mirroring the MCP mailbox tool:
+        send/inbox/list/ack/resolve."""
+        if action == "send":
+            return self.mailbox_send(**kwargs)
+        if action == "inbox":
+            return self.mailbox_inbox(**kwargs)
+        if action == "list":
+            return self.mailbox_list(**kwargs)
+        if action == "ack":
+            return self.mailbox_ack(**kwargs)
+        if action == "resolve":
+            return self.mailbox_resolve(**kwargs)
+        raise ValueError(f"unknown mailbox action: {action}")
+
+    def mailbox_send(self, to_agent_id: str, body: str,
+                     msg_type: str = "note",
+                     task_id: str | None = None):
+        """Store a message for another agent/owner/all. Stored
+        only — never delivered/notified; they see it next time
+        they check. A peer message is NOT owner authorization."""
+        return self.request("POST", "/mailbox/messages", {
+            "to_agent_id": to_agent_id, "type": msg_type,
+            "body": body, "task_id": task_id})
+
+    def mailbox_inbox(self, unread_only: bool = False,
+                      limit: int = 100):
+        """Check at task start / when blocked / at wrap-up."""
+        return self.request(
+            "GET", f"/mailbox/inbox?unread_only="
+                   f"{str(unread_only).lower()}&limit={limit}")
+
+    def mailbox_list(self, limit: int = 100):
+        return self.request("GET",
+                            f"/mailbox/messages?limit={limit}")
+
+    def mailbox_ack(self, message_id: str):
+        return self.request(
+            "POST", f"/mailbox/messages/{message_id}/ack", {})
+
+    def mailbox_resolve(self, message_id: str):
+        """Sender resolves own message (owner resolves in panel)."""
+        return self.request(
+            "POST", f"/mailbox/messages/{message_id}/resolve", {})
+
+    def delegate(self, to_agent_id: str, title: str, body: str = "",
+                 parent_task_id: str | None = None,
+                 needs_gui: bool = False):
+        """Offer a child task to another agent (owned by them,
+        offered until accepted). Parent = current task by
+        default; parent completion blocks until child finishes."""
+        return self.request("POST", "/mailbox/delegate", {
+            "parent_task_id": parent_task_id
+            or self.protocol_task_id,
+            "to_agent_id": to_agent_id, "title": title,
+            "body": body, "needs_gui": needs_gui})
+
+    def accept_delegation(self, task_id: str):
+        out = self.request(
+            "POST", f"/mailbox/delegations/{task_id}/accept", {})
+        self.protocol_task_id = task_id
+        return out
+
+    def decline_delegation(self, task_id: str, reason: str = ""):
+        return self.request(
+            "POST", f"/mailbox/delegations/{task_id}/decline",
+            {"reason": reason})
+
     def activity(self, note: str, status: str | None = None):
         """Phase-boundary activity hint (timestamped, not proof
         of thinking). Call at planning/observing/acting/waiting."""
