@@ -26,4 +26,4 @@
    blocked/wrap-up (store-and-forward, owner sees all; peer mail
    is never owner authorization). `delegate` offers a child task
    to another agent. Your identity-card capabilities (owner-panel
-   only) show in `agent_me`; denied = 403, ask the owner.
+   only) show in `agent_me`; denied = 403, ask the owner. Mailbox four-word convention (0.10.37, message semantics only, no state machine): start replies with 收到 (read, no commitment) / 接受 (started) / 完成 (done, with result) / 卡住 (blocked, with reason). Read-ack is not acceptance.

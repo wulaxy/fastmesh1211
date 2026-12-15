@@ -1354,7 +1354,7 @@ function renderTimeline(r){
     +' <button class="btn ghost small" onclick="reconcileExec(\''+e.task_id+'\',\''+e.id+'\',\'void\')">作废</button>':'';
    const indent='&nbsp;'.repeat(Math.min(6,(e.depth||0)*3))+(e.depth?'└ ':'');
    return '<div class="ev"><time>'+esc(t)+'</time><span class="etype">'+indent+
-    esc(e.owner_display_name||'')+' · '+esc(e.task_title||'')+' · '+esc(TL_STATUS[e.task_status]||e.task_status||'')+'</span>'+
+    esc(e.owner_display_name||'')+' · '+esc(e.task_title||'')+' · '+esc(TL_STATUS[e.task_status]||e.task_status||'')+(e.requires_gui?' · 需要桌面':'')+(e.instance_id?' · 实例 '+esc(String(e.instance_id).slice(0,8)):'')+'</span>'+
     '<span class="ecwd">'+esc(e.summary||'')+' · '+esc(e.outcome||'')+
     ' · '+(e.duration_ms!=null?e.duration_ms+'ms':'')+
     (e.retries?' · 重试'+e.retries:'')+' · '+esc(TL_EFFECT[eff]||eff)+

@@ -122,6 +122,7 @@ class FastMesh1211Client:
         timeout: float = 60,
         retries: int = 2,
         agent_id: str | None = None,
+        instance_id: str | None = None,
     ):
         self.base_url = (base_url
                          or os.environ.get("FASTMESH1211_URL")
@@ -146,6 +147,13 @@ class FastMesh1211Client:
         self.agent_id = (agent_id
                          or os.environ.get("FASTMESH1211_AGENT_ID")
                          or "")
+        # Instance id (0.10.37): auto-generated per client process,
+        # log/timeline only — distinguishes instances of one agent,
+        # never authorization. Override via env/arg for stable ids.
+        self.instance_id = (instance_id
+                            or os.environ.get(
+                                "FASTMESH1211_INSTANCE_ID")
+                            or uuid.uuid4().hex[:16])
         self.protocol_task_id: str | None = None
         self.timeout = timeout
         self.retries = max(0, retries)
@@ -163,6 +171,8 @@ class FastMesh1211Client:
         headers = {"X-FastMesh-Token": self.token}
         if getattr(self, "agent_id", ""):
             headers["X-FastMesh-Agent-Id"] = self.agent_id
+        if getattr(self, "instance_id", ""):
+            headers["X-FastMesh-Instance-Id"] = self.instance_id
         return headers
 
     # ---------------------------------------------------------- transport
@@ -618,7 +628,8 @@ class FastMesh1211Client:
                       activity_note: str | None = None,
                       parent_task_id: str | None = None,
                       claimed_actor_id: str = "",
-                      delegation_note: str = ""):
+                      delegation_note: str = "",
+                      requires_gui: bool = False):
         """start/update/complete/cancel/list/get a protocol task.
         start remembers the id: later writes carry it automatically
         (X-FastMesh-Task auto-injected). parent_task_id makes a
@@ -631,7 +642,8 @@ class FastMesh1211Client:
                                 "activity_note": activity_note or "",
                                 "parent_task_id": parent_task_id,
                                 "claimed_actor_id": claimed_actor_id,
-                                "delegation_note": delegation_note})
+                                "delegation_note": delegation_note,
+                                "requires_gui": requires_gui})
             self.protocol_task_id = out["task"]["id"]
             return out
         tid = task_id or self.protocol_task_id
@@ -782,7 +794,8 @@ class FastMesh1211Client:
                                   activity_note=note)
 
     def subtask(self, title: str, claimed_actor_id: str = "",
-                delegation_note: str = ""):
+                delegation_note: str = "",
+                requires_gui: bool = False):
         """Register a child of the current task and switch to it.
         Returns a context manager: clean exit completes the child
         and restores the parent; exception/crash does NOT fake
@@ -793,12 +806,14 @@ class FastMesh1211Client:
         out = self.protocol_task(
             "start", title=title, parent_task_id=parent,
             claimed_actor_id=claimed_actor_id,
-            delegation_note=delegation_note)
+            delegation_note=delegation_note,
+            requires_gui=requires_gui)
         return _TaskScope(self, out["task"]["id"], parent)
 
     def task_scope(self, title: str, claimed_actor_id: str = "",
                    parent_task_id: str | None = None,
-                   delegation_note: str = ""):
+                   delegation_note: str = "",
+                   requires_gui: bool = False):
         """Context manager for one owner request:
         with client.task_scope("...") as task_id: ...writes...
         Clean exit completes; exception leaves it open honestly
@@ -806,7 +821,8 @@ class FastMesh1211Client:
         out = self.protocol_task(
             "start", title=title, parent_task_id=parent_task_id,
             claimed_actor_id=claimed_actor_id,
-            delegation_note=delegation_note)
+            delegation_note=delegation_note,
+            requires_gui=requires_gui)
         return _TaskScope(self, out["task"]["id"],
                           parent_task_id)
 

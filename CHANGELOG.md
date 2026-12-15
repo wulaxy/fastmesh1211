@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.37 - 2026-12-15
+
+- Anti-conflict minimal set (design §14.1): GUI lease fencing
+  (`lease_epoch` on holder change; queued old-holder writes and
+  mid-sequence input rejected server-side 409 with holder facts;
+  lease release bumps control epoch; renewal only from real GUI
+  writes, never heartbeat/read), SDK auto `instance_id`
+  (timeline/stats log only, not authorization), mailbox
+  four-word reply convention （收到/接受/完成/卡住， docs/skills
+  only, no state machine), `requires_gui` task intent
+  declaration (panel/bubble display, no reservation).
+
 ## 0.10.36 - 2026-12-15
 
 - AgentKit 技能包与 Token 分离：面板导出永远不含 Token 和

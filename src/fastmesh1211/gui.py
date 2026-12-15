@@ -22,7 +22,7 @@ from .activity import (
 )
 from .activity import manager as activity
 from .core import logger
-from .lifecycle import deduped_response, gui_serial, run_idempotent
+from .lifecycle import deduped_response, fencing_still_valid, gui_serial, run_idempotent
 from .lifecycle import registry as gui_ops
 from .screenshot import _monitors
 from .security import redact_args, require_token
@@ -855,6 +855,21 @@ def gui_sequence(req: GuiSequence):
 def _run_sequence(req: GuiSequence, ops: list[dict]) -> dict:
     results = []
     for i, op in enumerate(ops):
+        if not fencing_still_valid():
+            # Lease lost mid-sequence (force-release/expiry):
+            # remaining input must not land under a new holder.
+            out = {
+                "ok": False, "code": "GUI_BUSY",
+                "conflict_kind": "lease_lost", "do_not_retry": True,
+                "instruction": "GUI 租约已易主，剩余操作已停止。"
+                    "不要重试：GET /snapshot 重新观察后再决定。",
+                "completed": len(results), "stopped_at": i,
+                "results": results, "state": fresh_state(),
+            }
+            gui_ops.finish(req.request_id, "interrupted", result={
+                k: out[k] for k in ("completed", "stopped_at",
+                                    "results")})
+            return out
         if activity.is_locked():
             logger.info("gui sequence aborted by takeover at op %d/%d",
                         i, len(ops))

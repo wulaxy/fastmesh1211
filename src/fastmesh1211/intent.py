@@ -30,6 +30,7 @@ version; no separate governance platform for a single-owner tool.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import json
 import os
@@ -1083,6 +1084,10 @@ def _task_id(request: Request) -> str | None:
         request.query_params.get("task_id")
 
 
+_instance_ctx: contextvars.ContextVar = contextvars.ContextVar(
+    "fastmesh_intent_instance", default="")
+
+
 def _record(task_id, cap_id, lane, outcome, started, evidence=None,
             implicit=False, request_id=None, recon=True,
             summary_suffix="", agent_id=None):
@@ -1095,7 +1100,8 @@ def _record(task_id, cap_id, lane, outcome, started, evidence=None,
         request_id=request_id, evidence=evidence,
         operation={"id": operation_id, "capability": cap_id,
                    "lane": lane, "implicit": implicit},
-        recon=recon, agent_id=agent_id)
+        recon=recon, agent_id=agent_id,
+        instance_id=_instance_ctx.get())
     return operation_id, ex
 
 
@@ -1235,6 +1241,8 @@ def run_intent(req: IntentRequest, request: Request):
     valid_task = protocol_store.valid_task(task_id)
     identity = identity_from_request(request)
     agent_id = identity.agent_id if identity else None
+    from .protocol import _instance_id as _inst_of
+    _instance_ctx.set(_inst_of(request))
     if cap_id not in CAPABILITIES:
         _record(task_id if valid_task else None, cap_id, "denied",
                 "rejected", started, implicit=not valid_task,

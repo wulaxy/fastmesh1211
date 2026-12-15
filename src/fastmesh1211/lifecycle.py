@@ -45,6 +45,17 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$")
 
 _gui_lock = threading.Lock()
 _gui_holder: dict = {"task_id": None}
+def fencing_still_valid() -> bool:
+    """Fencing token of the GUI write now executing lives in
+    _gui_holder (the serial lock guarantees one at a time; a
+    ContextVar would break across FastAPI's dependency/endpoint
+    contexts). Long ops (sequence) re-check per step so a
+    force-release mid-op stops remaining input."""
+    agent_id = _gui_holder.get("agent_id")
+    epoch = _gui_holder.get("lease_epoch")
+    if not agent_id or epoch is None:
+        return True
+    return gui_lease.validate(agent_id, epoch)
 
 
 def _request_identity(request):
@@ -73,6 +84,7 @@ def gui_busy_error(holder_lease: dict | None,
         "holder_task_id": holder_task_id
         or lease.get("holder_task_id"),
         "holder_task_title": lease.get("holder_task_title", ""),
+        "lease_epoch": lease.get("lease_epoch"),
         "held_seconds": lease.get("held_seconds"),
         "idle_seconds": lease.get("idle_seconds"),
         "same_task": bool(holder_task_id and task_id
@@ -97,6 +109,7 @@ def gui_serial(request: Request = None):
     queue on the serial lock as before. Owner takeover (423)
     revokes the lease; idle 5 min auto-releases."""
     task_id = None
+    lease_epoch = None
     if request is not None:
         task_id = request.headers.get("x-fastmesh-task")
     identity = _request_identity(request)
@@ -113,20 +126,32 @@ def gui_serial(request: Request = None):
                                             task_title)
         if not granted:
             raise gui_busy_error(holder, task_id=task_id)
+        lease_epoch = (holder or {}).get("lease_epoch")
     acquired = _gui_lock.acquire(timeout=GUI_QUEUE_WAIT)
     if not acquired:
         raise gui_busy_error(gui_lease.current(),
                              holder_task_id=_gui_holder.get("task_id"),
                              task_id=task_id)
+    # Fencing re-check after queueing (0.10.37): the lease may
+    # have expired / been force-released / taken by another
+    # agent while this request waited for the serial lock. The
+    # old holder's write is rejected, never interleaved.
+    if identity is not None and not gui_lease.validate(
+            identity.agent_id, lease_epoch):
+        _gui_lock.release()
+        raise gui_busy_error(gui_lease.current(), task_id=task_id)
     _gui_holder["task_id"] = task_id
     _gui_holder["agent_id"] = identity.agent_id if identity else None
+    _gui_holder["lease_epoch"] = lease_epoch
     try:
         yield
     finally:
         _gui_holder["task_id"] = None
         _gui_holder["agent_id"] = None
+        _gui_holder["lease_epoch"] = None
         if identity is not None:
-            gui_lease.touch_activity(identity.agent_id)
+            # Renewal only from this real GUI write, same epoch.
+            gui_lease.touch_activity(identity.agent_id, lease_epoch)
         _gui_lock.release()
 
 

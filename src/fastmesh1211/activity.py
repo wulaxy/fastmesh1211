@@ -450,6 +450,16 @@ class ActivityManager:
         with self._lock:
             return self._epoch
 
+    def bump_epoch(self) -> None:
+        """Lease fencing merged into the control epoch (0.10.37):
+        a GUI lease release (idle expiry, force-release, task
+        finish, takeover) stales expected_epoch so the old
+        holder's queued/coordinate-based writes are rejected.
+        Acquiring from nobody does NOT bump — the acquirer's own
+        snapshot epoch must stay valid for its first write."""
+        with self._lock:
+            self._epoch += 1
+
     def check_epoch(self, expected: int | None) -> None:
         """Reject a GUI-mutating request carrying a stale epoch.
 
@@ -819,6 +829,7 @@ class ActivityManager:
 
 # Process-wide manager: the service process is the authority.
 manager = ActivityManager()
+gui_lease._on_epoch_bump = manager.bump_epoch
 
 
 def user_takeover_error() -> HTTPException:
@@ -981,6 +992,8 @@ def _protocol_display() -> DisplayState | None:
         owner = "旧 Token"
     text = f"{owner} · {title} · {phrase} · {age_text}" if owner \
         else f"{title} · {phrase} · {age_text}"
+    if task.get("requires_gui"):
+        text += " · 需要桌面"
     open_count = task.get("open_task_count") or 0
     if open_count > 1:
         text += f" · +{open_count - 1} 个任务进行中"

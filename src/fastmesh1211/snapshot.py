@@ -116,6 +116,9 @@ CAPABILITIES = {
     "per_agent_tokens": True,
     "task_ownership": True,
     "gui_lease_idle_seconds": 300,
+    "gui_fencing": True,
+    "instance_id": True,
+    "requires_gui_declaration": True,
 }
 
 

@@ -51,8 +51,13 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .agents import (LEGACY_ID, agent_store, capability_for_route,
-                     gui_lease, presence_store)
+from .agents import (
+    LEGACY_ID,
+    agent_store,
+    capability_for_route,
+    gui_lease,
+    presence_store,
+)
 from .core import logger, settings
 from .security import identity_from_headers, require_token
 
@@ -236,7 +241,9 @@ class ProtocolStore:
                     owner_display_name: str = "",
                     assignee_agent_id: str | None = None,
                     delegated_from_agent_id: str | None = None,
-                    needs_gui: bool = False) -> dict:
+                    needs_gui: bool = False,
+                    requires_gui: bool = False,
+                    instance_id: str = "") -> dict:
         now = _now()
         with self._lock:
             self._ensure_loaded()
@@ -268,6 +275,11 @@ class ProtocolStore:
             "delegation_state": ("offered" if assignee_agent_id
                                  else None),
             "delegation_needs_gui": bool(needs_gui),
+            # Intent declaration only (0.10.37): shown in panel/
+            # bubble so others know desktop work is coming. It
+            # reserves nothing; first GUI write acquires lease.
+            "requires_gui": bool(requires_gui or needs_gui),
+            "instance_id": sanitize_text(instance_id, 64),
             "temporary": temporary,
             "parent_task_id": parent_task_id,
             "claimed_actor_id": sanitize_text(claimed_actor_id, 80),
@@ -533,7 +545,8 @@ class ProtocolStore:
                          rejected_unregistered: bool = False,
                          operation: dict | None = None,
                          recon: bool = True,
-                         agent_id: str | None = None) -> dict:
+                         agent_id: str | None = None,
+                         instance_id: str = "") -> dict:
         """Attach an execution; auto-create temp task if unregistered
         (audit mode only — strict rejects before execution).
 
@@ -565,6 +578,9 @@ class ProtocolStore:
                 "would_reject": bool(would_reject),
                 "rejected_unregistered": bool(rejected_unregistered),
                 "agent_id": agent_id or task_owner(task),
+                # Log/timeline only (0.10.37): distinguishes
+                # instances of one agent; never authorization.
+                "instance_id": sanitize_text(instance_id, 64),
             }
             if operation is not None:
                 # Intent-lane Operation record (0.10.32): explicit
@@ -618,7 +634,9 @@ class ProtocolStore:
                                      self.agent_store.display_name(
                                          task_owner(task)),
                                  "agent_id": ex.get("agent_id")
-                                 or task_owner(task)})
+                                 or task_owner(task),
+                                 "requires_gui": bool(
+                                     task.get("requires_gui"))})
             rows.sort(key=lambda r: r.get("started_at") or 0,
                       reverse=True)
             return rows[:max(1, min(500, limit))]
@@ -642,7 +660,8 @@ class ProtocolStore:
                     "pending_reconciliation": 0, "screenshots": 0,
                     "intent_operations": 0, "intent_l1": 0,
                     "intent_l2": 0, "intent_l3": 0,
-                    "rejected_unregistered": 0, "would_reject": 0})
+                    "rejected_unregistered": 0, "would_reject": 0,
+                    "instances": []})
 
             totals = {"executions": 0, "rejected_unregistered": 0,
                       "would_reject": 0, "failed": 0,
@@ -678,6 +697,10 @@ class ProtocolStore:
                     erow = agent_row(ex.get("agent_id")
                                      or task_owner(task))
                     erow["executions"] += 1
+                    _inst = ex.get("instance_id")
+                    if _inst and _inst not in erow["instances"] \
+                            and len(erow["instances"]) < 20:
+                        erow["instances"].append(_inst)
                     if ex.get("rejected_unregistered"):
                         erow["rejected_unregistered"] += 1
                     if ex.get("would_reject"):
@@ -837,6 +860,8 @@ class ProtocolStore:
             "delegation_needs_gui":
                 bool(task.get("delegation_needs_gui")),
             "decline_reason": task.get("decline_reason", ""),
+            "requires_gui": bool(task.get("requires_gui")),
+            "instance_id": task.get("instance_id", ""),
         }
         if full:
             out["executions"] = task.get("executions", [])
@@ -856,12 +881,30 @@ class TaskCreate(BaseModel):
     parent_task_id: str | None = None
     claimed_actor_id: str = ""
     delegation_note: str = ""
+    requires_gui: bool = False
 
 
 class TaskUpdate(BaseModel):
     status: str | None = None
     activity_note: str | None = None
     title: str | None = None
+
+
+_INSTANCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
+
+
+def _instance_id(request) -> str:
+    raw = ""
+    try:
+        raw = request.headers.get("x-fastmesh-instance-id") or ""
+    except Exception:
+        raw = ""
+    return raw if _INSTANCE_RE.match(raw) else ""
+
+
+def _instance_from_headers(hdrs: dict) -> str:
+    raw = hdrs.get("x-fastmesh-instance-id") or ""
+    return raw if _INSTANCE_RE.match(raw) else ""
 
 
 def _identity(request: Request):
@@ -889,7 +932,9 @@ def create_task(req: TaskCreate, request: Request):
         claimed_actor_id=req.claimed_actor_id,
         delegation_note=req.delegation_note,
         owner_agent_id=identity.agent_id,
-        owner_display_name=identity.display_name)}
+        owner_display_name=identity.display_name,
+        requires_gui=req.requires_gui,
+        instance_id=_instance_id(request))}
 
 
 @router.get("/protocol/tasks", dependencies=AUTH)
@@ -1161,7 +1206,8 @@ class ProtocolMiddleware:
                             tid, kind="screenshot",
                             summary="POST /screenshot",
                             outcome="done", started_at=started_s,
-                            agent_id=ident.agent_id)
+                            agent_id=ident.agent_id,
+                            instance_id=_instance_from_headers(hdrs))
                     except Exception:
                         logger.exception("protocol: record failed")
                 return
@@ -1188,7 +1234,8 @@ class ProtocolMiddleware:
                     summary=f"{method} {path} -> rejected "
                             f"(capability {cap} not granted)",
                     outcome="rejected", transport="rejected",
-                    agent_id=identity.agent_id, recon=False)
+                    agent_id=identity.agent_id, recon=False,
+                    instance_id=_instance_from_headers(headers0))
             except Exception:
                 logger.exception("protocol: record failed")
             await _capability_reject(send, identity, cap, path)
@@ -1204,7 +1251,8 @@ class ProtocolMiddleware:
                     summary=f"{method} {path} -> rejected "
                             f"(task owned by another agent)",
                     outcome="rejected", transport="rejected",
-                    agent_id=identity.agent_id, recon=False)
+                    agent_id=identity.agent_id, recon=False,
+                    instance_id=_instance_from_headers(headers0))
             except Exception:
                 logger.exception("protocol: record failed")
             owner_id = store.task_owner_id(task_id0)
@@ -1239,7 +1287,8 @@ class ProtocolMiddleware:
                                 f"(no registered task)",
                         outcome="rejected", transport="rejected",
                         rejected_unregistered=True,
-                        agent_id=identity.agent_id)
+                        agent_id=identity.agent_id,
+                        instance_id=_instance_from_headers(headers0))
                 except Exception:
                     logger.exception("protocol: record failed")
                 body = json.dumps({
@@ -1308,7 +1357,8 @@ class ProtocolMiddleware:
                         agent_id=(scope.get("fastmesh_identity")
                                   .agent_id if scope.get(
                                       "fastmesh_identity")
-                                  else None))
+                                  else None),
+                        instance_id=_instance_from_headers(hdrs))
                 except Exception:
                     logger.exception("protocol: record failed")
             return
@@ -1381,7 +1431,11 @@ class ProtocolMiddleware:
                         scope.get("fastmesh_would_reject")),
                     agent_id=(scope.get("fastmesh_identity").agent_id
                               if scope.get("fastmesh_identity")
-                              else None))
+                              else None),
+                    instance_id=_instance_from_headers(
+                        {k.decode("latin-1").lower():
+                         v.decode("latin-1")
+                         for k, v in scope.get("headers", [])}))
                 if isinstance(payload, dict):
                     payload = {**payload,
                                "protocol_task_id": ex["task_id"],

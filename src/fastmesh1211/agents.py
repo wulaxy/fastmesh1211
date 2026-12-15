@@ -723,13 +723,23 @@ class GuiLease:
     activity; the serial lock still prevents interleaving."""
 
     def __init__(self, idle_seconds: float = LEASE_IDLE_SECONDS,
-                 clock=time.time, on_change=None, on_stats=None):
+                 clock=time.time, on_change=None, on_stats=None,
+                 on_epoch_bump=None):
         self.idle_seconds = idle_seconds
         self._clock = clock
         self._lock = threading.RLock()
         self._holder: dict | None = None
+        # Fencing epoch (0.10.37): increments on every holder
+        # change (acquire by a new holder, any release). A GUI
+        # write that queued under an older epoch is rejected
+        # server-side even if it was granted when it arrived —
+        # the old holder cannot write after losing the lease.
+        self._epoch = 0
         self._on_change = on_change      # fn(public|None)
         self._on_stats = on_stats        # fn(agent_id, name, amount)
+        # fn() — wired to the takeover/control epoch so a lease
+        # release also stales expected_epoch coordinates.
+        self._on_epoch_bump = on_epoch_bump
         self._control_mtime = None
         self._control_seen_at = 0.0
 
@@ -746,6 +756,7 @@ class GuiLease:
             "held_seconds": round(now - h["acquired_at"], 1),
             "idle_seconds": round(now - h["last_activity_at"], 1),
             "idle_release_seconds": self.idle_seconds,
+            "lease_epoch": h.get("epoch", self._epoch),
         }
 
     def _release_locked(self, reason: str, now: float) -> dict | None:
@@ -753,6 +764,12 @@ class GuiLease:
         if not holder:
             return None
         self._holder = None
+        self._epoch += 1
+        if self._on_epoch_bump:
+            try:
+                self._on_epoch_bump()
+            except Exception:
+                pass
         if self._on_stats:
             self._on_stats(holder["agent_id"], "gui_lease_seconds",
                            max(0.0, now - holder["acquired_at"]))
@@ -803,7 +820,9 @@ class GuiLease:
         with self._lock:
             self._expire_locked(now)
             if self._holder is None:
+                self._epoch += 1
                 self._holder = {
+                    "epoch": self._epoch,
                     "agent_id": identity.agent_id,
                     "display_name": identity.display_name,
                     "task_id": task_id,
@@ -831,9 +850,32 @@ class GuiLease:
                                "gui_busy_conflicts", 1)
             return False, self._public_locked(now)
 
-    def touch_activity(self, agent_id: str) -> None:
+    @property
+    def epoch(self) -> int:
         with self._lock:
-            if self._holder and self._holder["agent_id"] == agent_id:
+            return self._epoch
+
+    def validate(self, agent_id: str | None,
+                 epoch: int | None) -> bool:
+        """Fencing check: still the holder, same epoch, not idle-
+        expired. Renewal is NOT done here — only real GUI writes
+        (acquire in gui_serial / touch after one) renew; reads,
+        snapshots and heartbeats never extend the lease."""
+        if not agent_id or epoch is None:
+            return False
+        now = self._clock()
+        with self._lock:
+            self._expire_locked(now)
+            return bool(self._holder
+                        and self._holder["agent_id"] == agent_id
+                        and self._holder.get("epoch") == epoch)
+
+    def touch_activity(self, agent_id: str,
+                       epoch: int | None = None) -> None:
+        with self._lock:
+            if self._holder and self._holder["agent_id"] == agent_id \
+                    and (epoch is None
+                         or self._holder.get("epoch") == epoch):
                 self._holder["last_activity_at"] = self._clock()
 
     def release(self, agent_id: str | None = None,
@@ -862,6 +904,7 @@ class GuiLease:
     def reset(self) -> None:
         with self._lock:
             self._holder = None
+            self._epoch = 0
 
 
 agent_store = AgentStore()
