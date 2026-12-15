@@ -1678,11 +1678,12 @@ function setBadge(id,n){
  e.classList.toggle('show',n>0);}
 function doingText(a){
  const act=a.activity;
- if(a.current_task)return'任务：'+a.current_task.title;
- if(act&&act.state==='running')return'正在'+(act.intent||act.title||'操作');
+ const sub=(act&&act.is_subagent)?'子代理操作中 · ':'';
+ if(a.current_task)return sub+'任务：'+a.current_task.title;
+ if(act&&act.state==='running')return sub+'正在'+(act.intent||act.title||'操作');
  if(act&&act.state==='needs_reconciliation')return'有操作等你核对';
  if(act&&act.state==='failed')return'最近操作失败：'+(act.title||'');
- if(act&&(act.state==='recent'))return'最近：'+(act.intent||act.title||'操作');
+ if(act&&(act.state==='recent'))return sub+'最近：'+(act.intent||act.title||'操作');
  return '暂无动静';}
 function renderOverview(r){
  overview=r;
@@ -1765,7 +1766,9 @@ function tlRow(e){
    e.evidence.effect_status));
  return '<div class="tl"><div class="tl-main"><time>'+
   esc(fmtTime(e.started_at))+'</time><span class="who">'+
-  esc(e.owner_display_name||'')+'</span><span class="what">· '+
+  esc(e.owner_display_name||'')+'</span>'+
+  (e.is_subagent?'<span class="chip blue">子代理操作中</span>':'')+
+  '<span class="what">· '+
   esc(what)+'</span><span class="chip '+rc+'">'+rt+'</span>'+btns+'</div>'+
   (detail.length?'<details><summary>详情</summary><div class="detail">'+
    detail.join('<br>')+'</div></details>':'')+'</div>';
@@ -1856,9 +1859,10 @@ function agentRow(a){
     (a.tier==='readonly'?'只读':'可操作')+'</span>'
   :'<span class="chip bad">已停用</span>';
  const act=a.derived_activity;
- const doing=a.current_task?'任务：'+a.current_task.title
-  :act&&act.state==='running'?'正在'+(act.intent||act.title||'操作')
-  :act&&act.state==='recent'?'最近：'+(act.intent||act.title||'操作'):'';
+ const sub=(act&&act.is_subagent)?'子代理操作中 · ':'';
+ const doing=a.current_task?sub+'任务：'+a.current_task.title
+  :act&&act.state==='running'?sub+'正在'+(act.intent||act.title||'操作')
+  :act&&act.state==='recent'?sub+'最近：'+(act.intent||act.title||'操作'):'';
  const line2=[a.agent_id,agoText(a.last_seen_age_seconds),
   a.holds_gui_lease?'正在用桌面':'',doing].filter(Boolean).join(' · ');
  const binds=a.device_bindings||[];

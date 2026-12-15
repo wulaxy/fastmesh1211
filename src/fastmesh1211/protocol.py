@@ -210,6 +210,9 @@ def timeline_summary_row(row: dict) -> dict:
             out["task_title"] = row["task_title"]
     if row.get("intent"):
         out["intent"] = row["intent"]
+    if row.get("is_subagent"):
+        out["is_subagent"] = True
+        out["actor_label"] = row.get("actor_label") or "子代理操作中"
     return out
 
 
@@ -1173,6 +1176,17 @@ class ProtocolStore:
             op = self._operations.get(operation_id)
             return self._public_operation(op) if op else None
 
+    @staticmethod
+    def actor_fields(task: dict | None) -> dict:
+        """Subagent label (0.10.48): a child task (parent_task_id)
+        or a self-reported claimed_actor_id means a subagent is
+        operating, not the main agent. Plain label for bubble,
+        panel and timeline; display only, never authorization."""
+        sub = bool(task and (task.get("parent_task_id")
+                             or task.get("claimed_actor_id")))
+        return {"is_subagent": sub,
+                "actor_label": "子代理操作中" if sub else ""}
+
     def derived_activity(self, agent_id: str | None = None
                          ) -> dict | None:
         """Provable activity from executions only: running /
@@ -1246,6 +1260,11 @@ class ProtocolStore:
                 "requires_gui": bool(task and
                                      task.get("requires_gui")),
                 "pending_reconciliation": len(pending),
+                **self.actor_fields(task),
+                "claimed_actor_id":
+                    task.get("claimed_actor_id", "") if task else "",
+                "parent_task_id":
+                    task.get("parent_task_id") if task else None,
                 "source": "derived-from-operations",
             }
 
@@ -1319,6 +1338,7 @@ class ProtocolStore:
                     "claimed_actor_id":
                         task.get("claimed_actor_id", "")
                         if task else "",
+                    **self.actor_fields(task),
                     "requires_gui": bool(task and
                                          task.get("requires_gui")),
                 })
@@ -1339,6 +1359,7 @@ class ProtocolStore:
                                  "claimed_actor_id":
                                      task.get("claimed_actor_id",
                                               ""),
+                                 **self.actor_fields(task),
                                  "owner_agent_id": task_owner(task),
                                  "owner_display_name":
                                      self.agent_store.display_name(
@@ -1604,6 +1625,7 @@ class ProtocolStore:
             "pending_reconciliation": len(_pending_recon(task)),
             "parent_task_id": task.get("parent_task_id"),
             "claimed_actor_id": task.get("claimed_actor_id", ""),
+            **self.actor_fields(task),
             "auth_principal": task_owner(task),
             "owner_agent_id": task_owner(task),
             # Live lookup: panel rename reflects everywhere

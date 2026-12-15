@@ -114,6 +114,15 @@ def _derived_activity():
         return None
 
 
+def _progress():
+    try:
+        from .tasks import progress_summary
+        return progress_summary(limit=3)
+    except Exception:
+        return {"running": [], "running_count": 0,
+                "recent_finished": []}
+
+
 def _mailbox_unread(agent_id: str | None) -> int:
     try:
         from .mailbox import store as mailbox_store
@@ -154,6 +163,8 @@ CAPABILITIES = {
     "element_diff": True,
     "act_sequence": True,
     "slim_responses": True,
+    "progress": True,
+    "exec_command_alias": True,
 }
 
 # Default capabilities: only what steers the next call. The full
@@ -215,6 +226,10 @@ def snapshot(request: Request,
         "activity": _derived_activity(),
         "mailbox_unread": _mailbox_unread(
             identity.agent_id if identity else None),
+        # Long-operation progress piggyback (0.10.48): running
+        # exec tasks with elapsed/last-activity/stuck, so one
+        # snapshot answers "is it stuck?" without a second call.
+        "progress": _progress(),
     }
     if "monitors" in wanted:
         out["monitors"] = _monitors()

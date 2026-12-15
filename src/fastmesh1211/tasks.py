@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .activity import EXEC
 from .activity import manager as activity
@@ -63,7 +63,11 @@ def _hidden_startupinfo():
 
 
 class ExecRequest(BaseModel):
-    program: str
+    program: str | None = None
+    # Agent-natural alias (0.10.48): command="echo hi" runs via
+    # PowerShell on Windows / sh elsewhere, instead of a 422
+    # round trip teaching the caller the program/args shape.
+    command: str | None = None
     args: list[str] = Field(default_factory=list)
     cwd: str | None = None
     timeout: int | None = 300
@@ -73,6 +77,19 @@ class ExecRequest(BaseModel):
     # deliberately not part of the payload identity.
     request_id: str | None = None
     wait_seconds: float = 0.0
+
+    @model_validator(mode="after")
+    def _normalize_command(self):
+        if self.command and not self.program:
+            if os.name == "nt":
+                self.program = "powershell"
+                self.args = ["-NoProfile", "-Command", self.command]
+            else:
+                self.program = "sh"
+                self.args = ["-c", self.command]
+        if not self.program:
+            raise ValueError("program or command is required")
+        return self
 
 
 def _payload_hash(req: ExecRequest) -> str:
@@ -121,6 +138,9 @@ class TaskInfo:
         self.done_event = threading.Event()
         self._proc = None
         self.client_disconnected = False
+        self.started_mono = None
+        self.last_activity_mono = None
+        self.last_activity_at = None
 
     @property
     def latest_seq(self) -> int:
@@ -171,6 +191,26 @@ class TaskInfo:
             self._cond.notify_all()
         self.done_event.set()
 
+    def progress(self) -> dict:
+        now = time.monotonic()
+        started = self.started_mono
+        last = self.last_activity_mono or started
+        running = self.status in ("queued", "running")
+        idle = round(now - last, 1) if (running and last) else None
+        return {
+            "elapsed_seconds": round(now - started, 1) if started else None,
+            "last_activity_at": self.last_activity_at,
+            "last_activity_age_seconds": idle,
+            "output_bytes": len(self.stdout.encode()) + len(self.stderr.encode()),
+            "stdout_tail": self.stdout[-500:],
+            "stderr_tail": self.stderr[-500:],
+            # No output for 60s while running: probably stuck or
+            # waiting on something invisible; say so, don't guess.
+            "stuck_suspected": bool(running and idle is not None and idle > 60),
+            "poll_hint": (f"GET /tasks/{self.task_id}?wait=30 or GET /progress"
+                          if running else None),
+        }
+
     def to_dict(self):
         out, out_trunc = truncate(self.stdout)
         err, err_trunc = truncate(self.stderr)
@@ -192,6 +232,7 @@ class TaskInfo:
             "detached": self.detached,
             "request_id": self.request_id,
             "latest_seq": self.latest_seq,
+            "progress": self.progress(),
         }
 
     def save(self):
@@ -406,31 +447,53 @@ def run_task(task: TaskInfo):
             startupinfo=_hidden_startupinfo(), close_fds=True)
         task._proc = proc
         task.pid = proc.pid
+        task.started_mono = time.monotonic()
+        task.last_activity_mono = task.started_mono
+        task.last_activity_at = datetime.now(UTC).isoformat()
         task.save()
         task.record_event("start", pid=proc.pid)
+        # Incremental readers (0.10.48): output lands live so
+        # /tasks/{id} and /progress show real progress instead of
+        # silence until exit (communicate buffered everything).
+        def _reader(stream, kind):
+            try:
+                for raw in iter(stream.readline, b""):
+                    text = decode_bytes(raw)
+                    if kind == "stdout":
+                        task.stdout += text
+                    else:
+                        task.stderr += text
+                    task.last_activity_mono = time.monotonic()
+                    task.last_activity_at = datetime.now(UTC).isoformat()
+                    task.record_event(kind, text=text.rstrip("\r\n"))
+            except Exception:
+                pass
+        readers = [threading.Thread(target=_reader, args=(proc.stdout, "stdout"), daemon=True),
+                   threading.Thread(target=_reader, args=(proc.stderr, "stderr"), daemon=True)]
+        for r in readers:
+            r.start()
         try:
-            out_b, err_b = proc.communicate(timeout=task.timeout)
+            proc.wait(timeout=task.timeout)
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
             try:
-                out_b, err_b = proc.communicate(timeout=5)
+                proc.wait(timeout=5)
             except Exception:
                 try:
                     proc.kill()
                 except Exception:
                     pass
-                out_b, err_b = b"", b""
+            for r in readers:
+                r.join(timeout=2)
             task.returncode = proc.returncode
-            task.stdout = decode_bytes(out_b or b"")
-            task.stderr = decode_bytes(err_b or b"")
             task.status = "failed"
             task.error = f"timeout after {task.timeout}s (process tree killed)"
             logger.info("exec timeout task=%s returncode=%s",
                         task.task_id, task.returncode)
             return
+        for r in readers:
+            r.join(timeout=2)
         task.returncode = proc.returncode
-        task.stdout = decode_bytes(out_b)
-        task.stderr = decode_bytes(err_b)
         task.status = "done" if proc.returncode == 0 else "failed"
     except FileNotFoundError:
         task.status = "failed"
@@ -447,7 +510,8 @@ def run_task(task: TaskInfo):
 
 def _exec_response(task: TaskInfo, created: bool) -> dict:
     out = {"task_id": task.task_id, "status": task.status,
-           "deduplicated": not created, "request_id": task.request_id}
+           "deduplicated": not created, "request_id": task.request_id,
+           "progress": task.progress()}
     if task.status in _FINISHED:
         full = task.to_dict()
         for key in ("returncode", "stdout", "stderr", "error",
@@ -505,6 +569,34 @@ def get_task_events(task_id: str,
     return {"task_id": task_id, "status": task.status,
             "finished": task.done_event.is_set(),
             "events": events, "latest_seq": task.latest_seq}
+
+
+def progress_summary(limit: int = 10) -> dict:
+    """One-call long-operation progress: running exec tasks with
+    elapsed/last-activity/stuck fields + recent finishes."""
+    with TASKS_LOCK:
+        tasks = sorted(TASKS.values(), key=lambda t: t.created_at,
+                       reverse=True)
+    running = [t for t in tasks if t.status in ("queued", "running")]
+    recent = [t for t in tasks if t.status in _FINISHED][:limit]
+    def slim(t):
+        return {"task_id": t.task_id, "status": t.status,
+                "program": t.program, "pid": t.pid,
+                "returncode": t.returncode, "error": t.error,
+                "created_at": t.created_at,
+                "finished_at": t.finished_at,
+                "progress": t.progress()}
+    return {"running": [slim(t) for t in running],
+            "running_count": len(running),
+            "recent_finished": [slim(t) for t in recent]}
+
+
+@router.get("/progress", dependencies=[Depends(require_auth)])
+def get_progress():
+    """All long operations in ONE call: running exec tasks
+    (elapsed, last activity, output tail, stuck_suspected) and
+    recent finishes. No ceremony, no per-task polling chain."""
+    return {"ok": True, **progress_summary()}
 
 
 # ------------------------------------------------------------ streaming

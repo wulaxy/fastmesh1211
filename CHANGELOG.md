@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.48 - 2026-12-15
+
+- 子代理标识：子任务（parent_task_id 或 claimed_actor_id）
+  下的操作在气泡、面板概览/Agent 页、时间线统一显示
+  「子代理操作中」+ Agent 名 + 活动；主代理操作不带标识。
+  derived activity 与 timeline 行带 is_subagent/actor_label。
+- 长操作进度：GET /progress 一趟看运行中 exec 的耗时、
+  最后活动、输出尾巴、60 秒无输出标 stuck_suspected；
+  snapshot 搭载 progress；exec 输出实时落盘不再等退出。
+- POST /exec 接受 command 字符串别名，少一趟 422。
+
 ## 0.10.47 - 2026-12-15
 
 - Token 功能彻底移除：设备绑定（主人面板批准）成为唯一

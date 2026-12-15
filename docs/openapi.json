@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.47"
+    "version": "0.10.48"
   },
   "paths": {
     "/health": {
@@ -230,6 +230,23 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/progress": {
+      "get": {
+        "summary": "Get Progress",
+        "description": "All long operations in ONE call: running exec tasks\n(elapsed, last activity, output tail, stuck_suspected) and\nrecent finishes. No ceremony, no per-task polling chain.",
+        "operationId": "get_progress_progress_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -4400,8 +4417,26 @@
       "ExecRequest": {
         "properties": {
           "program": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Program"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
           },
           "args": {
             "items": {
@@ -4456,16 +4491,31 @@
           }
         },
         "type": "object",
-        "required": [
-          "program"
-        ],
         "title": "ExecRequest"
       },
       "ExecStreamRequest": {
         "properties": {
           "program": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Program"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
           },
           "args": {
             "items": {
@@ -4530,9 +4580,6 @@
           }
         },
         "type": "object",
-        "required": [
-          "program"
-        ],
         "title": "ExecStreamRequest"
       },
       "GuiClick": {

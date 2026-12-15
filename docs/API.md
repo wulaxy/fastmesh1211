@@ -322,6 +322,13 @@ authorization semantics.
   `GET /protocol/sessions` likewise summary rows by default,
   `detail=1` adds operation_ids.
 
+**Subagent label.** Operations under a child task
+(`parent_task_id` or `claimed_actor_id` present) carry
+`is_subagent: true` + `actor_label: "子代理操作中"` in derived
+activity and timeline rows; the bubble, panel overview and
+timeline show 子代理操作中 next to the agent name. Main-agent
+operations carry no label. Display only, never authorization.
+
 **Subtasks & delegation.** `POST /protocol/tasks` accepts
 `parent_task_id`, `claimed_actor_id`, `delegation_note`.
 `claimed_actor_id` is self-report traceability only;
@@ -392,6 +399,11 @@ when no capability fits — neither needs registration.
   `REQUEST_ID_CONFLICT`. Retention matches the task store (newest
   500 tasks, survives restarts). `wait_seconds` (≤120) waits inline
   so a fast command completes in one round trip.
+- `GET /progress` → `{running[], running_count, recent_finished[]}`:
+  long-exec progress in one call (elapsed, last-activity age,
+  output tail, `stuck_suspected` after 60s silence). Also
+  piggybacked on `GET /snapshot` as `progress`. `POST /exec`
+  also accepts `command` (shell string) instead of program/args.
 - `GET /tasks/{task_id}?wait=0` → status, return code, stdout/stderr
   (truncated in the response), pid, timestamps, `request_id`,
   `latest_seq`. `wait>0` (≤120) long-polls until finished. Tasks

@@ -913,6 +913,13 @@ class ActivityMiddleware:
                 hdrs, client_ip=_client or None)
             if identity is not None:
                 agent_name = identity.display_name
+                _tid = hdrs.get("x-fastmesh-task") or ""
+                if _tid:
+                    from .protocol import store as _pstore
+                    _task = _pstore.get_task(_tid)
+                    if _task and (_task.get("parent_task_id")
+                                  or _task.get("claimed_actor_id")):
+                        agent_name = f"{agent_name} · 子代理操作中"
         except Exception:
             agent_name = ""
         op = self.manager.begin_request(scope.get("method", ""), path,
@@ -983,8 +990,9 @@ def _protocol_display() -> DisplayState | None:
                "needs_reconciliation": "amber",
                "failed": "red", "rejected": "red",
                "stale": "grey"}.get(act.get("state"), "blue")
-        text = f"{owner} · {what} · {phrase} · {age_text}" \
-            if owner else f"{what} · {phrase} · {age_text}"
+        sub = " · 子代理操作中" if act.get("is_subagent") else ""
+        text = f"{owner}{sub} · {what} · {phrase} · {age_text}" \
+            if owner else f"{what}{sub} · {phrase} · {age_text}"
         if act.get("task_title") and act.get("intent"):
             text += f" · {act['task_title'][:16]}"
         if act.get("requires_gui"):
@@ -1016,8 +1024,9 @@ def _protocol_display() -> DisplayState | None:
     }.get(status, ("等待 Agent", "blue"))
     title = (task.get("title") or "任务")[:24]
     owner = task.get("owner_display_name") or ""
-    text = f"{owner} · {title} · {phrase} · {age_text}" if owner \
-        else f"{title} · {phrase} · {age_text}"
+    sub = " · 子代理操作中" if task.get("is_subagent") else ""
+    text = f"{owner}{sub} · {title} · {phrase} · {age_text}" \
+        if owner else f"{title}{sub} · {phrase} · {age_text}"
     if task.get("requires_gui"):
         text += " · 需要桌面"
     open_count = task.get("open_task_count") or 0
