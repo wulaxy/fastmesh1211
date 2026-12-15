@@ -29,8 +29,9 @@
    Token 保管：只放环境变量或权限受限的密钥文件
    （`FASTMESH1211_TOKEN_FILE`），不进代码、日志、聊天和 URL。
    Token 等于整机控制权，泄露即请主人轮换。
-   多 Agent（0.10.34）：一个 Agent 一份 Token（面板「Agent」页
-   创建/轮换/吊销，服务端只存哈希），再配
+   多 Agent（0.10.34）：一个 Agent 一份 Token（面板「Agent 与接入」页
+   创建/复制/重置/吊销，鉴权比哈希、面板复制走 DPAPI 加密保管，
+   无 HTTP 接口返回 Token），再配
    `FASTMESH1211_AGENT_ID=<你的 id>`；身份靠 Token 证明，
    配置 id 与 Token 所属不一致返回 403。任务归创建者所有，
    别的 Agent 写它返回 403 `TASK_NOT_OWNED`；写操作不用登记，

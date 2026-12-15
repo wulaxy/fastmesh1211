@@ -125,18 +125,24 @@ def test_type_via_clipboard_refuses_unverified_paste(monkeypatch):
     assert restored == ["previous"]
 
 
-def test_panel_copy_token_uses_verified_clipboard(monkeypatch):
+def test_panel_copy_token_uses_verified_clipboard(monkeypatch,
+                                                   tmp_path):
+    # 0.10.41: copy goes through the sealed-copy path; a surviving
+    # plaintext legacy token still copies via verified clipboard.
     seen = []
     monkeypatch.setattr(desktop.clipboard, "copy_text",
                         lambda t: seen.append(t) or True)
-    monkeypatch.setattr(desktop, "settings",
-                        SimpleNamespace(token="tok-123"))
+    monkeypatch.setattr(desktop, "settings", SimpleNamespace(
+        token="tok-123", data_dir=tmp_path,
+        legacy_token_mode="", token_file=None,
+        config_path=tmp_path / "config.json"))
     api = desktop.PanelApi.__new__(desktop.PanelApi)
     assert api.copy_token() == {"ok": True}
     assert seen == ["tok-123"]
     monkeypatch.setattr(desktop.clipboard, "copy_text",
                         lambda t: False)
-    assert api.copy_token() == {"ok": False}
+    result = api.copy_token()
+    assert result["ok"] is False
 
 
 def test_restore_clipboard_reports_set_failure():

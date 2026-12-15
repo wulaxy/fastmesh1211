@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 
-__version__ = "0.10.40"
+__version__ = "0.10.41"
 VERSION = __version__
 
 MODES = ("window", "tray", "service", "help", "version", "selftest")

@@ -27,13 +27,18 @@ handshake round trip (measured ~0.5s) on top of the request itself.
 ## Multi-agent identity, ownership, GUI lease (0.10.34)
 
 One agent, one credential: the panel Agent page creates agents
-(tier `operate` / `readonly`), issues/rotates/revokes per-agent
-tokens. The server stores **SHA-256 hashes only** (`agents.json`);
-plaintext is shown once at issue time. Revoking an agent (or one
+(tier `operate` / `readonly`), issues/resets/revokes per-agent
+tokens. Auth compares **SHA-256 hashes** (`agents.json`); since
+0.10.41 a DPAPI-sealed (current Windows user) recoverable copy sits
+beside each hash so the owner panel can 复制 Token (copy current)
+separately from 重置 Token (reset; old dies immediately). No HTTP
+route returns a token, sealed or plain — copy is panel-only and
+goes straight to the clipboard. Tokens issued before 0.10.41 have
+no sealed copy: copy needs one reset first. Revoking an agent (or one
 token) takes effect immediately, no restart. The pre-multi-agent
 shared token keeps working during transition as the explicit
 `legacy` identity (bubble/timeline mark it 未验证） until the owner
-revokes it in the panel; it can be migrated to hash-only storage
+revokes it in the panel; it can be migrated to hash + sealed storage
 (`legacy_token_mode: hashed` in config, plaintext removed) and
 revocation removes the plaintext and never regenerates it.
 

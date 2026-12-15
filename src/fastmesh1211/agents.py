@@ -8,8 +8,10 @@ owner-panel only — no HTTP route grants it, whatever the
 non-identity admin such as toggling listener adapters).
 
 Identity comes from the credential, never from self-report: each
-agent has its own token(s), the server stores only SHA-256 hashes
-(``agents.json`` in the data dir), and ``auth_principal`` everywhere
+agent has its own token(s), auth compares SHA-256 hashes
+(``agents.json`` in the data dir; since 0.10.41 a DPAPI-sealed
+recoverable copy sits beside each hash for owner-panel copy only,
+see token_vault), and ``auth_principal`` everywhere
 (task ownership, timeline, stats, bubble) is the agent the token
 belongs to. The pre-multi-agent shared token keeps working during
 the transition as the explicit ``legacy`` identity until the owner
@@ -37,6 +39,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from . import token_vault
 from .core import logger, settings
 
 TIERS = ("operate", "readonly")
@@ -400,8 +403,11 @@ class AgentStore:
                     allowed_ips=None) -> tuple[dict, str]:
         """Create a token; plaintext returned ONCE to the caller
         (panel shows it once / deployment writes it to its owner).
-        Only the hash is stored. Issuing re-enables a revoked agent
-        (owner action = rotate)."""
+        Auth storage is the SHA-256 hash; since 0.10.41 a DPAPI-
+        sealed copy is kept beside it so the owner panel can copy
+        the current token later (token_vault; panel-only, no HTTP
+        route returns it). Issuing re-enables a revoked agent.
+        Older active tokens stay valid — reset is rotate_token."""
         with self._lock:
             self._ensure_loaded()
             agent = self._data["agents"].get(agent_id)
@@ -412,6 +418,10 @@ class AgentStore:
                 "token_id": uuid.uuid4().hex[:16],
                 "prefix": plaintext[:len(agent_id) + 11] + "…",
                 "hash": token_hash(plaintext),
+                # DPAPI-sealed recoverable copy for panel copy;
+                # None off-Windows / pre-0.10.41 rows (copy then
+                # needs one reset first). Never in public views.
+                "vault": token_vault.seal(plaintext),
                 "created_at": _now(),
                 "revoked_at": None,
                 # Optional per-token expiry / IP binding; the
@@ -427,6 +437,44 @@ class AgentStore:
             self._save_locked()
             return self._public_token(meta), plaintext
 
+    def rotate_token(self, agent_id: str) -> tuple[dict, str]:
+        """Reset (重置 Token): every previous token of this agent
+        dies immediately, then a fresh one is issued. This is the
+        panel reset path — distinct from copying the current one."""
+        with self._lock:
+            self._ensure_loaded()
+            agent = self._data["agents"].get(agent_id)
+            if agent is None:
+                raise KeyError(agent_id)
+            now = _now()
+            for meta in agent.get("tokens", []):
+                if not meta.get("revoked_at"):
+                    meta["revoked_at"] = now
+                meta.pop("vault", None)
+            self._audit_locked("token_reset", agent_id)
+            self._save_locked()
+        return self.issue_token(agent_id)
+
+    def reveal_token(self, agent_id: str) -> str | None:
+        """Panel-only: current token plaintext for clipboard copy.
+        None when the active token predates sealed storage (owner
+        must reset once) or DPAPI cannot unseal it. Callers must
+        never log/return this over HTTP."""
+        with self._lock:
+            self._ensure_loaded()
+            agent = self._data["agents"].get(agent_id)
+            if not agent or not agent.get("enabled", True):
+                return None
+            for meta in reversed(agent.get("tokens", [])):
+                if meta.get("revoked_at"):
+                    continue
+                plain = token_vault.unseal(meta.get("vault"))
+                if plain and secrets.compare_digest(
+                        token_hash(plain), str(meta.get("hash") or "")):
+                    return plain
+                return None
+            return None
+
     def revoke_token(self, agent_id: str, token_id: str) -> bool:
         with self._lock:
             self._ensure_loaded()
@@ -437,6 +485,7 @@ class AgentStore:
                 if meta.get("token_id") == token_id \
                         and not meta.get("revoked_at"):
                     meta["revoked_at"] = _now()
+                    meta.pop("vault", None)
                     self._audit_locked("token_revoked", agent_id,
                                        token_id)
                     self._save_locked()
@@ -455,6 +504,7 @@ class AgentStore:
             for meta in agent.get("tokens", []):
                 if not meta.get("revoked_at"):
                     meta["revoked_at"] = now
+                meta.pop("vault", None)
             self._audit_locked("agent_revoked", agent_id)
             self._save_locked()
             return True
@@ -466,6 +516,8 @@ class AgentStore:
             legacy = self._data.get("legacy") or {}
             return {"revoked": bool(legacy.get("revoked")),
                     "hashed": bool(legacy.get("hash")),
+                    "copyable": bool(legacy.get("vault"))
+                    and not legacy.get("revoked"),
                     "revoked_at": _iso(legacy.get("revoked_at"))}
 
     def set_legacy_hash(self, plaintext_token: str) -> None:
@@ -475,9 +527,57 @@ class AgentStore:
             self._ensure_loaded()
             legacy = self._data.setdefault("legacy", {})
             legacy["hash"] = token_hash(plaintext_token)
+            legacy.pop("vault", None)
             legacy.setdefault("revoked", False)
             self._audit_locked("legacy_hashed", LEGACY_ID)
             self._save_locked()
+
+    def seal_legacy(self, plaintext_token: str) -> bool:
+        """Migrate a plaintext legacy token to hash + DPAPI-sealed
+        storage so the panel can copy it without plaintext at
+        rest. False when sealing is unavailable (keep plaintext
+        path; copy still works from config)."""
+        sealed = token_vault.seal(plaintext_token)
+        if not sealed:
+            return False
+        with self._lock:
+            self._ensure_loaded()
+            legacy = self._data.setdefault("legacy", {})
+            legacy["hash"] = token_hash(plaintext_token)
+            legacy["vault"] = sealed
+            legacy.setdefault("revoked", False)
+            self._audit_locked("legacy_sealed", LEGACY_ID)
+            self._save_locked()
+            return True
+
+    def reset_legacy_token(self) -> str:
+        """Reset the shared legacy token: old one dies now, fresh
+        plaintext returned once to the panel, hash + sealed copy
+        stored. Un-revokes (owner explicitly re-issuing)."""
+        plaintext = f"fm_legacy_{secrets.token_urlsafe(32)}"
+        with self._lock:
+            self._ensure_loaded()
+            legacy = self._data.setdefault("legacy", {})
+            legacy["hash"] = token_hash(plaintext)
+            legacy["vault"] = token_vault.seal(plaintext)
+            legacy["revoked"] = False
+            legacy.pop("revoked_at", None)
+            self._audit_locked("legacy_reset", LEGACY_ID)
+            self._save_locked()
+            return plaintext
+
+    def reveal_legacy_token(self) -> str | None:
+        """Panel-only legacy copy source (sealed copy)."""
+        with self._lock:
+            self._ensure_loaded()
+            legacy = self._data.get("legacy") or {}
+            if legacy.get("revoked"):
+                return None
+            plain = token_vault.unseal(legacy.get("vault"))
+            if plain and secrets.compare_digest(
+                    token_hash(plain), str(legacy.get("hash") or "")):
+                return plain
+            return None
 
     def revoke_legacy(self) -> None:
         with self._lock:
@@ -486,6 +586,7 @@ class AgentStore:
             legacy["revoked"] = True
             legacy["revoked_at"] = _now()
             legacy.pop("hash", None)
+            legacy.pop("vault", None)
             self._audit_locked("legacy_revoked", LEGACY_ID)
             self._save_locked()
 
@@ -561,6 +662,10 @@ class AgentStore:
                 "revoked_at": _iso(meta.get("revoked_at")),
                 "expires_at": _iso(meta.get("expires_at")),
                 "allowed_ips": list(meta.get("allowed_ips") or []),
+                # Panel copy availability only; the sealed blob
+                # itself never leaves the registry file.
+                "copyable": bool(meta.get("vault"))
+                and not meta.get("revoked_at"),
                 "active": not meta.get("revoked_at")}
 
     def _public_agent(self, agent: dict) -> dict:
