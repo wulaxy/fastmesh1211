@@ -98,7 +98,7 @@ def screenshot(format: str = Query(default="jpeg"),
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"screenshot libraries unavailable: {e}") from e
     crop = None
-    if roi:
+    if isinstance(roi, str) and roi:
         # roi="x,y,w,h" region-of-interest crop (0.10.44), padded
         # and clamped to the captured frame below.
         try:
@@ -135,7 +135,7 @@ def screenshot(format: str = Query(default="jpeg"),
         raise HTTPException(status_code=500, detail=f"screenshot failed: {e}") from e
     if crop is not None:
         cx, cy, cw, ch = crop
-        if roi:
+        if isinstance(roi, str) and roi:
             cw = min(cw, img.width - cx); ch = min(ch, img.height - cy)
             if cw <= 0 or ch <= 0:
                 raise HTTPException(status_code=400,

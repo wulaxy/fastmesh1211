@@ -235,7 +235,7 @@ def snapshot(request: Request,
         resp = capture(format="jpeg", detail=detail,
                        quality=quality, max_width=max_width,
                        monitor=1, x=None, y=None, width=None,
-                       height=None)
+                       height=None, roi=None, roi_pad=24)
         out["screenshot"] = {
             "format": "jpeg",
             "base64": base64.b64encode(resp.body).decode("ascii"),
