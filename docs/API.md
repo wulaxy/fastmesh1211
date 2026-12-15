@@ -13,8 +13,8 @@ rejected `403 AGENT_IDENTITY_MISMATCH`.
 If `allowed_ips` is configured, other unbound source IPs get
 `403` before anything else (owner-bound devices are allowlisted
 by the binding itself).
-Runtime `/docs`, `/redoc` and `/openapi.json` are disabled; the offline
-schema is in `openapi.json` next to this file.
+Runtime `/docs`, `/redoc` and `/openapi.json` are disabled; this file is
+the interface list, checked against live routes by tests.
 Errors return `{"detail": ..., "code": ..., "message": ...}` (`detail`
 keeps its historical shape; `code` is a stable machine-readable name).
 An allowlisted but unbound source gets `401` with binding

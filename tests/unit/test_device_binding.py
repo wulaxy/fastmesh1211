@@ -42,7 +42,7 @@ def bound_agent():
 
 
 def test_is_overlay_ip():
-    assert is_overlay_ip("100.64.0.10")       # Tailscale v4
+    assert is_overlay_ip("100.99.1.5")       # Tailscale v4
     assert is_overlay_ip("192.168.1.20")
     assert is_overlay_ip("10.0.0.5")
     assert is_overlay_ip("127.0.0.1")

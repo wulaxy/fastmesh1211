@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.51 - 2026-12-15
+
+- 精简第二轮：删离线生成文件 docs/openapi.json（5329 行）
+  与重复工具表 examples/openai_tools.json（1203 行）及
+  生成脚本；接口一致性改由测试直接校验 docs/API.md
+  与实际路由。监听适配器、意图车道、事件总线、
+  自动更新保留。
+
 ## 0.10.50 - 2026-12-15
 
 - 项目精简：删已废弃兼容层——信箱 inbox/list/ack/resolve

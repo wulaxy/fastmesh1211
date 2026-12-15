@@ -84,9 +84,6 @@ def test_screenshot_and_files_are_base64():
 
 def test_examples_are_valid():
     compile((ROOT / "examples/python_client.py").read_text(), "python_client.py", "exec")
-    tools = json.loads((ROOT / "examples/openai_tools.json").read_text())["tools"]
-    names = {t["function"]["name"] for t in tools}
-    assert names == {f"fastmesh1211_{n}" for n in TOOL_DESCRIPTIONS}
     mcp = json.loads((ROOT / "examples/mcp.json").read_text())
     assert mcp["mcpServers"]["fastmesh1211"]["command"] == "fastmesh1211-mcp"
     env = (ROOT / "examples/.env.example").read_text()

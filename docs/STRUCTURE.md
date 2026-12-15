@@ -27,7 +27,6 @@ fastmesh1211/
 │   ├── API.md             全部 HTTP 接口清单
 │   ├── AGENTS.md           Agent 侧接入指南（中文）
 │   ├── STRUCTURE.md       本文件
-│   └── openapi.json       离线 OpenAPI schema（运行时文档端点关闭）
 ├── examples/              Python / curl / MCP / 工具 JSON 接入示例
 ├── installer/
 │   ├── entry.py           PyInstaller 入口
@@ -35,7 +34,6 @@ fastmesh1211/
 │   ├── fastmesh1211.iss   Inno Setup 安装包脚本
 │   └── install-task.ps1 / uninstall-task.ps1   计划任务注册/注销
 ├── scripts/
-│   └── generate_openapi.py  重新生成 docs/openapi.json
 ├── src/fastmesh1211/      全部源码（见下）
 └── tests/
     ├── unit/              单元测试（pytest 默认跑这个）
@@ -133,15 +131,13 @@ clipboard）不依赖 FastAPI，可以单独测。Windows 专属代码只在调�
 pip install -e ".[dev]"     # 开发依赖：pytest、httpx、pyinstaller、ruff
 pytest                      # 单元测试（tests/unit）
 ruff check src/ tests/      # lint
-python scripts/generate_openapi.py   # 接口变了就重新生成离线 schema
 pyinstaller installer/fastmesh1211.spec --noconfirm   # Windows 上打 exe
 dist\FastMesh\FastMesh.exe --selftest selftest.json   # 冒烟测试：退出码 0、全 ok 才算打包成功
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fastmesh1211.iss
 ```
 
 一致性有测试兜底：`tests/unit/test_optimization.py` 校验
-`docs/API.md`、`docs/openapi.json` 与实际路由三处接口清单一致，
-MCP 工具与客户端方法对应。改接口时三处一起改，测试会提醒。
+`docs/API.md` 与实际路由一致、MCP 工具与客户端方法对应。
 
 真机集成脚本在 `tests/integration/`，需要在目标 Windows 电脑上
 手动跑（会真的动鼠标键盘），不要在日常开发机上无脑执行。

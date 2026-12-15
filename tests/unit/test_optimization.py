@@ -87,15 +87,6 @@ def _api_doc_endpoints() -> set[tuple[str, str]]:
     return found
 
 
-def _openapi_endpoints() -> set[tuple[str, str]]:
-    doc = json.loads((ROOT / "docs/openapi.json").read_text("utf-8"))
-    found = set()
-    for path, ops in doc["paths"].items():
-        for method in ops:
-            found.add((method.upper(),
-                       re.sub(r"\{[^}]+\}", "{}", path)))
-    return found
-
 
 def _live_endpoints() -> set[tuple[str, str]]:
     # app.openapi() forces FastAPI to materialise included routers.
@@ -104,10 +95,8 @@ def _live_endpoints() -> set[tuple[str, str]]:
             for path, ops in doc["paths"].items() for method in ops}
 
 
-def test_docs_openapi_and_live_routes_agree():
-    live = _live_endpoints()
-    assert _openapi_endpoints() == live
-    assert _api_doc_endpoints() == live
+def test_api_doc_and_live_routes_agree():
+    assert _api_doc_endpoints() == _live_endpoints()
 
 
 def test_mcp_tools_cover_client_surface():
