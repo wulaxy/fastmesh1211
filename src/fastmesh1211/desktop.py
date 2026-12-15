@@ -654,6 +654,24 @@ class PanelApi:
             return {"ok": False, "error": "operation not found"}
         return {"ok": True, **self.get_timeline(100)}
 
+    def close_task(self, task_id: str) -> dict:
+        """Owner closes a task from the panel (any agent's, or a
+        historical one no agent can close over HTTP)."""
+        from .protocol import ProtocolStore
+        store = ProtocolStore(data_dir=settings.data_dir,
+                              restart_honesty=False)
+        try:
+            task = store.owner_close_task(str(task_id))
+        except Exception as exc:
+            detail = getattr(exc, "detail", None)
+            msg = detail.get("instruction") if isinstance(
+                detail, dict) else None
+            return {"ok": False, "error": msg or str(detail or exc)}
+        if task is None:
+            return {"ok": False, "error": "任务不存在"}
+        return {"ok": True, "task": task,
+                **self.get_timeline(100)}
+
     def set_auto_update(self, enabled: bool) -> dict:
         settings.auto_update_check = bool(enabled)
         control.save_config(settings,
@@ -1412,6 +1430,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
     </div>
     <button class="btn ghost small" onclick="loadTimeline()">刷新</button></div>
    <div id="timeline-attention"></div>
+   <div id="task-list"></div>
    <div id="confirm-list"></div>
    <div id="timeline-list"><div class="empty">加载中…</div></div>
   </div>
@@ -1708,6 +1727,14 @@ function renderTimeline(r){
  if(totals.pending_reconciliation)attn.push('待核对 '+totals.pending_reconciliation);
  document.getElementById('timeline-attention').innerHTML=attn.length
   ?'<p class="hint" style="margin:8px 0 4px;color:var(--amber);font-weight:600">'+attn.join(' · ')+'</p>':'';
+ const openTasks=(r.tasks||[]).filter(t=>!['completed','cancelled','failed'].includes(t.status));
+ const TL_TASK={registered:'已登记',offered:'待接受',active:'进行中',waiting_user:'等你',stale:'状态过期',needs_reconciliation:'待核对'};
+ document.getElementById('task-list').innerHTML=(tlFilter==='all'&&openTasks.length)
+  ?'<div class="sect-head"><h2>未收尾</h2></div>'+openTasks.map(t=>
+   '<div class="row"><div class="row-main"><div class="label">'+esc(t.title)+'</div>'+
+   '<div class="sub">'+esc(t.owner_display_name||'')+' · '+esc(TL_TASK[t.status]||t.status)+'</div></div>'+
+   '<div class="row-side"><button class="btn ghost small" onclick="closeTask(\''+esc(t.id)+'\')">关闭</button></div></div>').join('')
+  :'';
  const cl=document.getElementById('confirm-list');
  cl.innerHTML=(tlFilter==='bad')?'':pending.map(c=>
   '<div class="need">__ICON_alert__<div class="grow">'+
@@ -1756,6 +1783,10 @@ async function decideConfirm(id,approve){
  const r=await api().decide_confirmation(id,approve);
  if(r.ok){renderTimeline(r);loadOverview();
   toast(approve?'已批准，Agent 可执行这一次':'已拒绝');}
+ else toast('操作失败'+(r.error?'：'+r.error:''),true);}
+async function closeTask(taskId){
+ const r=await api().close_task(taskId);
+ if(r.ok){renderTimeline(r);loadOverview();toast('已关闭');}
  else toast('操作失败'+(r.error?'：'+r.error:''),true);}
 async function reconcileExec(taskId,execId,action){
  const r=await api().reconcile_execution(taskId,execId,action);

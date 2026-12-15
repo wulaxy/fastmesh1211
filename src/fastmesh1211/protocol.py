@@ -88,6 +88,11 @@ MAX_OPERATIONS = 2000
 # Session auto-grouping + intent carry window (display only,
 # never a Task, no authorization/lifecycle semantics).
 SESSION_IDLE_SECONDS = 1800.0
+# Historical (pre-multi-agent) tasks have no living owner agent:
+# nobody can close them over HTTP (403 TASK_NOT_OWNED for every
+# bound agent). Past this idle age the system archives them
+# itself; the owner panel can close any task sooner.
+HISTORICAL_TASK_ARCHIVE_SECONDS = 3600.0
 VERIFICATION_CATEGORIES = ("success", "failed", "unknown",
                            "success_insufficient_verification",
                            "rejected")
@@ -415,6 +420,9 @@ class ProtocolStore:
                     task["status"] = "stale"
                 changed = True
             self._tasks[tid] = task
+        for task in list(self._tasks.values()):
+            if self._archive_stale_historical_locked(task):
+                changed = True
         if changed:
             self._save_locked()
 
@@ -825,7 +833,88 @@ class ProtocolStore:
             # timeout / explicit release / takeover do.
             return self._public(task, full=True)
 
+    def _task_pending_ids_locked(self, task: dict) -> list[str]:
+        ids = [ex["id"] for ex in _pending_recon(task)]
+        ids += [op["id"] for op in self._operations.values()
+                if op.get("task_id") == task.get("id")
+                and (op.get("reconciliation") or {}).get(
+                    "state") == "needed"
+                and op["id"] not in ids]
+        return ids
+
+    def _open_children_locked(self, task_id: str) -> list[dict]:
+        return [t for t in self._tasks.values()
+                if t.get("parent_task_id") == task_id
+                and t.get("status") not in TERMINAL]
+
+    def _archive_stale_historical_locked(
+            self, task: dict, now: float | None = None) -> bool:
+        """System cleanup: a historical-identity task idle past
+        the archive threshold is closed as cancelled. Never
+        touches a living agent's task, and never hides pending
+        reconciliation or open children. Caller saves."""
+        if task.get("status") in TERMINAL or task.get("temporary"):
+            return False
+        if task_owner(task) != HISTORY_ID:
+            return False
+        now = _now() if now is None else now
+        last = (task.get("last_activity_at")
+                or task.get("updated_at")
+                or task.get("created_at") or now)
+        if now - last <= HISTORICAL_TASK_ARCHIVE_SECONDS:
+            return False
+        if self._task_pending_ids_locked(task):
+            return False
+        if self._open_children_locked(task.get("id") or ""):
+            return False
+        task["status"] = "cancelled"
+        task["archived_at"] = now
+        task["archive_reason"] = "stale_historical"
+        task["closed_by"] = "system"
+        return True
+
+    def owner_close_task(self, task_id: str) -> dict | None:
+        """Owner panel close (local bridge only, no HTTP route):
+        the human owner may close any agent's task, including
+        historical ones no agent owns. Pending reconciliation
+        must be resolved first, never silently buried."""
+        with self._lock:
+            self._ensure_loaded()
+            task = self._tasks.get(task_id)
+            if task is None:
+                return None
+            if task.get("status") in TERMINAL:
+                return self._public(task, full=True)
+            pending = self._task_pending_ids_locked(task)
+            if pending:
+                raise HTTPException(409, detail={
+                    "ok": False,
+                    "code": "RECONCILIATION_REQUIRED",
+                    "message": "task has operations needing "
+                               "reconciliation",
+                    "pending_operation_ids": pending,
+                    "instruction": "先核对完待确认操作，再关闭"
+                                   "这个任务。"})
+            children = self._open_children_locked(task_id)
+            if children:
+                raise HTTPException(409, detail={
+                    "ok": False, "code": "CHILD_TASKS_OPEN",
+                    "message": "child tasks still open",
+                    "open_child_task_ids": [
+                        t["id"] for t in children],
+                    "instruction": "子任务还没收尾，先关子任务。"})
+            now = _now()
+            task["status"] = "cancelled"
+            task["archived_at"] = now
+            task["archive_reason"] = "owner_closed"
+            task["closed_by"] = "owner"
+            self._save_locked()
+            return self._public(task, full=True)
+
     def _refresh_stale_locked(self, task: dict) -> None:
+        if self._archive_stale_historical_locked(task):
+            self._save_locked()
+            return
         if task.get("status") in TERMINAL or task.get("temporary"):
             return
         if task.get("status") in ("stale", "needs_reconciliation",
@@ -1732,6 +1821,9 @@ class ProtocolStore:
             "decline_reason": task.get("decline_reason", ""),
             "requires_gui": bool(task.get("requires_gui")),
             "instance_id": task.get("instance_id", ""),
+            "archived_at": _iso(task.get("archived_at")),
+            "archive_reason": task.get("archive_reason", ""),
+            "closed_by": task.get("closed_by", ""),
         }
         if full:
             out["executions"] = task.get("executions", [])

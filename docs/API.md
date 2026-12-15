@@ -69,7 +69,11 @@ read it but cannot advance it: update/complete/cancel/reconcile,
 writes carrying its id, mutating intents under it, and subtasks
 under it all reject **before execution** with
 `403 TASK_NOT_OWNED` (+ owner name, `do_not_retry`). Pre-0.10.34
-tasks belong to the `legacy` bucket. `claimed_actor_id` remains
+tasks belong to the `legacy` bucket: idle over 1 hour with no
+pending reconciliation, the system archives them as `cancelled`
+(`archive_reason: stale_historical`, `closed_by: system`); the
+owner can close any task sooner from the panel timeline
+(pending reconciliation must be resolved first). `claimed_actor_id` remains
 traceability only; naming a different registered agent sets
 `claimed_mismatch: true` and grants nothing.
 
