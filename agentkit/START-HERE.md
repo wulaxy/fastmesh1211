@@ -5,9 +5,10 @@
 2. This package holds no secrets and no connection config;
    safe to forward. Configure `FASTMESH1211_URL` +
    `FASTMESH1211_AGENT_ID` via env. There is no credential:
-   device binding is the only auth — overlay device POSTs
-   /device/register, the owner approves in the panel, then
-   you are that agent. Unknown/pending devices can only
+   device binding is the only auth — join the same Tailscale
+   tailnet, actively POST /device/register, the owner
+   approves in the panel, then connect token-free as that
+   agent. No manual add, no credential to receive. Unknown/pending devices can only
    register and check status.
 3. Optional: `python install.py --config <mcp-config.json>` merges
    the FastMesh MCP server entry without overwriting other servers.

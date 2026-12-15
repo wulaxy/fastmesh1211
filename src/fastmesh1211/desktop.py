@@ -446,22 +446,6 @@ class PanelApi:
             data_dir=settings.data_dir).clear(str(agent_id))
         return {"ok": True, **self.get_agents()}
 
-    def create_agent(self, agent_id: str, display_name: str,
-                     tier: str = "operate",
-                     capabilities: dict | None = None) -> dict:
-        """接入向导: identity + capability checkboxes in one owner
-        action. The agent connects once its device binding is
-        approved above — nothing secret is issued or delivered."""
-        from .agents import AgentStore
-        store = AgentStore(data_dir=settings.data_dir)
-        try:
-            agent = store.create_agent(
-                agent_id, display_name, tier,
-                capabilities=capabilities or None)
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-        return {"ok": True, "agent": agent, **self.get_agents()}
-
     def revoke_agent(self, agent_id: str) -> dict:
         from .agents import AgentStore
         store = AgentStore(data_dir=settings.data_dir)
@@ -1239,14 +1223,6 @@ textarea.text-input{height:88px;font-family:Consolas,monospace;font-size:13px;
  flex-shrink:0}
 .caps{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));
  gap:0 14px}
-/* wizard */
-.step{display:flex;gap:14px;padding:18px 2px;border-top:1px solid var(--line)}
-.step:first-of-type{border-top:0}
-.step-n{width:24px;height:24px;border-radius:50%;background:var(--blue-soft);
- color:var(--blue);font-weight:700;font-size:13px;display:flex;
- align-items:center;justify-content:center;flex-shrink:0;margin-top:1px}
-.step-body{flex:1;min-width:0}
-.step-body .t{font-weight:650;margin-bottom:8px}
 /* agent rows */
 .agent{padding:16px 2px;border-top:1px solid var(--line)}
 .agent:first-of-type{border-top:0}
@@ -1419,33 +1395,10 @@ div.log .empty{color:var(--faint);padding:8px 6px}
     <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
    <div id="agent-list"><div class="empty">加载中…</div></div>
   </div>
-  <div class="sect"><h2>接入新 Agent</h2>
-   <div class="step"><div class="step-n">1</div><div class="step-body">
-    <div class="t">建身份</div>
-    <div class="form-grid">
-     <div><label for="new-agent-id" class="sub" style="display:block;margin-bottom:5px">ID</label>
-      <input id="new-agent-id" class="text-input" spellcheck="false" placeholder="muse-1"></div>
-     <div><label for="new-agent-name" class="sub" style="display:block;margin-bottom:5px">名字</label>
-      <input id="new-agent-name" class="text-input" spellcheck="false" placeholder="如 大肥鱼"></div>
-    </div>
-    <div style="margin-top:12px"><label for="new-agent-tier" class="sub" style="display:block;margin-bottom:5px">档位</label>
-     <select id="new-agent-tier" class="text-input" style="max-width:260px"
-      onchange="wizardTier()">
-      <option value="operate">可操作</option>
-      <option value="readonly">只读</option>
-     </select></div>
-   </div></div>
-   <div class="step"><div class="step-n">2</div><div class="step-body">
-    <div class="t">勾能力</div>
-    <div class="caps" id="wizard-caps"></div>
-   </div></div>
-   <div class="step"><div class="step-n">3</div><div class="step-body">
-    <div class="t">导出接入包 + 申请绑定</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
-     <button class="btn" onclick="exportKit()">__ICON_folder__导出接入包到桌面</button>
-     <button class="btn primary" onclick="createAgent()">创建身份</button>
-    </div>
-   </div></div>
+  <div class="sect">
+   <div class="sect-head"><h2>接入新 Agent</h2>
+    <button class="btn ghost small" onclick="exportKit()">__ICON_folder__导出接入包到桌面</button></div>
+   <div class="agent-line2">新 Agent 先进同一个内网、主动申请绑定，你在这里批准。</div>
   </div>
  </section>
  <section class="page" id="page-timeline">
@@ -1809,7 +1762,7 @@ async function reconcileExec(taskId,execId,action){
  if(r.ok){renderTimeline(r);loadOverview();
   toast(action==='confirm'?'已确认生效':'已作废');}
  else toast('操作失败'+(r.error?'：'+r.error:''),true);}
-/* ---------- agents + wizard ---------- */
+/* ---------- agents ---------- */
 const CAP_LABELS={desktop_gui:'操作桌面',exec:'执行命令',file_read:'读文件',file_write:'写文件',clipboard:'剪贴板',intent_l1:'打开与等待',intent_l2:'填表与复制',l3_request:'高风险先问你',agent_admin:'改监听'};
 const CAP_DEFAULTS={operate:['desktop_gui','exec','file_read','file_write','clipboard','intent_l1','intent_l2','l3_request','agent_admin'],
  readonly:['file_read','intent_l1']};
@@ -1822,11 +1775,6 @@ function readCaps(prefix){
  Object.keys(CAP_LABELS).forEach(k=>{
   caps[k]=document.getElementById(prefix+'-'+k).checked;});
  return caps;}
-function wizardTier(){
- const tier=document.getElementById('new-agent-tier').value;
- const on=CAP_DEFAULTS[tier]||[];
- const caps={};Object.keys(CAP_LABELS).forEach(k=>caps[k]=on.includes(k));
- document.getElementById('wizard-caps').innerHTML=capBoxes('wiz',caps);}
 function agentRow(a){
  const tierChip=a.enabled?'<span class="chip '+(a.tier==='readonly'?'':'blue')+'">'+
     (a.tier==='readonly'?'只读':'可操作')+'</span>'
@@ -1968,14 +1916,6 @@ async function clearVClip(id){
  if(r.ok){renderAgents(r);toast('虚拟剪贴板已清空');}}
 async function loadAgents(){
  try{renderAgents(await api().get_agents());}catch(e){}}
-async function createAgent(){
- const id=document.getElementById('new-agent-id').value.trim();
- const name=document.getElementById('new-agent-name').value.trim();
- const tier=document.getElementById('new-agent-tier').value;
- if(!id){toast('先填 Agent ID',true);return;}
- const r=await api().create_agent(id,name||id,tier,readCaps('wiz'));
- if(r.ok){renderAgents(r);toast('已创建，等对方申请绑定');}
- else toast('创建失败：'+(r.error||''),true);}
 function askRevokeAgent(id,name){
  ask('停用 '+name,'该 Agent 立即停用、设备绑定解除、桌面租约释放。之后重新批准它的设备绑定即可恢复。',async()=>{
   const r=await api().revoke_agent(id);
@@ -2267,7 +2207,6 @@ async function downloadUpdate(){
  }
 }
 window.addEventListener('pywebviewready',async()=>{
- wizardTier();
  await refresh();loadHomeEvents();
  setInterval(refresh,5000);setInterval(tickUptime,1000);
  if(autoUpdate)checkUpdate(false);

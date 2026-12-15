@@ -32,9 +32,13 @@ def test_overview_one_screen_sections():
         assert text in PANEL_HTML
 
 
-def test_wizard_three_steps():
-    for text in ("接入新 Agent", "建身份", "勾能力",
-                 "导出接入包 + 申请绑定", "创建身份"):
+def test_no_manual_agent_add_active_register_only():
+    for gone in ("建身份</div>", "创建身份", "createAgent",
+                 "new-agent-id", "wizardTier"):
+        assert gone not in PANEL_HTML
+    for text in ("接入新 Agent", "导出接入包到桌面",
+                 "设备绑定申请", "新建身份并绑定",
+                 "绑定到这个 Agent"):
         assert text in PANEL_HTML
 
 

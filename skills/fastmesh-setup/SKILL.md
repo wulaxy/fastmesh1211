@@ -8,9 +8,10 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
 - Config from env only: `FASTMESH1211_URL` +
   `FASTMESH1211_AGENT_ID` (must match your binding; mismatch =
   403). **No credential exists** — device binding is the only
-  auth: overlay device `register_device()` / POST
-  /device/register, owner approves in panel, then you are that
-  agent; `/device/status` checks bound/pending/rejected.
+  auth: join the same Tailscale tailnet, actively
+  `register_device()` / POST /device/register, owner approves
+  in panel, then connect token-free as that agent; no manual
+  add, no credential to receive; `/device/status` checks bound/pending/rejected.
   Identity comes from the binding — verify with `agent_me` /
   `GET /agents/me` (auth_method=device). Unknown/pending
   devices have zero access except register/status.
