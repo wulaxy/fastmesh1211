@@ -74,7 +74,7 @@ def test_mcp_screenshot_defaults_are_tier_neutral():
     assert seen["detail"] is None
     tools["screenshot"](detail="high")
     assert seen["detail"] == "high"
-    assert "observe" in tools and "observe" not in CORE_TOOLS
+    assert "observe" in tools and "observe" in CORE_TOOLS  # 0.10.44 core loop
     assert "960" in TOOL_DESCRIPTIONS["screenshot"]
     assert "never chain health+snapshot" in \
         TOOL_DESCRIPTIONS["health"]
@@ -229,12 +229,13 @@ def test_client_observe_one_call_and_defaults():
     c.request = lambda m, p, b=None, **kw: calls.append(p) or {}
     c.observe()
     assert len(calls) == 1
-    assert "include=elements%2Cscreenshot" in calls[0]
-    assert "events=0" in calls[0]
-    assert "max_width" not in calls[0]  # standard tier server-side
+    # 0.10.44: unified /observe, screenshot not default
+    assert calls[0].startswith("/observe?")
+    assert "screenshot_tier=none" in calls[0]
+    assert "max_width" not in calls[0]
     calls.clear()
     c.observe(detail="high")
-    assert "detail=high" in calls[0]
+    assert "screenshot_tier=high" in calls[0]
     calls.clear()
     c.snapshot()
     assert "events=0" in calls[0] and "max_width" not in calls[0]

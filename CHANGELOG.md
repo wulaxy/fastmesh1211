@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.44 - 2026-12-15
+
+- 效率第一批五项：统一 state envelope（snapshot_id/
+  state_version/window/elements/status）+ `GET /observe`
+  一趟观察，截图默认不带（low/standard/high 按需）；
+  `POST /act` 动作回同一 envelope，executed/effect 分开，
+  after 白名单谓词 visible/focused/text_contains（限定
+  范围）+ wait_ms 本地等待替代轮询；观察绑定
+  element_ref，过期 STALE_ELEMENT 明确失败、不自动刷新
+  不用旧坐标，SDK 透明传 epoch；截图 low 档 640/q50 +
+  roi 区域裁剪；结构化错误全带 code/retryable/
+  reobserve_required/recovery，恢复建议不绕授权。
+  旧接口兼容保留。
+
 ## 0.10.43 - 2026-12-15
 
 - 每 Agent 独立虚拟剪贴板：服务端文本槽，各读/写/清自己的，

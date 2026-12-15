@@ -111,3 +111,10 @@ Locked/elevated foreground refusing input: ask user to
 unlock/minimise. Details: docs/agent-details.md.
 
 虚拟剪贴板：优先用自己的 `/clipboard/virtual`（SDK virtual_clipboard_*），不碰主人系统剪贴板；paste 临时借用后恢复。copy_reply 自动存入自己的虚拟槽。
+
+## 0.10.44 observe/act
+`observe()` one call: envelope+elements+element_refs, screenshot
+not default (tier low/standard/high). `act(action, element_ref=…,
+after={kind:visible|focused|text_contains}, wait_ms=…)` returns
+executed/effect+envelope — no re-observe. Stale ref: re-observe,
+never old coordinates. Errors carry retryable/reobserve/recovery.

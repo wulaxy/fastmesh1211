@@ -146,7 +146,11 @@ CAPABILITIES = {
     "task_optional": True,
     "derived_activity": True,
     "session_grouping_display_only": True,
-    "screenshot_tiers": ["standard", "high"],
+    "screenshot_tiers": ["low", "standard", "high"],
+    "state_envelope": True,
+    "element_refs": True,
+    "after_predicates": ["visible", "focused", "text_contains"],
+    "structured_errors": True,
     "slim_responses": True,
 }
 
@@ -211,11 +215,18 @@ def snapshot(request: Request,
     }
     if "monitors" in wanted:
         out["monitors"] = _monitors()
+    from . import state as state_mod
+    snap_id = state_mod.new_snapshot_id()
+    elements_payload = None
     if "elements" in wanted:
         from .uia import foreground_elements
 
-        out["elements"] = foreground_elements(
-            max_depth=elements_depth, max_elements=elements_max)
+        elements_payload = foreground_elements(
+            max_depth=elements_depth, max_elements=elements_max,
+            snapshot_id=snap_id,
+            epoch=(out["control"] or {}).get("epoch"),
+            agent_id=identity.agent_id if identity else None)
+        out["elements"] = elements_payload
     if "screenshot" in wanted:
         # Reuse the screenshot route's capture/encode path; embed
         # base64 so state and image arrive atomically (one RTT).
@@ -229,6 +240,42 @@ def snapshot(request: Request,
             "format": "jpeg",
             "base64": base64.b64encode(resp.body).decode("ascii"),
         }
+    out["state_envelope"] = state_mod.envelope(
+        snapshot_id=snap_id,
+        window=(elements_payload or {}).get("window")
+        or out["foreground_window"],
+        elements=(elements_payload or {}).get("elements", []),
+        truncated=bool((elements_payload or {}).get("truncated")),
+        status="observed",
+        extra={"control": out["control"],
+               "desktop_state": out["desktop_state"],
+               "gui_lease": out["gui_lease"],
+               "mailbox_unread": out["mailbox_unread"]})
+    out["snapshot_id"] = snap_id
     logger.info("snapshot windows=%d events=%d include=%s",
                 len(windows), events, sorted(wanted))
     return out
+
+
+@router.get("/observe", dependencies=[Depends(require_token)])
+def observe(request: Request,
+            screenshot_tier: str = Query(default="none"),
+            elements_depth: int = Query(default=6, ge=0, le=12),
+            elements_max: int = Query(default=300, ge=1, le=2000),
+            quality: int | None = Query(default=None),
+            max_width: int | None = Query(default=None)):
+    """Unified one-call observe (0.10.44): state envelope +
+    windows/focus/control/lease/activity/mailbox_unread +
+    foreground elements with element_refs. Screenshot NOT
+    default: screenshot_tier=low|standard|high on demand."""
+    tier = (screenshot_tier or "none").strip().lower()
+    if tier not in ("none", "low", "standard", "high"):
+        raise HTTPException(
+            status_code=400,
+            detail="screenshot_tier must be none, low, standard or high")
+    include = "elements" + (",screenshot" if tier != "none" else "")
+    return snapshot(request, events=0, screenshot=False,
+                    include=include, elements_depth=elements_depth,
+                    elements_max=elements_max,
+                    detail=None if tier == "none" else tier,
+                    quality=quality, max_width=max_width)

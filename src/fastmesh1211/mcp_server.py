@@ -171,6 +171,7 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "health": client.health,
         "snapshot": client.snapshot,
         "observe": client.observe,
+        "act": client.act,
         "sequence": client.sequence,
         "state": client.state,
         "system": client.system,
@@ -237,15 +238,16 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
 
 TOOL_DESCRIPTIONS = {
     "health": "Probe only when diagnosing connectivity. A successful snapshot implies health — never chain health+snapshot.",
-    "snapshot": "ONE-request lean snapshot (implies health): windows, focus, control epoch, desktop_state, lease, activity, mailbox_unread. include=elements,screenshot = one-call observe (standard screenshot 960px q60; detail=high upgrades). include=system_detail|capabilities|monitors and events=N only on demand. Pass control.epoch as expected_epoch to GUI ops.",
+    "snapshot": "ONE-request lean snapshot (implies health): windows/focus/epoch/lease/activity/mailbox_unread + state_envelope. include=elements,screenshot on demand.",
     "sequence": "Execute ordered input ops in ONE request: ops=[{op:move,x,y},{op:click,x,y,button,clicks},{op:drag,x1,y1,x2,y2,duration},{op:scroll,x,y,amount},{op:key,keys:[...]},{op:type,text},{op:wait,seconds}]. All ops validated upfront (invalid = nothing runs). User takeover aborts remaining ops and reports stopped_at+results. Pass expected_epoch from snapshot/screenshot time. request_id makes retries safe (original outcome, ops never re-run).",
     "state": "Desktop state: normal / locked / secure_desktop_or_unavailable, foreground window, monitors. Call before any GUI work; if locked or secure desktop, stop and ask the user.",
     "system": "CPU, memory, disks and top processes of the PC.",
     "windows": "Visible windows with rect, minimized and foreground flags.",
     "screen": "Screen size, DPI scale and monitor list.",
     "focus": "Restore and foreground a window by hwnd, title_contains or process.",
-    "screenshot": "Screenshot as base64, standard tier by default (960px, q60). Upgrade only when unreadable: detail=high (full res q85) or explicit max_width/quality (explicit wins); crop unchanged. Prefer snapshot include=elements,screenshot (one call) over screenshot alone.",
-    "observe": "One-call observe: snapshot+elements+standard screenshot in ONE round trip. detail=high upgrades the screenshot. Prefer this for GUI observation; do not chain health/snapshot/elements/screenshot.",
+    "screenshot": "Screenshot base64, standard 960/q60 default; detail=low|high or roi=x,y,w,h crop. Prefer observe.",
+    "observe": "Unified observe: envelope+elements+element_refs, screenshot_tier=none default (low|standard|high).",
+    "act": "Act click|type|key|element_click|element_focus(element_ref); executed/effect+envelope back. after predicate+wait_ms optional. Stale ref: re-observe.",
     "click": "Click at physical-pixel x,y (button left/right/middle, clicks 1 or 2). request_id makes retries safe (24h, never re-clicks).",
     "move": "Move the mouse to x,y.",
     "scroll": "Scroll at x,y by amount (sign = direction), optional horizontal.",
@@ -302,7 +304,7 @@ TOOL_DESCRIPTIONS = {
 # Core = the observe/act loop.  Everything else is advanced and
 # only listed when explicitly opted in.
 CORE_TOOLS = (
-    "intent", "snapshot", "screenshot", "elements",
+    "intent", "snapshot", "observe", "act", "screenshot", "elements",
     "element_click", "click", "type_text", "key", "sequence",
     "wait_for", "exec", "files_list", "text_read", "text_write",
     "window_action", "file_upload", "file_download",

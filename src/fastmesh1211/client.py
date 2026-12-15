@@ -441,19 +441,49 @@ class FastMesh1211Client:
         return self.request("GET", f"/snapshot?{query}",
                             timeout=min(self.timeout, 60))
 
-    def observe(self, detail: str | None = None,
+    def observe(self, screenshot_tier: str = "none",
+                detail: str | None = None,
                 max_width: int | None = None,
                 quality: int | None = None, events: int = 0,
                 elements_depth: int = 6, elements_max: int = 300):
-        """One-call observe: snapshot + foreground elements +
-        standard-tier screenshot in a single round trip.
-        detail="high" (or explicit max_width/quality) upgrades
-        the screenshot when standard is not readable."""
-        return self.snapshot(
-            events=events, include="elements,screenshot",
-            detail=detail, max_width=max_width, quality=quality,
-            elements_depth=elements_depth,
-            elements_max=elements_max)
+        """Unified one-call observe (0.10.44): state envelope +
+        elements with element_refs; screenshot NOT default
+        (screenshot_tier=low|standard|high on demand; legacy
+        detail= also accepted). Remembers snapshot context
+        transparently for act(); never auto-refreshes refs."""
+        tier = detail or screenshot_tier
+        params = {"screenshot_tier": tier,
+                  "elements_depth": elements_depth,
+                  "elements_max": elements_max}
+        for k, v in (("max_width", max_width), ("quality", quality)):
+            if v is not None:
+                params[k] = v
+        out = self.request(
+            "GET", "/observe?" + urllib.parse.urlencode(params),
+            timeout=min(self.timeout, 60))
+        env = out.get("state_envelope") or {}
+        self._observe_ctx = {
+            "snapshot_id": env.get("snapshot_id"),
+            "epoch": ((env.get("control") or {}).get("epoch")),
+        }
+        return out
+
+    def act(self, action: str, after: dict | None = None,
+            wait_ms: int = 0, **params):
+        """Unified act: click|type|key|element_click|
+        element_focus; returns executed/effect + envelope.
+        Passes observed epoch transparently; stale refs fail
+        explicitly server-side (no auto-refresh/replay)."""
+        body = {"action": action, "after": after,
+                "wait_ms": wait_ms, **params}
+        if body.get("expected_epoch") is None:
+            ctx = getattr(self, "_observe_ctx", None) or {}
+            if ctx.get("epoch") is not None:
+                body["expected_epoch"] = ctx["epoch"]
+        if action in ("click", "type") and not body.get("request_id"):
+            body["request_id"] = self._rid(None)
+        return self.request("POST", "/act", body,
+                            timeout=max(self.timeout, wait_ms / 1000 + 30))
     def _rid(self, request_id):
         return request_id or uuid.uuid4().hex
 

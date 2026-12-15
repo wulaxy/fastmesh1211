@@ -49,3 +49,7 @@ writing under another agent's task = 403 TASK_NOT_OWNED.
   desktop_gui capability on your identity card.
 
 虚拟剪贴板：优先用自己的 `/clipboard/virtual`（SDK virtual_clipboard_*），不碰主人系统剪贴板；paste 临时借用后恢复。copy_reply 自动存入自己的虚拟槽。
+
+## 0.10.44
+Observe once (envelope+element_refs, screenshot on demand),
+act by element_ref with after-predicate; stale ref = re-observe.

@@ -697,3 +697,18 @@ timeline. Kinds: `window_exists`, `window_gone`, `window_title`,
 (`not_requested`); server default templates verify launch (window
 appears), type (control value contains text), toggle element click
 (property changes) and text-write (hash).
+
+## 0.10.44 效率第一批
+
+- `GET /observe?screenshot_tier=none|low|standard|high`：统一观察，
+  返回 `state_envelope{snapshot_id,state_version,window,elements,status}`
+  + 元素 `element_ref`；截图默认不带。`/snapshot` 同样带 envelope。
+- `POST /act {action:click|type|key|element_click|element_focus,...}`：
+  返回 `executed`/`effect` + 同一 envelope，不用再观察一趟。
+  `after={kind:visible|focused|text_contains,...}` 白名单谓词 +
+  `wait_ms` 本地等待（text_contains 须限定范围）。
+- `element_ref` 绑定一次观察+窗口+epoch，过期 409 `STALE_ELEMENT`，
+  不自动刷新、不用旧坐标；SDK 透明传 epoch。
+- 截图 `detail=low` 640/q50；`roi=x,y,w,h&roi_pad=24` 区域裁剪。
+- 所有错误带 `code/retryable/reobserve_required/recovery`，
+  恢复建议不绕授权。

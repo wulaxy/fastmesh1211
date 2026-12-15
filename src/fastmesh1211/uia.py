@@ -280,6 +280,9 @@ def gui_elements(
 
 
 class ElementAction(BaseModel):
+    element_ref: str | None = None
+    after: dict | None = None
+    wait_ms: int = 0
     hwnd: int | None = None
     # HWND-reuse guard, same as /gui/focus.
     expected_pid: int | None = None
@@ -298,6 +301,8 @@ class ElementAction(BaseModel):
 
 
 def _find_element(req: ElementAction):
+    if req.element_ref:
+        return _find_by_ref(req)
     if req.name is None and req.automation_id is None and not req.control_type:
         raise HTTPException(
             status_code=400,
@@ -336,6 +341,50 @@ def _find_element(req: ElementAction):
     # not for every node in the tree.
     info = element_info(found[0][1], found[0][0]["depth"],
                         include_value=True)
+    return window, info, found[0][1]
+
+
+def _find_by_ref(req: ElementAction):
+    """Observation-bound ref: re-walk its window and match the
+    recorded identity exactly once. Any drift = STALE_ELEMENT,
+    never old coordinates, never auto-refresh."""
+    from . import state as state_mod
+    rec = state_mod.lookup_ref(req.element_ref or "")
+    if rec is None:
+        raise state_mod.stale_element(req.element_ref or "",
+                                      "unknown or expired ref")
+    if rec.get("epoch") is not None and req.expected_epoch is not None \
+            and rec["epoch"] != req.expected_epoch:
+        raise state_mod.stale_element(req.element_ref or "",
+                                      "epoch changed since observe")
+    win = rec.get("window") or {}
+    hwnd = win.get("hwnd")
+    if not hwnd:
+        raise state_mod.stale_element(req.element_ref or "",
+                                      "no window bound to ref")
+    try:
+        window = _resolve_window(hwnd, None, None)
+    except HTTPException:
+        raise state_mod.stale_element(req.element_ref or "",
+                                      "window gone")
+    if win.get("pid") and window.get("pid") != win["pid"]:
+        raise state_mod.stale_element(req.element_ref or "",
+                                      "window recycled to another process")
+    auto = _load_uia()
+    root = _root_control(auto, window)
+    pairs, _ = walk_elements(root, MAX_DEPTH_LIMIT, MAX_ELEMENTS_LIMIT,
+                             include_value=False)
+    found = [(info, ctl) for info, ctl in pairs
+             if info["name"] == rec["name"]
+             and info["automation_id"] == rec["automation_id"]
+             and info["control_type"] == rec["control_type"]]
+    if len(found) != 1:
+        raise state_mod.stale_element(
+            req.element_ref or "",
+            f"identity now matches {len(found)} elements")
+    info = element_info(found[0][1], found[0][0]["depth"],
+                        include_value=True)
+    info["element_ref"] = req.element_ref
     return window, info, found[0][1]
 
 
@@ -406,8 +455,17 @@ def gui_element_click(req: ElementAction):
                         "observed": str(exc)[:200], "source": "uia"}
     else:
         evidence = {"effect_status": "not_requested"}
+    from . import state as state_mod
+    after_ev = state_mod.wait_predicate(req.after, req.wait_ms) \
+        if req.after else None
+    effect = (after_ev or {}).get("effect") or \
+        evidence.get("effect_status", "not_requested")
+    env = state_mod.envelope(window=window, elements=[info],
+                             status="acted")
     return {"window": window, "element": info, "method": method,
-            "evidence": evidence, "state": fresh_state()}
+            "evidence": evidence, "executed": True,
+            "effect": effect, "after": after_ev,
+            "state_envelope": env, "state": fresh_state()}
 
 
 @router.post("/gui/element/focus",
@@ -424,14 +482,24 @@ def gui_element_focus(req: ElementAction):
             detail=f"element refused keyboard focus: {exc}") from exc
     logger.info("gui element focus hwnd=%d name=%r type=%s",
                 window["hwnd"], info["name"][:60], info["control_type"])
+    from . import state as state_mod
     from .gui import fresh_state
+    after_ev = state_mod.wait_predicate(req.after, req.wait_ms) \
+        if req.after else None
+    env = state_mod.envelope(window=window, elements=[info],
+                             status="acted")
     return {"window": window, "element": info, "focused": True,
+            "executed": True,
+            "effect": (after_ev or {}).get("effect", "not_requested"),
+            "after": after_ev, "state_envelope": env,
             "state": fresh_state()}
 
 
 def foreground_elements(max_depth: int = 6,
                         max_elements: int = 300,
-                        include_value: bool = False) -> dict:
+                        include_value: bool = False,
+                        snapshot_id: str | None = None,
+                        epoch=None, agent_id: str | None = None) -> dict:
     """Lean UIA tree of the foreground window for /snapshot
     include=elements and the element_exists wait condition.
     Never raises: snapshot must stay one reliable round trip, so
@@ -455,9 +523,16 @@ def foreground_elements(max_depth: int = 6,
             "automation_id": info["automation_id"],
             "rect": info["rect"],
             "enabled": info["enabled"],
+            "offscreen": info["offscreen"],
+            "has_keyboard_focus": info["has_keyboard_focus"],
             "depth": info["depth"],
             **({"value": info.get("value")} if include_value else {}),
         } for info, _ in pairs]
+        if snapshot_id:
+            from . import state as state_mod
+            elements = state_mod.register_elements(
+                snapshot_id, window, elements, epoch=epoch,
+                agent_id=agent_id)
         return {"available": True, "window": window,
                 "elements": elements, "count": len(elements),
                 "truncated": truncated}

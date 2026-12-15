@@ -20,6 +20,8 @@ router = APIRouter()
 # is applied to an explicitly cropped region.
 STANDARD_MAX_WIDTH = 960
 STANDARD_QUALITY = 60
+LOW_MAX_WIDTH = 640
+LOW_QUALITY = 50
 HIGH_QUALITY = 85
 CROP_QUALITY = 80
 
@@ -31,12 +33,14 @@ def resolve_screenshot_params(detail: str | None = None,
                               ) -> tuple[int, int | None]:
     """(quality, max_width) for a tier; explicit params win."""
     tier = (detail or "standard").strip().lower()
-    if tier not in ("standard", "high"):
+    if tier not in ("low", "standard", "high"):
         raise HTTPException(
             status_code=400,
-            detail="detail must be standard or high")
+            detail="detail must be low, standard or high")
     if crop:
         default_quality, default_width = CROP_QUALITY, None
+    elif tier == "low":
+        default_quality, default_width = LOW_QUALITY, LOW_MAX_WIDTH
     elif tier == "high":
         default_quality, default_width = HIGH_QUALITY, None
     else:
@@ -81,7 +85,9 @@ def screenshot(format: str = Query(default="jpeg"),
                max_width: int | None = Query(default=None),
                monitor: int = Query(default=1),
                x: int | None = Query(default=None), y: int | None = Query(default=None),
-               width: int | None = Query(default=None), height: int | None = Query(default=None)):
+               width: int | None = Query(default=None), height: int | None = Query(default=None),
+               roi: str | None = Query(default=None),
+               roi_pad: int = Query(default=24, ge=0, le=400)):
     """Standard tier by default (max_width=960, quality=60);
     detail=high upgrades to full resolution q85. Explicit
     quality/max_width always win. Crop geometry is unchanged
@@ -92,6 +98,19 @@ def screenshot(format: str = Query(default="jpeg"),
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"screenshot libraries unavailable: {e}") from e
     crop = None
+    if roi:
+        # roi="x,y,w,h" region-of-interest crop (0.10.44), padded
+        # and clamped to the captured frame below.
+        try:
+            rx, ry, rw, rh = (int(v) for v in roi.split(","))
+        except Exception:
+            raise HTTPException(status_code=400,
+                                detail="roi must be x,y,width,height")
+        if rw <= 0 or rh <= 0:
+            raise HTTPException(status_code=400,
+                                detail="roi width/height must be > 0")
+        x = max(0, rx - roi_pad); y = max(0, ry - roi_pad)
+        width = rw + 2 * roi_pad; height = rh + 2 * roi_pad
     if any(v is not None for v in (x, y, width, height)):
         if any(v is None for v in (x, y, width, height)):
             raise HTTPException(status_code=400, detail="crop requires x, y, width and height together")
@@ -116,7 +135,12 @@ def screenshot(format: str = Query(default="jpeg"),
         raise HTTPException(status_code=500, detail=f"screenshot failed: {e}") from e
     if crop is not None:
         cx, cy, cw, ch = crop
-        if cx + cw > img.width or cy + ch > img.height:
+        if roi:
+            cw = min(cw, img.width - cx); ch = min(ch, img.height - cy)
+            if cw <= 0 or ch <= 0:
+                raise HTTPException(status_code=400,
+                                    detail="roi outside captured frame")
+        elif cx + cw > img.width or cy + ch > img.height:
             raise HTTPException(status_code=400,
                                 detail=f"crop ({cx},{cy},{cw}x{ch}) outside captured {img.width}x{img.height}")
         img = img.crop((cx, cy, cx + cw, cy + ch))

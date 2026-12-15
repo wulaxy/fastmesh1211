@@ -1146,6 +1146,22 @@
           }
         }
       }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_act",
+        "description": "Unified act; returns executed/effect+state_envelope.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": []
+        }
+      }
     }
   ]
 }

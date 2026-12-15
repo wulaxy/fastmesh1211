@@ -120,6 +120,24 @@ def _with_state(payload: dict) -> dict:
     return {**payload, "state": fresh_state()}
 
 
+def _acted(payload: dict, after=None, wait_ms: int = 0,
+           evidence: dict | None = None) -> dict:
+    """Act response: executed vs effect + same state envelope
+    as observe, so no follow-up observe round trip is needed."""
+    from . import state as state_mod
+    after_ev = state_mod.wait_predicate(after, wait_ms) if after else None
+    effect = (after_ev or {}).get("effect") or \
+        (evidence or {}).get("effect_status", "not_requested")
+    st = fresh_state()
+    env = state_mod.envelope(
+        window=st.get("foreground_window"), elements=[],
+        status="acted",
+        extra={"control": st.get("control"),
+               "cursor": st.get("cursor")})
+    return {**payload, "executed": True, "effect": effect,
+            "after": after_ev, "state_envelope": env, "state": st}
+
+
 class GuiMove(BaseModel):
     x: int
     y: int
@@ -135,6 +153,8 @@ class GuiClick(BaseModel):
     request_id: str | None = None
     verify: dict | None = None
     verify_timeout: float = 5.0
+    after: dict | None = None
+    wait_ms: int = 0
 
 
 class GuiType(BaseModel):
@@ -143,12 +163,16 @@ class GuiType(BaseModel):
     request_id: str | None = None
     verify: dict | None = None
     verify_timeout: float = 5.0
+    after: dict | None = None
+    wait_ms: int = 0
 
 
 class GuiKey(BaseModel):
     keys: list[str] | None = None
     key: str | None = None
     expected_epoch: int | None = None
+    after: dict | None = None
+    wait_ms: int = 0
 
 
 class GuiFocus(BaseModel):
@@ -238,9 +262,10 @@ def _gui_click(req: GuiClick):
     from .verify import verify as run_verify
     evidence = run_verify(req.verify, req.verify_timeout) \
         if req.verify else {"effect_status": "not_requested"}
-    return _with_state({"x": pos[0], "y": pos[1], "button": button,
-                        "clicks": req.clicks, "width": w, "height": h,
-                        "evidence": evidence})
+    return _acted({"x": pos[0], "y": pos[1], "button": button,
+                   "clicks": req.clicks, "width": w, "height": h,
+                   "evidence": evidence},
+                  req.after, req.wait_ms, evidence)
 
 
 @router.post("/gui/type", dependencies=GATED)
@@ -288,8 +313,9 @@ def _gui_type(req: GuiType):
         evidence = run_verify(
             {"kind": "element_value_contains", "text": req.text},
             timeout=0.8)
-    return _with_state({"chars": len(req.text), "method": method,
-                        "evidence": evidence})
+    return _acted({"chars": len(req.text), "method": method,
+                   "evidence": evidence},
+                  req.after, req.wait_ms, evidence)
 
 
 @router.post("/gui/key", dependencies=GATED)
@@ -306,7 +332,7 @@ def gui_key(req: GuiKey):
             raise HTTPException(status_code=400, detail=f"unknown key: {k}")
     _input(lambda: win_input.press_keys(keys))
     logger.info("gui key keys=%s", keys)
-    return _with_state({"keys": keys})
+    return _acted({"keys": keys}, req.after, req.wait_ms)
 
 
 @router.get("/gui/windows", dependencies=AUTH)
@@ -926,3 +952,70 @@ def _run_sequence(req: GuiSequence, ops: list[dict]) -> dict:
         out = {**out, "request_id": req.request_id,
                "deduplicated": False, "status": "done"}
     return out
+
+
+class ActRequest(BaseModel):
+    """Unified act (0.10.44): one verb, envelope back."""
+    action: str
+    x: int | None = None
+    y: int | None = None
+    button: str = "left"
+    clicks: int = 1
+    text: str | None = None
+    keys: list[str] | None = None
+    key: str | None = None
+    element_ref: str | None = None
+    name: str | None = None
+    automation_id: str | None = None
+    control_type: str | None = None
+    expected_epoch: int | None = None
+    request_id: str | None = None
+    after: dict | None = None
+    wait_ms: int = 0
+
+
+@router.post("/act", dependencies=GATED)
+def act(req: ActRequest):
+    """click|type|key|element_click|element_focus in one call;
+    returns executed/effect + state_envelope. Capability,
+    fencing and Operation recording apply as on the underlying
+    routes (protocol middleware + identity-card admission)."""
+    from . import state as state_mod
+    state_mod.validate_after(req.after)
+    a = req.action.strip().lower()
+    if a == "click":
+        if req.x is None or req.y is None:
+            raise HTTPException(status_code=400,
+                                detail="act click needs x and y")
+        return gui_click(GuiClick(
+            x=req.x, y=req.y, button=req.button, clicks=req.clicks,
+            expected_epoch=req.expected_epoch,
+            request_id=req.request_id, after=req.after,
+            wait_ms=req.wait_ms))
+    if a == "type":
+        if not req.text:
+            raise HTTPException(status_code=400,
+                                detail="act type needs text")
+        return gui_type(GuiType(
+            text=req.text, expected_epoch=req.expected_epoch,
+            request_id=req.request_id, after=req.after,
+            wait_ms=req.wait_ms))
+    if a == "key":
+        return gui_key(GuiKey(keys=req.keys, key=req.key,
+                              expected_epoch=req.expected_epoch,
+                              after=req.after, wait_ms=req.wait_ms))
+    if a in ("element_click", "element_focus"):
+        from .uia import ElementAction, gui_element_click, \
+            gui_element_focus
+        ea = ElementAction(
+            element_ref=req.element_ref, name=req.name,
+            automation_id=req.automation_id,
+            control_type=req.control_type,
+            expected_epoch=req.expected_epoch, after=req.after,
+            wait_ms=req.wait_ms)
+        return gui_element_click(ea) if a == "element_click" \
+            else gui_element_focus(ea)
+    raise HTTPException(
+        status_code=400,
+        detail="action must be click, type, key, element_click "
+               "or element_focus")
