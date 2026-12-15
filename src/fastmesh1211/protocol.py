@@ -1947,6 +1947,7 @@ _WRITE_RULES = [
                 r"sequence|window-action|window-close|"
                 r"request-resume)$"), "gui"),
     (re.compile(r"^/gui/element/(click|focus)$"), "gui"),
+    (re.compile(r"^/act(/sequence)?$"), "gui"),
     (re.compile(r"^/gui/clipboard$"), "gui"),
     (re.compile(r"^/exec(/stream)?$"), "exec"),
     (re.compile(r"^/files/(upload-raw|upload-archive|text-write)$"),

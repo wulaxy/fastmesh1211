@@ -87,7 +87,8 @@ def stale_element(ref: str, reason: str) -> HTTPException:
 def envelope(*, snapshot_id: str | None = None, window=None,
              elements=None, status: str = "observed",
              base_snapshot_id: str | None = None,
-             truncated: bool = False, extra: dict | None = None) -> dict:
+             truncated: bool = False, extra: dict | None = None,
+             extra_diff: dict | None = None) -> dict:
     env = {
         "snapshot_id": snapshot_id or new_snapshot_id(),
         "state_version": _next_version(),
@@ -97,6 +98,8 @@ def envelope(*, snapshot_id: str | None = None, window=None,
         "elements_truncated": truncated,
         "status": status,
     }
+    if extra_diff:
+        env.update(extra_diff)
     if extra:
         env.update(extra)
     return env
@@ -211,3 +214,107 @@ def wait_predicate(after: dict | None, wait_ms: int = 0) -> dict:
                 "observed": detail,
             }
         time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+
+
+# ---------------------------------------------------------- element diff
+# 0.10.45 batch2: observe(since=snapshot_id) returns only changed
+# elements when the baseline is provably continuous (same agent,
+# same window hwnd+pid, same walk params, neither side truncated).
+# Anything else = full elements + reset=true. Identity key is
+# occurrence-indexed (automation_id, control_type, name, depth):
+# a rename is remove+add, never a silent miss. Applying upserts +
+# removed_keys to the baseline element set reproduces the full set
+# exactly (test-enforced against full snapshots).
+
+_SNAP_TTL_SECONDS = 300.0
+_MAX_SNAPS = 64
+_snaps: dict[str, dict] = {}
+
+
+def element_key(el: dict, occurrence: int = 0) -> str:
+    return "|".join([
+        str(el.get("automation_id") or ""),
+        str(el.get("control_type") or ""),
+        str(el.get("name") or ""),
+        str(el.get("depth") or 0),
+        str(occurrence)])
+
+
+def keyed_elements(elements: list[dict]) -> list[dict]:
+    """Attach element_key (occurrence-indexed identity) to copies."""
+    seen: dict[str, int] = {}
+    out = []
+    for el in elements:
+        base = element_key(el)
+        occ = seen.get(base, 0)
+        seen[base] = occ + 1
+        out.append({**el, "element_key": element_key(el, occ)})
+    return out
+
+
+def _comparable(el: dict) -> dict:
+    return {k: v for k, v in el.items()
+            if k not in ("element_ref", "element_key")}
+
+
+def remember_snapshot(snapshot_id: str, window, elements, *,
+                      agent_id=None, truncated: bool = False,
+                      depth: int = 6, max_elements: int = 300) -> None:
+    now = time.time()
+    with _lock:
+        for k in [k for k, v in _snaps.items()
+                  if v["expires"] <= now]:
+            del _snaps[k]
+        while len(_snaps) >= _MAX_SNAPS:
+            _snaps.pop(next(iter(_snaps)))
+        _snaps[snapshot_id] = {
+            "window": dict(window or {}),
+            "elements": keyed_elements(elements),
+            "agent_id": agent_id, "truncated": bool(truncated),
+            "depth": depth, "max_elements": max_elements,
+            "expires": now + _SNAP_TTL_SECONDS}
+
+
+def diff_elements(since: str | None, window, elements, *,
+                  agent_id=None, truncated: bool = False,
+                  depth: int = 6, max_elements: int = 300):
+    """(mode, upserts, removed_keys). mode='delta' only when the
+    baseline is continuous; else 'full' (caller marks reset)."""
+    current = keyed_elements(elements)
+    if not since:
+        return "full", current, []
+    with _lock:
+        base = _snaps.get(since)
+        base = dict(base) if base else None
+    if base is None or base["expires"] <= time.time():
+        return "full", current, []
+    bw, cw = base["window"], dict(window or {})
+    if (base["agent_id"] != agent_id or base["truncated"]
+            or truncated or base["depth"] != depth
+            or base["max_elements"] != max_elements
+            or not bw.get("hwnd") or bw.get("hwnd") != cw.get("hwnd")
+            or bw.get("pid") != cw.get("pid")):
+        return "full", current, []
+    old = {e["element_key"]: e for e in base["elements"]}
+    new = {e["element_key"]: e for e in current}
+    upserts = [e for k, e in new.items()
+               if k not in old
+               or _comparable(old[k]) != _comparable(e)]
+    removed = [k for k in old if k not in new]
+    return "delta", upserts, removed
+
+
+def apply_delta(baseline_elements: list[dict],
+                envelope: dict) -> list[dict]:
+    """Client merge: baseline + delta envelope = full element set.
+    Full/reset envelopes replace the baseline outright."""
+    if envelope.get("diff_mode") != "delta":
+        return list(envelope.get("elements") or [])
+    merged = {e["element_key"]: e
+              for e in keyed_elements(baseline_elements)
+              if "element_key" in e}
+    for k in envelope.get("removed_keys") or []:
+        merged.pop(k, None)
+    for e in envelope.get("elements") or []:
+        merged[e["element_key"]] = e
+    return list(merged.values())

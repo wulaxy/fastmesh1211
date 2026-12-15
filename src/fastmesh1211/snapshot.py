@@ -151,6 +151,8 @@ CAPABILITIES = {
     "element_refs": True,
     "after_predicates": ["visible", "focused", "text_contains"],
     "structured_errors": True,
+    "element_diff": True,
+    "act_sequence": True,
     "slim_responses": True,
 }
 
@@ -174,7 +176,8 @@ def snapshot(request: Request,
              elements_max: int = Query(default=300, ge=1, le=2000),
              detail: str | None = Query(default=None),
              quality: int | None = Query(default=None),
-             max_width: int | None = Query(default=None)):
+             max_width: int | None = Query(default=None),
+             since: str | None = Query(default=None)):
     """Lean one-round-trip snapshot: windows, focus, control
     (epoch), desktop_state, GUI lease, derived activity, agent,
     version, compact system/capabilities, mailbox_unread.
@@ -240,13 +243,32 @@ def snapshot(request: Request,
             "format": "jpeg",
             "base64": base64.b64encode(resp.body).decode("ascii"),
         }
+    full_elements = (elements_payload or {}).get("elements", [])
+    env_window = (elements_payload or {}).get("window") \
+        or out["foreground_window"]
+    trunc = bool((elements_payload or {}).get("truncated"))
+    mode, env_elements, removed = state_mod.diff_elements(
+        since, env_window, full_elements,
+        agent_id=identity.agent_id if identity else None,
+        truncated=trunc, depth=elements_depth,
+        max_elements=elements_max)
+    if "elements" in wanted:
+        state_mod.remember_snapshot(
+            snap_id, env_window, full_elements,
+            agent_id=identity.agent_id if identity else None,
+            truncated=trunc, depth=elements_depth,
+            max_elements=elements_max)
     out["state_envelope"] = state_mod.envelope(
         snapshot_id=snap_id,
-        window=(elements_payload or {}).get("window")
-        or out["foreground_window"],
-        elements=(elements_payload or {}).get("elements", []),
-        truncated=bool((elements_payload or {}).get("truncated")),
+        window=env_window,
+        elements=env_elements,
+        base_snapshot_id=since if mode == "delta" else None,
+        truncated=trunc,
         status="observed",
+        extra_diff={"diff_mode": mode,
+                    "reset": bool(since) and mode == "full",
+                    "removed_keys": removed,
+                    "elements_total": len(full_elements)},
         extra={"control": out["control"],
                "desktop_state": out["desktop_state"],
                "gui_lease": out["gui_lease"],
@@ -263,7 +285,8 @@ def observe(request: Request,
             elements_depth: int = Query(default=6, ge=0, le=12),
             elements_max: int = Query(default=300, ge=1, le=2000),
             quality: int | None = Query(default=None),
-            max_width: int | None = Query(default=None)):
+            max_width: int | None = Query(default=None),
+            since: str | None = Query(default=None)):
     """Unified one-call observe (0.10.44): state envelope +
     windows/focus/control/lease/activity/mailbox_unread +
     foreground elements with element_refs. Screenshot NOT
@@ -278,6 +301,6 @@ def observe(request: Request,
                     include=include, elements_depth=elements_depth,
                     elements_max=elements_max,
                     detail=None if tier == "none" else tier,
-                    quality=quality, max_width=max_width)
+                    quality=quality, max_width=max_width, since=since)
     out.pop("elements", None)  # envelope carries them once
     return out

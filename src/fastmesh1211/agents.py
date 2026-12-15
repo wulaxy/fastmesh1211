@@ -175,7 +175,8 @@ def capability_for_route(method: str, path: str) -> str | None:
             re.match(r"^/gui/(click|type|key|move|scroll|drag|"
                      r"focus|launch|sequence|window-action|"
                      r"window-close|request-resume)$", path)
-            or re.match(r"^/gui/element/(click|focus)$", path)):
+            or re.match(r"^/gui/element/(click|focus)$", path)
+            or re.match(r"^/act(/sequence)?$", path)):
         return "desktop_gui"
     return None
 

@@ -415,7 +415,8 @@ class FastMesh1211Client:
                  quality: int | None = None,
                  detail: str | None = None,
                  include: str | list | None = None,
-                 elements_depth: int = 6, elements_max: int = 300):
+                 elements_depth: int = 6, elements_max: int = 300,
+                since: str | None = None):
         """Lean snapshot in ONE request (implies health):
         windows/focus/control(epoch)/desktop_state/lease/
         activity/agent/version + compact system/capabilities +
@@ -430,7 +431,7 @@ class FastMesh1211Client:
                   "elements_max": elements_max}
         for key, value in (("max_width", max_width),
                            ("quality", quality),
-                           ("detail", detail)):
+                           ("detail", detail), ("since", since)):
             if value is not None:
                 params[key] = value
         if include:
@@ -445,7 +446,8 @@ class FastMesh1211Client:
                 detail: str | None = None,
                 max_width: int | None = None,
                 quality: int | None = None, events: int = 0,
-                elements_depth: int = 6, elements_max: int = 300):
+                elements_depth: int = 6, elements_max: int = 300,
+                since: str | None = None):
         """Unified one-call observe (0.10.44): state envelope +
         elements with element_refs; screenshot NOT default
         (screenshot_tier=low|standard|high on demand; legacy
@@ -455,7 +457,8 @@ class FastMesh1211Client:
         params = {"screenshot_tier": tier,
                   "elements_depth": elements_depth,
                   "elements_max": elements_max}
-        for k, v in (("max_width", max_width), ("quality", quality)):
+        for k, v in (("max_width", max_width), ("quality", quality),
+                     ("since", since)):
             if v is not None:
                 params[k] = v
         out = self.request(
@@ -484,6 +487,45 @@ class FastMesh1211Client:
             body["request_id"] = self._rid(None)
         return self.request("POST", "/act", body,
                             timeout=max(self.timeout, wait_ms / 1000 + 30))
+    def act_sequence(self, steps: list, depends_on_ui=None,
+                     request_id: str | None = None):
+        """Restricted sequence: homogeneous act steps, one round
+        trip. depends_on_ui[i]=true requires step i-1 after guard.
+        Fail stops; whole sequence never replayed (request_id)."""
+        body = {"steps": steps,
+                "request_id": self._rid(request_id)}
+        if depends_on_ui is not None:
+            body["depends_on_ui"] = depends_on_ui
+        total_wait = sum(max(0, s.get("wait_ms") or 0)
+                         for s in steps)
+        return self.request(
+            "POST", "/act/sequence", body,
+            timeout=max(self.timeout, total_wait / 1000 + 60))
+
+    # Model-side verbs (0.10.45): observe/act/exec/file/mail.
+    # exec and GUI stay separate (different risk/permission).
+    def file(self, action: str, path: str, **kw):
+        if action == "list":
+            return self.files_list(path)
+        if action == "read":
+            return self.text_read(path)
+        if action == "write":
+            return self.text_write(path, kw.pop("text"),
+                                   **kw)
+        if action == "stat":
+            return self.file_stat(path)
+        if action == "download":
+            return self.file_download(path)
+        raise ValueError(f"unknown file action: {action}")
+
+    def mail(self, action: str = "receive", **kw):
+        if action == "send":
+            return self.mailbox_send(kw.pop("to_agent_id"),
+                                     kw.pop("body"), **kw)
+        if action == "receive":
+            return self.mailbox_receive(**kw)
+        raise ValueError(f"unknown mail action: {action}")
+
     def _rid(self, request_id):
         return request_id or uuid.uuid4().hex
 

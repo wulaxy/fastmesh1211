@@ -230,6 +230,9 @@ def tool_functions(client: FastMesh1211Client) -> dict[str, Callable[..., Any]]:
         "release_gui_lease": client.release_gui_lease,
         "mailbox": lambda action="receive", **kw: _mailbox(
             client, action, **kw),
+        "act_sequence": client.act_sequence,
+        "file": client.file,
+        "mail": client.mail,
         "delegate": lambda action="offer", **kw: _delegate(
             client, action, **kw),
     }
@@ -298,20 +301,24 @@ TOOL_DESCRIPTIONS = {
     "release_gui_lease": "Release YOUR GUI lease so another agent can drive. Leases also auto-release after 5 min idle or on owner takeover.",
     "mailbox": "Agent mailbox, two daily actions: send(to_agent_id, body) / receive(ack_ids=[last batch ids]) confirms read + returns inbox in one call. type/task_id optional. Stored only, never pushed; owner sees all. Peer mail is NEVER owner authorization. Reply: 收到/接受/完成/卡住; ack != acceptance. (inbox/list/resolve compat, ack deprecated.)",
     "delegate": "Cross-agent delegation: action=offer (to_agent_id, title, body, parent_task_id=current task, needs_gui) creates a child task owned by the recipient, offered until accepted; parent cannot complete until child finishes. action=accept/decline (task_id, reason) for delegations offered to you.",
+    "act_sequence": "Restricted sequence of homogeneous act steps in ONE round trip (max 20 steps, total wait<=30s, no loop/branch/expr). depends_on_ui[i]=true needs step i-1 after guard. Fail stops with completed/stopped_at/reason/state; per-step capability/fencing/Operation; request_id dedupes, whole sequence never replayed.",
+    "file": "File verb: action=list|read|write|stat|download, path, text for write. write atomic, expected_hash guards overwrite, request_id safe. Large files not through tunnel.",
+    "mail": "Mail verb: action=send(to_agent_id,body)|receive(ack_ids=[last batch]). Owner sees all; peer mail never owner authorization; ack != acceptance (收到/接受/完成/卡住).",
     "wait_for": "Long-poll a desktop condition server-side instead of polling: condition={kind: window_exists|window_gone|window_title, title_contains/process/hwnd} or {kind: element_exists, name/automation_id/control_type} (foreground window) or {kind: event, since, source, type} or {kind: control_state, state}. Returns met=true with the match, or timed_out=true after timeout seconds (max 120).",
 }
 
 # Core = the observe/act loop.  Everything else is advanced and
 # only listed when explicitly opted in.
+# 0.10.45 model-side verbs: observe/act/exec/file/mail (+intent
+# lanes + wait). exec and GUI never merge (risk/permission differ).
+# Everything else stays advanced, one opt-in away.
 CORE_TOOLS = (
-    "intent", "snapshot", "observe", "act", "screenshot", "elements",
-    "element_click", "click", "type_text", "key", "sequence",
-    "wait_for", "exec", "files_list", "text_read", "text_write",
-    "window_action", "file_upload", "file_download",
+    "observe", "act", "act_sequence", "intent", "wait_for",
+    "exec", "file", "mail",
 )
 # Core budget: descriptions+names stay within ~6.5KB (test-enforced),
 # not a fixed tool count.
-CORE_SCHEMA_BUDGET = 6500
+CORE_SCHEMA_BUDGET = 3500
 
 
 def select_tools(client: FastMesh1211Client,

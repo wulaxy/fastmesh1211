@@ -11,7 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from . import clipboard, win_input
@@ -1019,3 +1019,186 @@ def act(req: ActRequest):
         status_code=400,
         detail="action must be click, type, key, element_click "
                "or element_focus")
+
+
+class ActSequenceRequest(BaseModel):
+    """Restricted sequence (0.10.45): homogeneous act steps only.
+    No loop/else/arbitrary expressions. A step that depends on a
+    UI change from the previous step (depends_on_ui=true) requires
+    the previous step to carry an after whitelist predicate guard.
+    Fail = stop, report completed/stopped_at/reason/state. The
+    whole sequence is never replayed: request_id dedupes, unknown
+    outcomes enter reconciliation via the Operation layer."""
+    steps: list[ActRequest]
+    request_id: str | None = None
+    depends_on_ui: list[bool] | None = None
+
+
+_SEQ_MAX_STEPS = 20
+_SEQ_MAX_WAIT_MS = 30_000
+_SEQ_ACTIONS = ("click", "type", "key", "element_click",
+                "element_focus")
+
+
+def _validate_act_sequence(req: ActSequenceRequest) -> None:
+    from . import state as state_mod
+    if not req.steps or len(req.steps) > _SEQ_MAX_STEPS:
+        raise HTTPException(status_code=400, detail={
+            "code": "bad_sequence",
+            "message": f"steps must be 1..{_SEQ_MAX_STEPS}",
+            "retryable": False, "reobserve_required": False,
+            "recovery": "split into shorter sequences and "
+                        "re-observe between them"})
+    total_wait = sum(max(0, s.wait_ms or 0) for s in req.steps)
+    if total_wait > _SEQ_MAX_WAIT_MS:
+        raise HTTPException(status_code=400, detail={
+            "code": "bad_sequence",
+            "message": f"total wait_ms {total_wait} exceeds "
+                       f"{_SEQ_MAX_WAIT_MS}",
+            "retryable": False, "reobserve_required": False,
+            "recovery": "reduce wait_ms; observe again instead "
+                        "of waiting longer in one sequence"})
+    deps = req.depends_on_ui or [False] * len(req.steps)
+    if len(deps) != len(req.steps):
+        raise HTTPException(status_code=400, detail={
+            "code": "bad_sequence",
+            "message": "depends_on_ui must align with steps",
+            "retryable": False, "reobserve_required": False,
+            "recovery": "one boolean per step"})
+    for i, step in enumerate(req.steps):
+        if step.action.strip().lower() not in _SEQ_ACTIONS:
+            raise HTTPException(status_code=400, detail={
+                "code": "bad_sequence",
+                "message": f"step {i} action must be one of "
+                           f"{_SEQ_ACTIONS} (homogeneous act "
+                           "steps only, no branches/loops)",
+                "retryable": False, "reobserve_required": False,
+                "recovery": "use act actions only; decide "
+                            "branches yourself between sequences"})
+        state_mod.validate_after(step.after)
+        if i > 0 and deps[i] and not req.steps[i - 1].after:
+            raise HTTPException(status_code=400, detail={
+                "code": "bad_sequence",
+                "message": f"step {i} depends_on_ui but step "
+                           f"{i - 1} has no after guard",
+                "retryable": False, "reobserve_required": True,
+                "recovery": "add an after whitelist predicate "
+                            "(visible/focused/text_contains) to "
+                            "the previous step, or split and "
+                            "re-observe"})
+
+
+@router.post("/act/sequence", dependencies=GATED)
+def act_sequence(req: ActSequenceRequest, request: Request):
+    """Run homogeneous act steps server-side in ONE round trip.
+    Per step: capability + fencing re-checked, own Operation
+    recorded. First failure stops; completed steps are reported,
+    never rolled back or replayed."""
+    _validate_act_sequence(req)
+    record, created = gui_ops.begin(
+        "act_sequence", req.request_id,
+        {"steps": len(req.steps)})
+    if not created:
+        return deduped_response(record)
+    from .protocol import store as protocol_store
+    from .security import identity_from_request
+    identity = identity_from_request(request)
+    agent_id = identity.agent_id if identity else None
+    results = []
+    try:
+        for i, step in enumerate(req.steps):
+            # Per-step capability + fencing (packaging gets no
+            # special treatment).
+            if identity is not None and not identity.has(
+                    "desktop_gui"):
+                raise HTTPException(status_code=403, detail={
+                    "code": "CAPABILITY_DENIED",
+                    "message": "capability not granted: desktop_gui",
+                    "retryable": False,
+                    "reobserve_required": False,
+                    "recovery": "ask the owner to tick desktop_gui "
+                                "on your identity card; do not "
+                                "work around it"})
+            if not fencing_still_valid() or activity.is_locked():
+                code = "USER_TAKEOVER" if activity.is_locked() \
+                    else "GUI_BUSY"
+                out = {"ok": False, "code": code,
+                       "completed": len(results), "stopped_at": i,
+                       "reason": "lease lost or owner takeover "
+                                 "mid-sequence; remaining steps "
+                                 "not executed",
+                       "do_not_retry": True,
+                       "results": results, "state": fresh_state()}
+                gui_ops.finish(req.request_id, "interrupted",
+                               result={"completed": len(results),
+                                       "stopped_at": i})
+                return out
+            started = time.time()
+            try:
+                step_out = act(step)
+            except HTTPException as exc:
+                detail = exc.detail
+                protocol_store.record_execution(
+                    None, kind="gui",
+                    summary=f"act_sequence step {i} "
+                            f"{step.action} rejected",
+                    outcome="rejected", started_at=started,
+                    agent_id=agent_id,
+                    request_id=(f"{req.request_id}:{i}"
+                                if req.request_id else None),
+                    path="/act/sequence", recon=False)
+                out = {"ok": False,
+                       "code": (detail.get("code")
+                                if isinstance(detail, dict)
+                                else "STEP_FAILED"),
+                       "completed": len(results), "stopped_at": i,
+                       "reason": str(detail)[:300],
+                       "results": results, "state": fresh_state()}
+                gui_ops.finish(req.request_id, "failed",
+                               result={"completed": len(results),
+                                       "stopped_at": i})
+                return out
+            effect = (step_out or {}).get("effect")
+            protocol_store.record_execution(
+                None, kind="gui",
+                summary=f"act_sequence step {i} {step.action}",
+                outcome="done", started_at=started,
+                agent_id=agent_id,
+                request_id=(f"{req.request_id}:{i}"
+                            if req.request_id else None),
+                path="/act/sequence",
+                evidence={"effect_status":
+                          "confirmed" if effect == "confirmed"
+                          else "insufficient",
+                          "template": "act_sequence_step",
+                          "source": "after-predicate"
+                          if step.after else "none"})
+            results.append({
+                "index": i, "action": step.action,
+                "executed": (step_out or {}).get("executed", True),
+                "effect": effect})
+            if step.after and effect != "confirmed":
+                out = {"ok": False, "code": "GUARD_NOT_MET",
+                       "completed": len(results), "stopped_at": i,
+                       "reason": "after predicate not confirmed; "
+                                 "sequence stopped before "
+                                 "dependent steps",
+                       "results": results,
+                       "state_envelope": (step_out or {}).get(
+                           "state_envelope"),
+                       "state": fresh_state()}
+                gui_ops.finish(req.request_id, "failed",
+                               result={"completed": len(results),
+                                       "stopped_at": i})
+                return out
+    finally:
+        win_input.release_modifiers()
+    gui_ops.finish(req.request_id, "done",
+                   result={"completed": len(results),
+                           "stopped_at": None})
+    return {"ok": True, "completed": len(results),
+            "stopped_at": None, "results": results,
+            "state": fresh_state(),
+            **({"request_id": req.request_id,
+                "deduplicated": False}
+               if req.request_id else {})}

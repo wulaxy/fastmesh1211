@@ -710,5 +710,18 @@ appears), type (control value contains text), toggle element click
 - `element_ref` 绑定一次观察+窗口+epoch，过期 409 `STALE_ELEMENT`，
   不自动刷新、不用旧坐标；SDK 透明传 epoch。
 - 截图 `detail=low` 640/q50；`roi=x,y,w,h&roi_pad=24` 区域裁剪。
+- `GET /observe?since=<snapshot_id>`：元素差量。基线连续
+  （同 Agent、同窗口 hwnd+pid、同 depth/max、双方未截断）
+  才回 `diff_mode=delta`（envelope.elements=upserts、
+  removed_keys、base_snapshot_id）；否则全量+`reset=true`。
+  元素带 element_key，upserts+removed 合并基线=全量。
+- `POST /act/sequence {steps:[act...],depends_on_ui:[bool],
+  request_id}`：受限序列，≤20 步、总 wait_ms≤30s、无循环/
+  分支/任意表达式；depends_on_ui 步要求前步 after 守卫；
+  失败即停回 completed/stopped_at/reason/state；每步查
+  能力/租约/fencing 并记 Operation；request_id 去重，
+  整条永不重放，未知进待核对。
+- MCP 核心动词：observe/act/act_sequence/intent/wait_for/
+  exec/file/mail；其余 advanced 按需开启。
 - 所有错误带 `code/retryable/reobserve_required/recovery`，
   恢复建议不绕授权。

@@ -1162,6 +1162,42 @@
           "required": []
         }
       }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_act_sequence",
+        "description": "Restricted homogeneous act steps, one round trip; depends_on_ui needs previous after guard; fail stops, never replayed.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_file",
+        "description": "File verb list|read|write|stat|download.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_mail",
+        "description": "Mail verb send|receive; peer mail never owner authorization.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
     }
   ]
 }

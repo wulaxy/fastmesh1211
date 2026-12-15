@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.44"
+    "version": "0.10.45"
   },
   "paths": {
     "/health": {
@@ -1852,6 +1852,22 @@
             }
           },
           {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
             "name": "X-FastMesh-Token",
             "in": "header",
             "required": false,
@@ -1976,6 +1992,22 @@
                 }
               ],
               "title": "Max Width"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
             }
           },
           {
@@ -3309,6 +3341,77 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ActRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/act/sequence": {
+      "post": {
+        "summary": "Act Sequence",
+        "description": "Run homogeneous act steps server-side in ONE round trip.\nPer step: capability + fencing re-checked, own Operation\nrecorded. First failure stops; completed steps are reported,\nnever rolled back or replayed.",
+        "operationId": "act_sequence_act_sequence_post",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActSequenceRequest"
               }
             }
           }
@@ -7072,6 +7175,48 @@
         ],
         "title": "ActRequest",
         "description": "Unified act (0.10.44): one verb, envelope back."
+      },
+      "ActSequenceRequest": {
+        "properties": {
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ActRequest"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "depends_on_ui": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "boolean"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depends On Ui"
+          }
+        },
+        "type": "object",
+        "required": [
+          "steps"
+        ],
+        "title": "ActSequenceRequest",
+        "description": "Restricted sequence (0.10.45): homogeneous act steps only.\nNo loop/else/arbitrary expressions. A step that depends on a\nUI change from the previous step (depends_on_ui=true) requires\nthe previous step to carry an after whitelist predicate guard.\nFail = stop, report completed/stopped_at/reason/state. The\nwhole sequence is never replayed: request_id dedupes, unknown\noutcomes enter reconciliation via the Operation layer."
       },
       "ConfirmationCreate": {
         "properties": {

@@ -195,10 +195,12 @@ def test_mcp_core_grouping():
     core = mcp_server.select_tools(FakeClient(), "core")
     assert set(core) == set(mcp_server.CORE_TOOLS)
     assert mcp_server.tool_list_size("core") <= mcp_server.CORE_SCHEMA_BUDGET
-    for name in ("click", "type_text", "key", "sequence"):
-        assert name in core  # closed-loop single steps stay core
+    # 0.10.45: act verb subsumes click/type/key in core.
+    for name in ("observe", "act", "act_sequence", "exec",
+                 "file", "mail"):
+        assert name in core
     advanced = mcp_server.select_tools(FakeClient(), "advanced")
-    assert "adapters" in advanced and "snapshot" not in advanced
+    assert "adapters" in advanced and "observe" not in advanced
     all_tools = mcp_server.select_tools(FakeClient(), "all")
     assert len(all_tools) == len(core) + len(advanced)
     # Advanced truly absent from the default list = real token saving.

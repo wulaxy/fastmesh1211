@@ -118,3 +118,5 @@ not default (tier low/standard/high). `act(action, element_ref=…,
 after={kind:visible|focused|text_contains}, wait_ms=…)` returns
 executed/effect+envelope — no re-observe. Stale ref: re-observe,
 never old coordinates. Errors carry retryable/reobserve/recovery.
+
+0.10.45: observe(since=snapshot_id) delta or full+reset; act_sequence homogeneous steps, depends_on_ui needs prev after guard, fail-stop never replay; MCP core verbs observe/act/act_sequence/intent/wait_for/exec/file/mail.

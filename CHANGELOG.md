@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.45 - 2026-12-15
+
+- 效率第二批：元素差量 `observe?since=<snapshot_id>` 基线
+  连续（同 Agent/窗口/参数、未截断）才回 delta
+  （upserts+removed_keys），否则全量+reset 标记，合并与
+  全量快照逐项一致；受限序列 `POST /act/sequence`
+  同构 act 步（≤20 步、总等待≤30s、无循环分支表达式），
+  depends_on_ui 步要求前步 after 白名单守卫，失败即停回
+  completed/stopped_at/reason/state，每步查能力/租约并记
+  Operation，request_id 去重整条不重放；MCP 核心收敛
+  动词 observe/act/act_sequence/intent/wait_for/exec/file/
+  mail（19→8 工具，描述 6114→2092 字节），exec 与 GUI
+  不合并。顺修 /act 此前绕过 Operation 与能力准入。
+
 ## 0.10.44 - 2026-12-15
 
 - 效率第一批五项：统一 state envelope（snapshot_id/

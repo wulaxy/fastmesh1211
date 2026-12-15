@@ -53,3 +53,5 @@ writing under another agent's task = 403 TASK_NOT_OWNED.
 ## 0.10.44
 Observe once (envelope+element_refs, screenshot on demand),
 act by element_ref with after-predicate; stale ref = re-observe.
+
+0.10.45: observe(since=snapshot_id) delta or full+reset; act_sequence homogeneous steps, depends_on_ui needs prev after guard, fail-stop never replay; MCP core verbs observe/act/act_sequence/intent/wait_for/exec/file/mail.
