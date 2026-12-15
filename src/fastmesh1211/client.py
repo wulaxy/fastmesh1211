@@ -525,6 +525,17 @@ class FastMesh1211Client:
     def clipboard_get(self): return self.request("GET", "/gui/clipboard", timeout=min(self.timeout, 30))
     def clipboard_set(self, text: str, expected_epoch: int | None = None):
         return self.request("POST", "/gui/clipboard", {"text": text, "expected_epoch": expected_epoch})
+    def virtual_clipboard_get(self):
+        """Own per-agent virtual clipboard (never owner's)."""
+        return self.request("GET", "/clipboard/virtual", timeout=min(self.timeout, 30))
+    def virtual_clipboard_set(self, text: str):
+        return self.request("POST", "/clipboard/virtual", {"text": text})
+    def virtual_clipboard_clear(self):
+        return self.request("DELETE", "/clipboard/virtual")
+    def virtual_clipboard_paste(self, expected_epoch: int | None = None):
+        """Paste own virtual text into focused window; owner
+        system clipboard restored after the temporary swap."""
+        return self.request("POST", "/clipboard/virtual/paste", {"expected_epoch": expected_epoch})
     def exec(self, program: str, args: list[str] | None = None, cwd: str | None = None, timeout: int = 300, detached: bool = False, request_id: str | None = None, wait_seconds: float = 0.0):
         """request_id: safe-retry idempotency key.  wait_seconds:
         wait inline for completion (one round trip for fast cmds)."""

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.42"
+    "version": "0.10.43"
   },
   "paths": {
     "/health": {
@@ -5949,6 +5949,263 @@
         }
       }
     },
+    "/clipboard/virtual": {
+      "get": {
+        "summary": "Virtual Get",
+        "operationId": "virtual_get_clipboard_virtual_get",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Virtual Set",
+        "operationId": "virtual_set_clipboard_virtual_post",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VirtualSet"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Virtual Clear",
+        "operationId": "virtual_clear_clipboard_virtual_delete",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/clipboard/virtual/paste": {
+      "post": {
+        "summary": "Virtual Paste",
+        "description": "Type own virtual text into the focused window via a\ntemporary system-clipboard swap; owner's clipboard is\nrestored by type_via_clipboard. Needs desktop_gui too.\nGATED = auth + GUI serial + takeover lock, same as /gui/*.",
+        "operationId": "virtual_paste_clipboard_virtual_paste_post",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VirtualPaste"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/events/ingest": {
       "post": {
         "summary": "Ingest Event",
@@ -7744,6 +8001,35 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VirtualPaste": {
+        "properties": {
+          "expected_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Epoch"
+          }
+        },
+        "type": "object",
+        "title": "VirtualPaste"
+      },
+      "VirtualSet": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 131073,
+            "title": "Text",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "VirtualSet"
       },
       "WaitRequest": {
         "properties": {

@@ -1001,9 +1001,18 @@ def _do_copy_reply(params: dict, cap: dict, ctx: dict):
         "source": "clipboard", "freshness": "just_observed",
         "diff": structured_diff(before, after),
     }
+    virtual_stored = False
+    if copied and ctx.get("agent_id"):
+        try:
+            from .vclipboard import store as _vc
+            _vc.set(ctx["agent_id"], copied)
+            virtual_stored = True
+        except Exception:
+            virtual_stored = False
     return {"window": window, "button": info, "method": method,
             "text": copied, "chars": len(copied or ""),
             "clipboard_restored": restored,
+            "virtual_clipboard_stored": virtual_stored,
             "restore_note": restore_note}, evidence
 
 
@@ -1365,7 +1374,8 @@ def run_intent(req: IntentRequest, request: Request):
                     "真实状态，再 POST /protocol/operations/"
                     f"{pending['id']}/reconcile "
                     "{action: confirm|void}；其他操作不受影响。"})
-    ctx = {"task_id": task_id, "confirmation_approved": False}
+    ctx = {"task_id": task_id, "confirmation_approved": False,
+           "agent_id": agent_id}
     confirmation = None
     if req.confirmation_id or lane == "L3":
         try:

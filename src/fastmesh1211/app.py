@@ -27,6 +27,7 @@ from .snapshot import router as snapshot_router
 from .system import router as system_router
 from .tasks import router as tasks_router
 from .uia import router as uia_router
+from .vclipboard import router as vclipboard_router
 from .waitcond import router as wait_router
 
 # Responses that must not be gzip-buffered: the NDJSON stream (would
@@ -184,6 +185,7 @@ def create_app() -> FastAPI:
     app.include_router(protocol_router)
     app.include_router(intent_router)
     app.include_router(mailbox_router)
+    app.include_router(vclipboard_router)
     app.include_router(make_events_router())
     app.include_router(make_adapters_router())
     return app

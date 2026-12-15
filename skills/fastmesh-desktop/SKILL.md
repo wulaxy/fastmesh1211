@@ -47,3 +47,5 @@ writing under another agent's task = 403 TASK_NOT_OWNED.
 - Bubble names the operating agent by its current display
   name (panel rename applies live). GUI work needs the
   desktop_gui capability on your identity card.
+
+虚拟剪贴板：优先用自己的 `/clipboard/virtual`（SDK virtual_clipboard_*），不碰主人系统剪贴板；paste 临时借用后恢复。copy_reply 自动存入自己的虚拟槽。

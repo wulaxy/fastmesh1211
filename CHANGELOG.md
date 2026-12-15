@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.43 - 2026-12-15
+
+- 每 Agent 独立虚拟剪贴板：服务端文本槽，各读/写/清自己的，
+  不碰主人系统剪贴板、互不打架。`GET/POST/DELETE
+  /clipboard/virtual`，`POST /clipboard/virtual/paste` 临时借
+  系统剪贴板粘贴后恢复主人内容。持久化、128k 字上限、
+  clipboard 能力门禁（paste 还需 desktop_gui）。copy_reply
+  捕获后存入自己的虚拟槽并恢复主人剪贴板。面板 Agent 行
+  显示打码预览与字数、可清空，全文不进面板。SDK/MCP/skills
+  同步，优先用虚拟剪贴板。
+
 ## 0.10.42 - 2026-12-15
 
 - 信箱最小集（设计 §17）：日常只剩 send/receive 两动作。

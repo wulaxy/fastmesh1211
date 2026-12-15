@@ -38,3 +38,5 @@ claimed_actor_id 自报标识，只作追溯不作授权），自己的写操作
 子任务归承接 Agent、offered 待接受，拒绝附理由，父任务等子
 任务收尾。身份卡（显示名/能力勾选/到期/IP 绑定）只能主人在
 面板改；没勾的能力执行前 403，不要换接口绕过。
+
+虚拟剪贴板：优先用自己的 `/clipboard/virtual`（SDK virtual_clipboard_*），不碰主人系统剪贴板；paste 临时借用后恢复。copy_reply 自动存入自己的虚拟槽。

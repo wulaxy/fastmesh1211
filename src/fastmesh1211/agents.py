@@ -162,7 +162,7 @@ def capability_for_route(method: str, path: str) -> str | None:
         return "exec"
     if path.startswith("/events/adapters/") and method == "POST":
         return "agent_admin"
-    if path == "/gui/clipboard":
+    if path == "/gui/clipboard" or path.startswith("/clipboard/virtual"):
         return "clipboard"
     if method == "GET" and path in (
             "/files/download", "/files/download-archive",

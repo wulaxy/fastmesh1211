@@ -481,7 +481,20 @@ class PanelApi:
                 t.get("active") for t in row.get("tokens", []))
         summary["legacy"]["token_copyable"] = bool(
             summary["legacy"].get("copyable") or settings.token)
+        # Virtual clipboard: redacted preview only, full text
+        # never crosses this bridge.
+        from .vclipboard import VirtualClipboardStore
+        vc = VirtualClipboardStore(data_dir=settings.data_dir)
+        for row in summary["agents"]:
+            row["virtual_clipboard"] = vc.preview(row["agent_id"])
+        summary["legacy"]["virtual_clipboard"] = vc.preview("legacy")
         return {"ok": True, **summary}
+
+    def clear_virtual_clipboard(self, agent_id: str) -> dict:
+        from .vclipboard import VirtualClipboardStore
+        VirtualClipboardStore(
+            data_dir=settings.data_dir).clear(str(agent_id))
+        return {"ok": True, **self.get_agents()}
 
     def create_agent(self, agent_id: str, display_name: str,
                      tier: str = "operate",
@@ -1929,6 +1942,9 @@ function agentRow(a,isLegacy){
   toks?'Token '+toks:''].filter(Boolean).join(' · ');
  const needReset=!a.revoked&&a.enabled!==false&&!a.token_copyable&&
   (isLegacy||a.has_active_token);
+ const vc=a.virtual_clipboard||{};
+ const vcLine=vc.chars?'<div class="agent-line2">虚拟剪贴板 '+vc.chars+' 字：'+esc(vc.preview||'')+(vc.preview_truncated?'…':'')+
+  ' <button class="btn ghost small" onclick="clearVClip(\''+(isLegacy?'legacy':a.agent_id)+'\')">清空</button></div>':'';
  const warn=needReset
   ?'<div class="agent-line2"><span class="warn">这份 Token 还不能复制：先重置一次，之后可复制。</span></div>':'';
  return '<div class="agent"><div class="agent-line1">'+
@@ -1936,7 +1952,7 @@ function agentRow(a,isLegacy){
   esc(isLegacy?'#b45309':(a.color||'#64748b'))+'"></span>'+
   '<span class="name">'+esc(name)+'</span>'+tierChip+
   '<span class="spacer"></span>'+agentButtons(a,isLegacy)+'</div>'+
-  '<div class="agent-line2">'+esc(line2)+'</div>'+warn+
+  '<div class="agent-line2">'+esc(line2)+'</div>'+vcLine+warn+
   (isLegacy?legacyCard(a):identityCard(a))+'</div>';}
 function legacyCard(a){
  if(a.revoked)return'<div class="agent-line2">已吊销，不再接受旧 Token。</div>';
@@ -1976,6 +1992,9 @@ function renderAgents(r){
  if(!el||!r)return;
  el.innerHTML=(r.agents||[]).map(a=>agentRow(a,false)).join('')
   +agentRow(r.legacy||{},true);}
+async function clearVClip(id){
+ const r=await api().clear_virtual_clipboard(id);
+ if(r.ok){renderAgents(r);toast('虚拟剪贴板已清空');}}
 async function loadAgents(){
  try{renderAgents(await api().get_agents());}catch(e){}}
 async function showTokenOnce(token){

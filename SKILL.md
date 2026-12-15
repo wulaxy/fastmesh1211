@@ -109,3 +109,5 @@ re-probe; no watchdogs/firewall unless asked. 401/403 =
 token/allowlist: stop, tell user, never guess tokens/scan.
 Locked/elevated foreground refusing input: ask user to
 unlock/minimise. Details: docs/agent-details.md.
+
+虚拟剪贴板：优先用自己的 `/clipboard/virtual`（SDK virtual_clipboard_*），不碰主人系统剪贴板；paste 临时借用后恢复。copy_reply 自动存入自己的虚拟槽。

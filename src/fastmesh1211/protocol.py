@@ -255,6 +255,8 @@ _OP_TITLES = [
     ("/gui/window-action", "窗口操作"),
     ("/gui/element/click", "点击元素"),
     ("/gui/element/focus", "聚焦元素"),
+    ("/clipboard/virtual/paste", "粘贴虚拟剪贴板"),
+    ("/clipboard/virtual", "虚拟剪贴板"),
     ("/gui/clipboard", "写剪贴板"),
     ("/gui/request-resume", "申请恢复操作"),
     ("/system/process-kill", "结束进程"),

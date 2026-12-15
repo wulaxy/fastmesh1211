@@ -1094,6 +1094,58 @@
           ]
         }
       }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_virtual_clipboard_get",
+        "description": "Read your per-agent virtual clipboard.",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_virtual_clipboard_set",
+        "description": "Write your virtual clipboard.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_virtual_clipboard_clear",
+        "description": "Clear your virtual clipboard.",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "fastmesh1211_virtual_clipboard_paste",
+        "description": "Paste your virtual clipboard into focused window.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "expected_epoch": {
+              "type": "integer"
+            }
+          }
+        }
+      }
     }
   ]
 }

@@ -460,6 +460,12 @@ when no capability fits — neither needs registration.
 - `POST /gui/scroll` `{x,y,amount,horizontal}` · `POST /gui/drag` `{x1,y1,x2,y2,duration,button}`
 - `POST /gui/type` `{text}` · `POST /gui/key` `{key}` or `{keys:[...]}`
 - `GET /gui/clipboard` · `POST /gui/clipboard` `{text}` (logs length only)
+- Virtual clipboard (0.10.43, per-agent, prefer this): `GET /clipboard/virtual`
+  own slot · `POST /clipboard/virtual` `{text}` · `DELETE /clipboard/virtual`
+  · `POST /clipboard/virtual/paste` `{expected_epoch?}` types own virtual
+  text via temporary system swap, owner clipboard restored. Isolated per
+  agent, persistent, 128k char limit, `clipboard` capability (paste also
+  `desktop_gui`). copy_reply stores into caller's virtual slot too.
 - `POST /gui/launch` `{program,args,wait_title_contains,timeout,
   request_id?}` — `request_id` makes retries safe: same id+payload
   returns the original launch record (`deduplicated: true`, status
