@@ -607,12 +607,24 @@ class PanelApi:
             "START-HERE.md": "agentkit/START-HERE.md",
             "CONNECT.md": "agentkit/CONNECT.md",
             "install.py": "agentkit/install.py",
-            "manifest.json": "agentkit/manifest.json",
-        }
+                    }
         desktop = Path.home() / "Desktop"
         out = desktop / "FastMesh-AgentKit.zip"
         try:
             with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+                # Manifest version always matches this service build;
+                # a static file in the repo lags behind releases.
+                import json as _json
+                manifest = {"name": "FastMesh-AgentKit",
+                            "version": __version__,
+                            "min_service_version": __version__,
+                            "skills": ["fastmesh-setup",
+                                       "fastmesh-desktop",
+                                       "fastmesh-host-io"],
+                            "mcp_core_budget_bytes": 6500}
+                z.writestr("FastMesh-AgentKit/manifest.json",
+                           _json.dumps(manifest, ensure_ascii=False,
+                                       indent=1) + "\n")
                 for arc, rel in files.items():
                     for root in roots:
                         src = root / rel

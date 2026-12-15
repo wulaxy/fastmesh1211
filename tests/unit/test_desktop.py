@@ -403,6 +403,14 @@ def test_export_agentkit_is_secret_free(tmp_path, monkeypatch):
     assert not any(n.endswith(("connection.json", ".env", "token.txt"))
                    for n in names)
     assert b"X-FastMesh-Token" not in blob
+    import json
+
+    from fastmesh1211 import __version__
+
+    with zipfile.ZipFile(result["path"]) as z:
+        manifest = json.loads(z.read("FastMesh-AgentKit/manifest.json"))
+    assert manifest["version"] == __version__
+    assert manifest["min_service_version"] == __version__
     assert any(n.endswith("CONNECT.md") for n in names)
     assert any("/skills/" in n for n in names)
     assert "kit-config" not in desktop.PANEL_HTML
