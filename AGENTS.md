@@ -6,7 +6,7 @@
 - 看屏幕、点按钮、打字、窗口、被主人抢鼠标 → `skills/fastmesh-desktop/SKILL.md`
 - 执行命令、读写文件、传文件、进程 → `skills/fastmesh-host-io/SKILL.md`
 
-共同纪律（0.10.38 仪式削减）：直接表达意图动手，不用登记。
+共同纪律（0.10.38 仪式削减 + 0.10.39 效率）：直接表达意图动手，不用登记。观察一趟：snapshot 成功即探活（不连环 health），`observe`/include=elements,screenshot 一次拿全，截图标准档 960/q60、看不清才 detail=high；timeline/stats/snapshot 默认瘦身、detail=1/include 按需取全；信箱未读搭载 snapshot/响应头；写响应 slim result，活动服务端推导不自报。
 每个受控写操作服务端执行前自动建 Operation（身份+身份卡能力
 准入）；小操作优先意图车道（`intent` 工具）L1/L2 都不需任务，
 提交/支付/删除/发送升级 L3 主人面板确认绑定精确参数，通用

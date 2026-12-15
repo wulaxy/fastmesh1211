@@ -31,7 +31,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("key"); p.add_argument("keys", nargs="+")
     p = sub.add_parser("launch"); p.add_argument("program"); p.add_argument("--wait-title"); p.add_argument("--timeout", type=float, default=15)
     p = sub.add_parser("screenshot"); p.add_argument("output")
-    p.add_argument("--format", default="jpeg"); p.add_argument("--quality", type=int, default=80)
+    p.add_argument("--format", default="jpeg"); p.add_argument("--quality", type=int)
+    p.add_argument("--detail", choices=["standard", "high"])
     p.add_argument("--max-width", type=int); p.add_argument("--monitor", type=int, default=1)
     p = sub.add_parser("exec"); p.add_argument("program"); p.add_argument("args", nargs="*")
     p.add_argument("--stream", action="store_true", help="stream output live (NDJSON events)")
@@ -70,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "launch":
             _print(client.launch(args.program, wait_title_contains=args.wait_title, timeout=args.timeout))
         elif args.command == "screenshot":
-            data = client.screenshot(format=args.format, quality=args.quality, max_width=args.max_width, monitor=args.monitor)
+            data = client.screenshot(format=args.format, detail=args.detail, quality=args.quality, max_width=args.max_width, monitor=args.monitor)
             Path(args.output).write_bytes(data)
             print(f"saved {args.output} ({len(data)} bytes)")
         elif args.command == "exec":

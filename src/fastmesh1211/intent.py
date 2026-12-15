@@ -50,7 +50,12 @@ from .activity import manager as activity
 from .activity import user_takeover_error
 from .core import logger, settings
 from .lifecycle import gui_serial
-from .protocol import intent_from_headers, sanitize_text
+from .protocol import (
+    intent_from_headers,
+    sanitize_text,
+    slim_result,
+    wants_detail,
+)
 from .protocol import store as protocol_store
 from .security import identity_from_request, require_token
 from .windows import enum_windows
@@ -1445,6 +1450,10 @@ def run_intent(req: IntentRequest, request: Request):
         "agent": identity.public() if identity else None,
         "protocol_task_id": ex.get("task_id"),
         "execution_id": ex["id"],
-        "result_dimensions": ex["result"],
+        # Slim by default (0.10.39); ?detail=1 or
+        # X-FastMesh-Detail: full returns all dimensions.
+        "result_dimensions": (ex["result"]
+                              if wants_detail(request)
+                              else slim_result(ex)),
         "state": _fresh_state(),
     }

@@ -8,9 +8,11 @@ from fastmesh1211.client import FastMesh1211Client
 
 def main() -> None:
     client = FastMesh1211Client()  # reads FASTMESH1211_URL / _TOKEN
-    print("health:", client.health())
-    print("agent:", client.agent_me()["agent"])
-    state = client.state()
+    # One lean snapshot implies health; no health+snapshot chain.
+    snap = client.snapshot()
+    print("agent:", snap["agent"], "mailbox_unread:",
+          snap["mailbox_unread"])
+    state = snap["desktop_state"]
     print("desktop:", state["state"],
           "foreground:", state["foreground_window"]["title"])
     for window in client.windows()["windows"]:

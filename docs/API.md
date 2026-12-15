@@ -188,18 +188,21 @@ at every exploratory step; no extra ceremony.
 - `GET /system/processes?limit=&name_contains=` → pid/name/create_time
 - `POST /system/process-kill` `{pid, create_time}` → kill only when
   both match (PID reuse → `409`); never kill by name
-- `GET /snapshot?events=5&include=elements,screenshot&max_width=1280`
-  → one-request desktop snapshot: lean system summary, visible
-  windows, control state (with `epoch`), `desktop_state`
-  (normal/locked/secure-desktop; folded in from the removed
-  the old gui/state route), foreground window, cursor, monitors, recent
-  software-event summary, `capabilities` (version feature
-  flags), your `agent` identity and the `gui_lease` holder. `include=elements` adds the foreground window's lean UIA
-  tree (`elements_depth`/`elements_max` bound it),
-  `include=screenshot` (or legacy `screenshot=1`) embeds a small
-  JPEG as base64 — screenshot+windows+elements+epoch in ONE round
-  trip. Default stays lean. Prefer this over chaining `/system` +
-  `/gui/windows` + `/gui/control-state` + `/events`.
+- `GET /snapshot` → lean one-request snapshot (implies
+  health; do not chain `/health` + snapshot): windows, focus,
+  control state (epoch), `desktop_state`, cursor, compact
+  system summary (no disks/top_processes), compact
+  `capabilities` (snapshot_include + intent lanes/capabilities),
+  `agent`, `gui_lease`, derived `activity`, `mailbox_unread`,
+  version. On demand: `include=elements,screenshot` (one-call
+  observe; embedded screenshot is standard tier 960px q60,
+  `detail=high` or explicit `max_width`/`quality` upgrades),
+  `include=system_detail` (disks + top_processes),
+  `include=capabilities` (full flag dict),
+  `include=monitors`, `events=N` (default 0; `events` key kept
+  with empty recent list). Authenticated responses also carry
+  `X-FastMesh-Mailbox-Unread`. JSON gzips from 512B;
+  screenshot/download/stream paths never double-gzipped.
 - `POST /wait` `{condition, timeout}` → long-poll a desktop
   condition server-side instead of polling round trips. Kinds:
   `window_exists` / `window_gone` / `window_title`
@@ -209,7 +212,7 @@ at every exploratory step; no extra ceremony.
   Returns `{met, timed_out, waited_ms, window|element|events|control,
   state}`; timeout ≤120s.
 
-## Operation protocol (Operation / Task / Evidence) — 0.10.38
+## Operation protocol (Operation / Task / Evidence) — 0.10.38, slim responses 0.10.39
 
 Ceremony reduction (design §15): **Operation automation, Task
 on-demand explicit, completion needs evidence.** No Session, no
@@ -235,8 +238,12 @@ bubble; absent = no penalty, never affects admission.
 
 **Results.** Write responses carry `operation_id` (+
 `execution_id`, same id), `protocol_task_id` (null when
-taskless) and `result: {transport, execution, verification,
-verification_category, goal, task, operation}`. HTTP 200 only
+taskless), `mailbox_unread`, and slim `result: {status,
+verification_category, needs_reconciliation, operation_id}`
+(0.10.39). Full dimensions `{transport, execution,
+verification, verification_category, goal, task, operation}`
++ evidence stay in the Operation record and return inline
+with `?detail=1` or header `X-FastMesh-Detail: full`. HTTP 200 only
 proves transport; nonzero exec exit is `execution: "failed"`.
 Verification splits **operation success** from **goal success**
 (`goal: "not_assessed"` until an explicit Task completion):
@@ -272,21 +279,31 @@ authorization semantics.
 - `POST /protocol/operations/{id}/reconcile` `{action, note?}`
 - `GET /protocol/activity` → derived activity (current + per agent)
 - `GET /protocol/sessions?limit=` → auto-grouped sessions
-- `POST /protocol/tasks` `{title, activity_note?, requires_gui?}`
+- `POST /protocol/tasks` `{title, requires_gui?}`
   → explicit Task (optional)
 - `GET /protocol/tasks?limit=` / `GET /protocol/tasks/{id}`
-- `PATCH /protocol/tasks/{task_id}` `{status?, activity_note?, title?}`
+- `PATCH /protocol/tasks/{task_id}` `{status?, title?}`
+  (`activity_note` accepted for compatibility but DEPRECATED:
+  activity is derived from operations; response flags it)
 - `POST /protocol/tasks/{task_id}/update` same as PATCH
 - `POST /protocol/tasks/{task_id}/complete` (409 if children
   open or reconciliation pending)
 - `POST /protocol/tasks/{task_id}/cancel`
 - `POST /protocol/tasks/{task_id}/reconcile` (compat, task-scoped)
-- `GET /timeline?limit=` → operations + sessions + activity + stats
+- `GET /timeline?limit=20` → slim summary rows (id, agent/
+  display, kind/title, status, verification_category,
+  `needs_reconciliation` only when true, timestamps, task/
+  intent when present) + session summaries (no
+  operation_ids) + activity + stats totals; `detail=1` =
+  full old payload (executions + operations with evidence,
+  sessions with operation_ids, full stats). Panel reads the
+  store directly, always full.
 - `GET /protocol/tree?limit=` → task tree (nested children)
-- `GET /protocol/stats` → trusted server-derived counts
-  (operations, taskless operations, failed, unconfirmed,
-  pending reconciliation, insufficient verification; no
-  self-reported metrics, no scoring)
+- `GET /protocol/stats` → trusted server-derived counts,
+  slim totals + compact per-agent by default; `detail=1`
+  adds per_task/instances (no self-reported metrics/scoring).
+  `GET /protocol/sessions` likewise summary rows by default,
+  `detail=1` adds operation_ids.
 
 **Subtasks & delegation.** `POST /protocol/tasks` accepts
 `parent_task_id`, `claimed_actor_id`, `delegation_note`.
@@ -335,7 +352,9 @@ risk/verification only.
   only** (no HTTP approve route). `POST /intent/confirmations
   {intent, params}` needs no Task; wrong explicit task_id → 404.
 
-- `GET /intent/capabilities` → registry
+- `GET /intent/capabilities` → registry (on demand only;
+  snapshot compact capabilities already list lanes — not in
+  the default flow)
 - `POST /intent` `{intent, params, confirmation_id?,
   intent_text?}` → `{lane, operation, operation_id, result,
   evidence, result_dimensions, protocol_task_id}`
@@ -405,11 +424,14 @@ when no capability fits — neither needs registration.
 
 ## Screenshot
 
-- `POST /screenshot?format=jpeg|png&quality=&max_width=&monitor=&x=&y=&width=&height=`
-  Default is JPEG quality 80 at full resolution (PNG full-screen is
-  ~5x larger; ask for `format=png` explicitly when you need it).
-  `monitor=0` is all monitors combined, `1` is primary (default).
-  Crop parameters must be supplied together.
+- `POST /screenshot?format=jpeg|png&detail=&quality=&max_width=&monitor=&x=&y=&width=&height=`
+  Dual tier (0.10.39): standard default max_width=960,
+  quality=60; `detail=high` = full resolution quality=85;
+  explicit `quality`/`max_width` always win over the tier.
+  Crop is unchanged (no default resize/quality change on a
+  cropped region; crop params together). `monitor=0` all
+  combined, `1` primary. Snapshot-embedded screenshot uses
+  the same tiers.
 
 ## GUI
 
@@ -631,7 +653,7 @@ fastmesh1211-client agents        # presence facts + lease holder
 fastmesh1211-client release-gui-lease
 fastmesh1211-client windows
 fastmesh1211-client focus --process notepad.exe
-fastmesh1211-client screenshot shot.jpg --max-width 1280
+fastmesh1211-client screenshot shot.jpg  # standard tier; --detail high upgrades
 fastmesh1211-client launch notepad.exe --wait-title Notepad
 fastmesh1211-client elements --process notepad.exe
 fastmesh1211-client element-click --title Calculator --name 7

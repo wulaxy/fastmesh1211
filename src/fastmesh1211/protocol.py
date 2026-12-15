@@ -142,6 +142,104 @@ def verification_category(outcome: str, evidence: dict | None) -> str:
     return "unknown"
 
 
+def slim_result(ex: dict) -> dict:
+    """Default write-response result (0.10.39): the four
+    dimensions collapse to what steers the next step. Full
+    dimensions + evidence stay in the Operation record
+    (GET /protocol/operations/{id}) and return inline with
+    ?detail=1 or header X-FastMesh-Detail: full."""
+    return {
+        "status": ex.get("status") or ex.get("outcome"),
+        "verification_category": ex.get("verification_category"),
+        "needs_reconciliation": (
+            (ex.get("reconciliation") or {}).get("state")
+            == "needed"),
+        "operation_id": ex.get("id"),
+    }
+
+
+def wants_detail(scope_or_request) -> bool:
+    """?detail=1 or X-FastMesh-Detail: full (ASGI scope or
+    FastAPI Request)."""
+    try:
+        headers = scope_or_request.headers
+        if str(headers.get("x-fastmesh-detail", "")).lower() \
+                in ("full", "1", "true"):
+            return True
+        params = scope_or_request.query_params
+        return str(params.get("detail", "")).lower() in (
+            "1", "true", "full")
+    except AttributeError:
+        pass
+    scope = scope_or_request or {}
+    hdrs = {k.decode("latin-1").lower(): v.decode("latin-1")
+            for k, v in scope.get("headers", [])}
+    if hdrs.get("x-fastmesh-detail", "").lower() in (
+            "full", "1", "true"):
+        return True
+    return _query_param(scope, "detail") in ("1", "true", "full")
+
+
+def timeline_summary_row(row: dict) -> dict:
+    """One slim timeline row (0.10.39): who/what/status/
+    verification, needs_reconciliation prominent, timestamps,
+    task + intent only when present. Full evidence by
+    operation id."""
+    out = {
+        "id": row.get("id"),
+        "agent_id": row.get("agent_id")
+        or row.get("owner_agent_id"),
+        "display_name": row.get("owner_display_name"),
+        "kind": row.get("kind"),
+        "title": row.get("title"),
+        "status": row.get("status") or row.get("outcome"),
+        "verification_category":
+            row.get("verification_category"),
+        "started_at": int(row["started_at"])
+        if row.get("started_at") else None,
+    }
+    # Prominent when true; absent means false (keeps 20-row
+    # payload near 4KB).
+    if (row.get("reconciliation") or {}).get("state") == "needed":
+        out["needs_reconciliation"] = True
+    if row.get("duration_ms"):
+        out["duration_ms"] = row["duration_ms"]
+    if row.get("task_id"):
+        out["task_id"] = row["task_id"]
+        if row.get("task_title"):
+            out["task_title"] = row["task_title"]
+    if row.get("intent"):
+        out["intent"] = row["intent"]
+    return out
+
+
+def session_summary_row(row: dict) -> dict:
+    """Session summary without operation_ids (display grouping
+    only; ids via ?detail=1 or operations?session_id=)."""
+    keys = ("session_id", "is_task", "label", "agent_id",
+            "display_name", "operation_count",
+            "last_activity_at", "intent",
+            "pending_reconciliation")
+    return {k: row.get(k) for k in keys
+            if k == "is_task" or row.get(k) not in (None, "")}
+
+
+def stats_summary(stats: dict, per_agent: bool = True) -> dict:
+    """Slim stats: totals (+ compact per-agent counts).
+    per_task and instance lists are detail=1 only."""
+    out = {"source": stats.get("source"),
+           "totals": stats.get("totals")}
+    if per_agent:
+        keys = ("agent_id", "display_name", "executions",
+                "failed", "unconfirmed",
+                "pending_reconciliation", "screenshots",
+                "open_tasks")
+        out["per_agent"] = [
+            {k: row.get(k) for k in keys}
+            for row in stats.get("per_agent", [])]
+    return out
+
+
 _OP_TITLES = [
     ("/exec/stream", "执行命令（流式）"), ("/exec", "执行命令"),
     ("/files/text-write", "写入文本文件"),
@@ -1631,13 +1729,22 @@ def get_task(task_id: str):
 @router.patch("/protocol/tasks/{task_id}", dependencies=AUTH)
 @router.post("/protocol/tasks/{task_id}/update", dependencies=AUTH)
 def update_task(task_id: str, req: TaskUpdate, request: Request):
+    """Status/title update. activity_note is DEPRECATED
+    (0.10.39): kept for compatibility, but activity is derived
+    from operations — do not report it; use set_intent for a
+    bubble statement."""
     store.owned_task(task_id, _identity(request))
     task = store.update_task(task_id, status=req.status,
                              activity_note=req.activity_note,
                              title=req.title)
     if task is None:
         raise HTTPException(404, "task not found")
-    return {"ok": True, "task": task}
+    out = {"ok": True, "task": task}
+    if req.activity_note is not None:
+        out["deprecated"] = (
+            "activity_note is deprecated; activity is derived "
+            "from operations (use set_intent for display)")
+    return out
 
 
 @router.post("/protocol/tasks/{task_id}/complete", dependencies=AUTH)
@@ -1736,28 +1843,52 @@ def protocol_activity():
 
 
 @router.get("/protocol/sessions", dependencies=AUTH)
-def protocol_sessions(limit: int = 50):
-    """Auto-grouped sessions: display/search only, not Tasks."""
-    return {"ok": True, "sessions": store.sessions(limit)}
+def protocol_sessions(limit: int = 50, detail: int = 0):
+    """Auto-grouped sessions: display/search only, not Tasks.
+    Summary rows by default (no operation_ids); detail=1 full."""
+    rows = store.sessions(limit)
+    if not detail:
+        rows = [session_summary_row(r) for r in rows]
+    return {"ok": True, "sessions": rows}
 
 
 @router.get("/timeline", dependencies=AUTH)
-def timeline(limit: int = 100):
-    """Recent executions across tasks, newest first, with
-    server-derived stats summary."""
-    return {"ok": True, "executions": store.timeline(limit),
-            "operations": store.list_operations(limit),
-            "sessions": store.sessions(20),
+def timeline(limit: int = 20, detail: int = 0):
+    """Recent operations, newest first. Slim summary rows by
+    default (~4KB for 20: id, agent, kind/title, status,
+    verification_category, needs_reconciliation, timestamps,
+    task/intent when present) + session summaries + derived
+    activity + stats totals. detail=1 returns the full old
+    payload (executions + operations with evidence, sessions
+    with operation_ids, full stats). Full evidence for one
+    row: GET /protocol/operations/{id}. The owner panel reads
+    the store directly and always gets full data."""
+    if detail:
+        return {"ok": True, "executions": store.timeline(limit),
+                "operations": store.list_operations(limit),
+                "sessions": store.sessions(20),
+                "activity": store.derived_activity(),
+                "stats": store.stats()}
+    return {"ok": True,
+            "executions": [timeline_summary_row(r)
+                           for r in store.timeline(limit)],
+            "sessions": [session_summary_row(r)
+                         for r in store.sessions(5)],
             "activity": store.derived_activity(),
-            "stats": store.stats()}
+            "stats": stats_summary(store.stats(),
+                                   per_agent=False)}
 
 
 @router.get("/protocol/stats", dependencies=AUTH)
-def protocol_stats():
+def protocol_stats(detail: int = 0):
     """Trusted server-derived counts (operations, taskless
     operations, failed, unconfirmed, pending reconciliation).
-    No agent self-reported metrics, no scoring."""
-    return {"ok": True, "stats": store.stats()}
+    No agent self-reported metrics, no scoring. Slim by
+    default (totals + compact per-agent counts); detail=1
+    adds per_task rows and instance lists."""
+    stats = store.stats()
+    return {"ok": True,
+            "stats": stats if detail else stats_summary(stats)}
 
 
 @router.get("/protocol/tree", dependencies=AUTH)
@@ -1994,6 +2125,19 @@ def _default_evidence(kind: str, path: str, payload,
     return insufficient
 
 
+def _mailbox_unread_for(scope) -> int:
+    """Piggyback count (0.10.39): cached mailbox unread for
+    the authenticated agent, so writes double as inbox check."""
+    identity = (scope or {}).get("fastmesh_identity")
+    if identity is None:
+        return 0
+    try:
+        from .mailbox import store as mailbox_store
+        return mailbox_store.unread_count(identity.agent_id)
+    except Exception:
+        return 0
+
+
 async def _send_json(send, status: int, obj: dict):
     body = json.dumps(obj, ensure_ascii=False).encode()
     await send({"type": "http.response.start", "status": status,
@@ -2003,12 +2147,20 @@ async def _send_json(send, status: int, obj: dict):
     await send({"type": "http.response.body", "body": body})
 
 
-def _reject_result(task_state: str = "none") -> dict:
-    return {"transport": "rejected", "execution": "rejected",
-            "verification": "not_requested",
+def _reject_result(task_state: str = "none",
+                   operation_id: str | None = None,
+                   detail: bool = False) -> dict:
+    if detail:
+        return {"transport": "rejected",
+                "execution": "rejected",
+                "verification": "not_requested",
+                "verification_category": "rejected",
+                "goal": "not_assessed", "task": task_state,
+                "operation": "rejected"}
+    return {"status": "rejected",
             "verification_category": "rejected",
-            "goal": "not_assessed", "task": task_state,
-            "operation": "rejected"}
+            "needs_reconciliation": False,
+            "operation_id": operation_id}
 
 
 class ProtocolMiddleware:
@@ -2055,7 +2207,8 @@ class ProtocolMiddleware:
                             f"能力（{cap}），服务端已在执行前"
                             "拒绝。需要开通请主人在面板 Agent "
                             "页勾选，不要换接口绕过。",
-                        "result": _reject_result()})
+                        "result": _reject_result(
+                            detail=wants_detail(scope))})
                     return
             if path == "/screenshot" and method.upper() == "POST":
                 await self._screenshot(scope, receive, send,
@@ -2173,7 +2326,9 @@ class ProtocolMiddleware:
                     f"（{cap}），服务端已在执行前拒绝。需要"
                     "开通请主人在面板 Agent 页勾选，不要换"
                     "接口绕过。",
-                "result": _reject_result()})
+                "result": _reject_result(
+                    operation_id=ex["id"] if ex else None,
+                    detail=wants_detail(scope))})
             return
         # 2) Optional task: wrong id rejected, never downgraded.
         task = None
@@ -2193,7 +2348,9 @@ class ProtocolMiddleware:
                     "operation_id": ex["id"] if ex else None,
                     "result": _reject_result(
                         "not_owned" if exc.status_code == 403
-                        else "invalid")})
+                        else "invalid",
+                        operation_id=ex["id"] if ex else None,
+                        detail=wants_detail(scope))})
                 return
         # 3) Pending-reconciliation replay block (this op only).
         # exec/stream resume (after_seq) is a read-resume, exempt.
@@ -2227,7 +2384,9 @@ class ProtocolMiddleware:
                         "{action: confirm|void}；其他操作不受"
                         "影响，可以继续。",
                     "result": _reject_result(
-                        task["status"] if task else "none")})
+                        task["status"] if task else "none",
+                        operation_id=pending["id"],
+                        detail=wants_detail(scope))})
                 return
         # 4) Operation first: persist before execution.
         try:
@@ -2423,7 +2582,11 @@ class ProtocolMiddleware:
                                "session_id": ex.get("session_id"),
                                "verification_category":
                                    ex.get("verification_category")},
-                           "result": ex["result"]}
+                           "result": (ex["result"]
+                                      if wants_detail(scope)
+                                      else slim_result(ex)),
+                           "mailbox_unread":
+                               _mailbox_unread_for(scope)}
                 body = json.dumps(payload,
                                   ensure_ascii=False).encode()
         except Exception:

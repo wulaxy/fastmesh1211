@@ -14,10 +14,13 @@ submit/pay/delete/send escalates L3 (owner panel confirmation,
 exact-params bound). Generic click/type are never L1. Explicit
 Task only for delegation/long/owner-visible work; wrong task_id
 is rejected, never downgraded. Optional `set_intent` for bubble.
-Loop: observe structured first (`snapshot` include=elements;
-screenshot fallback) → act (add `verify={kind:...}` for semantic
+Loop: observe in ONE call (`observe` / snapshot
+include=elements,screenshot, standard screenshot 960px q60;
+detail=high only when unreadable; snapshot implies health) → act (add `verify={kind:...}` for semantic
 postconditions; default templates already run) → read
-`verification_category` → adjust or stop and report. Unknown
+`verification_category` in the slim `result` → adjust/stop.
+Full evidence: detail=1 / operation by id. Timeline/stats
+slim by default. Unknown
 enters Operation needs_reconciliation and blocks replay of that
 operation only: observe, then confirm/void via `reconcile`,
 never blindly retry.

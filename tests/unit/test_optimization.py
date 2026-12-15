@@ -63,7 +63,7 @@ def test_gzip_applied_to_large_json():
     resp = client.get("/files/list", params={"path": str(ROOT)},
                       headers={**AUTH, "Accept-Encoding": "gzip"})
     assert resp.status_code == 200
-    if len(resp.content) > 1024:
+    if len(resp.content) > 512:
         assert resp.headers.get("content-encoding") == "gzip"
 
 
@@ -80,9 +80,14 @@ def test_native_key_map():
 
 
 def test_screenshot_defaults_are_jpeg():
+    # 0.10.39 dual tier: quality/max_width default to None so
+    # explicit params can win over the tier (standard 960/q60,
+    # detail=high full-res q85; see test_efficiency_039).
     params = inspect.signature(screenshot).parameters
     assert params["format"].default.default == "jpeg"
-    assert params["quality"].default.default == 80
+    assert params["quality"].default.default is None
+    assert params["max_width"].default.default is None
+    assert params["detail"].default.default is None
 
 
 def _api_doc_endpoints() -> set[tuple[str, str]]:

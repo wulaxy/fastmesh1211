@@ -57,10 +57,13 @@ def test_write_without_registration_creates_operation(tmp_path):
     body = r.json()
     assert body["protocol_task_id"] is None
     assert body["operation_id"] == body["execution_id"]
-    assert body["result"]["task"] == "none"
-    assert body["result"]["goal"] == "not_assessed"
-    # Default template: file hash readback confirmed.
-    assert body["result"]["verification_category"] == "success"
+    # 0.10.39: slim result by default (full dimensions in the
+    # operation record / ?detail=1).
+    assert body["result"] == {
+        "status": "done", "verification_category": "success",
+        "needs_reconciliation": False,
+        "operation_id": body["operation_id"]}
+    assert body["mailbox_unread"] == 0
     assert store.list_tasks(10) == []  # no auto Task
     op = store.get_operation(body["operation_id"])
     assert op["title"] == "写入文本文件"
@@ -384,7 +387,12 @@ def test_panel_timeline_data(tmp_path):
 def test_timeline_and_agents_carry_activity(tmp_path):
     _write(tmp_path / "j.txt", "x")
     tl = client.get("/timeline", headers=H).json()
-    assert tl["operations"] and tl["sessions"]
+    # 0.10.39 slim timeline: summary executions, no duplicated
+    # operations list; detail=1 keeps the full old payload.
+    assert tl["executions"] and tl["sessions"]
+    assert "operations" not in tl
+    full = client.get("/timeline?detail=1", headers=H).json()
+    assert full["operations"] and full["executions"]
     assert tl["activity"]["state"] == "recent"
     agents = client.get("/agents", headers=H).json()
     assert "derived_activity" in agents["legacy"]

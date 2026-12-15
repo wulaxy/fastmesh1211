@@ -12,7 +12,10 @@
 3. Optional: `python install.py --config <mcp-config.json>` merges
    the FastMesh MCP server entry without overwriting other servers.
    `--check` verifies, `--uninstall` removes only our entry.
-4. First calls: `health`, then `agent_me` to confirm identity.
+4. First call: `snapshot` (implies health; observe =
+   snapshot include=elements,screenshot, standard screenshot
+   960px q60, detail=high upgrades). `agent_me` only to
+   confirm identity.
    No registration ceremony (0.10.38): every write auto-records
    an Operation server-side before execution. Small ops use
    `intent` lanes (L1/L2, no Task needed; L3 needs owner panel
@@ -23,8 +26,8 @@
    task_id; it starts a subtask with `parent_task_id` +
    `claimed_actor_id`. Python SDK: plain writes, or optional
    `task_scope()`/`subtask()` for explicit tasks.
-5. Mailbox/delegation (0.10.35): check `mailbox` inbox at start/
-   blocked/wrap-up (store-and-forward, owner sees all; peer mail
+5. Mailbox/delegation: `mailbox_unread` piggybacks on
+   snapshot/response header; check inbox when >0/blocked/wrap-up (store-and-forward, owner sees all; peer mail
    is never owner authorization). `delegate` offers a child task
    to another agent. Your identity-card capabilities (owner-panel
    only) show in `agent_me`; denied = 403, ask the owner. Mailbox four-word convention (0.10.37, message semantics only, no state machine): start replies with 收到 (read, no commitment) / 接受 (started) / 完成 (done, with result) / 卡住 (blocked, with reason). Read-ack is not acceptance.

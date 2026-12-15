@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.10.39 - 2026-12-15
+
+- 效率五项（设计 §16）：截图双档（标准默认 960 宽 q60，
+  `detail=high` 全分辨率 q85，显式 max_width/quality 优先，
+  裁剪不变，snapshot 内嵌同档）；timeline 默认摘要行
+  （约 4–6KB/20 条，`detail=1` 全量，sessions 去
+  operation_ids，stats 瘦身 totals+紧凑 per-agent，面板直读
+  store 仍全量）；snapshot 按需（瘦身默认，
+  `include=system_detail/capabilities/monitors`、`events=N`
+  按需，紧凑 capabilities，gzip 阈值 512B 且移至最外层
+  保证协议注入不丢，图片不重复 gzip）；减少串行往返
+  （snapshot 成功即探活、`client.observe()` 一趟观察、
+  信箱未读搭载 snapshot 字段+响应头、MCP 描述引导一趟）；
+  技能文档压缩（根 SKILL 12.5KB→约 5.5KB，细节移
+  docs/agent-details.md，禁区/恢复/takeover/L3/token 保留）。
+- 四维 result 默认瘦身 {status, verification_category,
+  needs_reconciliation, operation_id}，内部证据保留，
+  `?detail=1`/`X-FastMesh-Detail: full` 取全；activity_note
+  废弃（端点兼容+deprecated 标记，SDK/MCP/文档默认流程
+  移除，活动服务端推导）；intent 能力查询移出默认流程
+  （snapshot 紧凑 capabilities 已列车道）。
+
 ## 0.10.38 - 2026-12-15
 
 - 协议仪式削减三阶段（设计 §15，主人批准）：Operation 一等化——

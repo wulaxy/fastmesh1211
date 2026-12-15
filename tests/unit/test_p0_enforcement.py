@@ -65,8 +65,10 @@ def test_taskless_write_admitted_and_wrong_task_rejected(
     assert target.exists()
     assert body["protocol_task_id"] is None
     assert body["operation_id"]
-    assert body["result"]["task"] == "none"
-    assert body["result"]["verification"] == "confirmed"
+    # 0.10.39 slim result; full dimensions via detail/operation.
+    assert body["result"]["status"] == "done"
+    assert body["result"]["verification_category"] == "success"
+    assert body["result"]["needs_reconciliation"] is False
     op = client.get(f"/protocol/operations/{body['operation_id']}",
                     headers=H).json()["operation"]
     assert op["task_id"] is None and op["status"] == "done"
@@ -111,13 +113,14 @@ def test_exec_nonzero_is_failed_four_dimensions():
     body = r.json()
     assert body["status"] == "failed"
     assert body["returncode"] == 3
-    # Default verify template: exit code observed server-side.
+    # 0.10.39: slim result by default; the four dimensions
+    # stay in the operation record (asserted below) and
+    # return inline with ?detail=1 / X-FastMesh-Detail: full.
     assert body["result"] == {
-        "transport": "ok", "execution": "failed",
-        "verification": "confirmed",
+        "status": "failed",
         "verification_category": "failed",
-        "goal": "not_assessed", "task": "active",
-        "operation": "failed"}
+        "needs_reconciliation": False,
+        "operation_id": body["operation_id"]}
     task = client.get(f"/protocol/tasks/{tid}",
                       headers=H).json()["task"]
     ex = task["executions"][-1]

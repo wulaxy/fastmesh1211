@@ -38,6 +38,22 @@
     {
       "type": "function",
       "function": {
+        "name": "fastmesh1211_observe",
+        "description": "One-call observe: snapshot+elements+standard screenshot (960px q60) in ONE round trip. detail=high upgrades the screenshot.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
         "name": "fastmesh1211_sequence",
         "description": "Execute ordered input ops in ONE request: ops=[{op:move,x,y},{op:click,x,y,button,clicks},{op:drag,x1,y1,x2,y2,duration},{op:scroll,x,y,amount},{op:key,keys:[...]},{op:type,text},{op:wait,seconds}]. All ops validated upfront (invalid = nothing runs). User takeover aborts remaining ops and reports stopped_at+results. Pass expected_epoch from snapshot/screenshot time. request_id makes retries safe (original outcome, ops never re-run). If the result is USER_TAKEOVER, the user grabbed the mouse/keyboard: stop, do not retry, call wait_resume (after waiting a while you may request_resume once), then screenshot to re-confirm state before continuing (never reuse old coordinates). Pass expected_epoch (from snapshot/control_state/any desktop-op response state.control.epoch) when you have one: a stale epoch returns STALE_EPOCH instead of acting on outdated coordinates.",
         "parameters": {

@@ -155,6 +155,10 @@ class FastMesh1211Client:
                                 "FASTMESH1211_INSTANCE_ID")
                             or uuid.uuid4().hex[:16])
         self.protocol_task_id: str | None = None
+        # Last piggybacked mailbox unread count (0.10.39):
+        # updated from X-FastMesh-Mailbox-Unread on every
+        # authenticated response; None until first response.
+        self.mailbox_unread: int | None = None
         # Optional intent statement for the bubble (0.10.38):
         # display only, absent = no penalty. set_intent() once
         # and writes carry it; per-call intent_text= overrides.
@@ -350,6 +354,13 @@ class FastMesh1211Client:
                 if not idempotent:
                     break
                 continue
+            _unread = _resp_headers.get(
+                "x-fastmesh-mailbox-unread")
+            if _unread is not None:
+                try:
+                    self.mailbox_unread = int(_unread)
+                except ValueError:
+                    pass
             if (status in _RETRY_STATUSES and idempotent
                     and attempt < attempts - 1):
                 continue
@@ -384,11 +395,14 @@ class FastMesh1211Client:
                                     payload.decode("utf-8", "replace"))
         return conn, resp
 
-    def health(self): return self.request("GET", "/health", timeout=min(self.timeout, 30))
+    def health(self):
+        """Unauthenticated probe. A successful snapshot()
+        implies health — do not chain health+snapshot."""
+        return self.request("GET", "/health", timeout=min(self.timeout, 30))
     def state(self):
         """Desktop state from /snapshot (GET /gui/state was folded
         into snapshot.desktop_state in 0.10.28)."""
-        snap = self.snapshot(events=0)
+        snap = self.snapshot(events=0, include="monitors")
         out = dict(snap.get("desktop_state") or {})
         out["control"] = snap.get("control")
         out["monitors"] = snap.get("monitors")
@@ -396,14 +410,29 @@ class FastMesh1211Client:
     def windows(self): return self.request("GET", "/gui/windows", timeout=min(self.timeout, 30))
     def screen(self): return self.request("GET", "/gui/screen", timeout=min(self.timeout, 30))
     def system(self): return self.request("GET", "/system", timeout=min(self.timeout, 30))
-    def snapshot(self, events: int = 5, screenshot: bool = False, max_width: int = 1280, include: str | list | None = None, elements_depth: int = 6, elements_max: int = 300):
-        """System+windows+control(epoch)+desktop_state+recent events
-        in ONE request.  include="elements,screenshot" (or a list)
-        adds the foreground UIA tree / small JPEG atomically."""
+    def snapshot(self, events: int = 0, screenshot: bool = False,
+                 max_width: int | None = None,
+                 quality: int | None = None,
+                 detail: str | None = None,
+                 include: str | list | None = None,
+                 elements_depth: int = 6, elements_max: int = 300):
+        """Lean snapshot in ONE request (implies health):
+        windows/focus/control(epoch)/desktop_state/lease/
+        activity/agent/version + compact system/capabilities +
+        mailbox_unread. Heavy sections on demand:
+        include="elements,screenshot" (standard screenshot tier
+        960px q60; detail="high" or explicit max_width/quality
+        upgrades), "system_detail" (disks/top_processes),
+        "capabilities" (full flags), "monitors". events=N adds
+        recent events (default 0)."""
         params = {"events": events, "screenshot": int(screenshot),
-                  "max_width": max_width,
                   "elements_depth": elements_depth,
                   "elements_max": elements_max}
+        for key, value in (("max_width", max_width),
+                           ("quality", quality),
+                           ("detail", detail)):
+            if value is not None:
+                params[key] = value
         if include:
             params["include"] = (",".join(include)
                                  if isinstance(include, (list, tuple))
@@ -411,6 +440,20 @@ class FastMesh1211Client:
         query = urllib.parse.urlencode(params)
         return self.request("GET", f"/snapshot?{query}",
                             timeout=min(self.timeout, 60))
+
+    def observe(self, detail: str | None = None,
+                max_width: int | None = None,
+                quality: int | None = None, events: int = 0,
+                elements_depth: int = 6, elements_max: int = 300):
+        """One-call observe: snapshot + foreground elements +
+        standard-tier screenshot in a single round trip.
+        detail="high" (or explicit max_width/quality) upgrades
+        the screenshot when standard is not readable."""
+        return self.snapshot(
+            events=events, include="elements,screenshot",
+            detail=detail, max_width=max_width, quality=quality,
+            elements_depth=elements_depth,
+            elements_max=elements_max)
     def _rid(self, request_id):
         return request_id or uuid.uuid4().hex
 
@@ -500,6 +543,10 @@ class FastMesh1211Client:
         query = urllib.parse.urlencode({"path": path, "gzip": int(gzip)})
         return self.request("POST", f"/files/upload-raw?{query}", raw_body=data)
     def screenshot(self, **params) -> bytes:
+        """Standard tier by default (960px, q60). Upgrade with
+        detail="high" (full resolution q85) or explicit
+        max_width=/quality= (explicit always wins). Crop
+        (x/y/width/height) is unchanged: no default resize."""
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         return self.request("POST", "/screenshot" + (f"?{query}" if query else ""), {}, raw=True, timeout=max(self.timeout, 120))
 
@@ -644,7 +691,6 @@ class FastMesh1211Client:
     def protocol_task(self, action: str, title: str | None = None,
                       task_id: str | None = None,
                       status: str | None = None,
-                      activity_note: str | None = None,
                       parent_task_id: str | None = None,
                       claimed_actor_id: str = "",
                       delegation_note: str = "",
@@ -658,7 +704,6 @@ class FastMesh1211Client:
         if action == "start":
             out = self.request("POST", "/protocol/tasks",
                                {"title": title or "未命名任务",
-                                "activity_note": activity_note or "",
                                 "parent_task_id": parent_task_id,
                                 "claimed_actor_id": claimed_actor_id,
                                 "delegation_note": delegation_note,
@@ -676,18 +721,21 @@ class FastMesh1211Client:
             if tid == self.protocol_task_id:
                 self.protocol_task_id = None
             return out
-        if action == "reconcile":
-            return self.reconcile(status or "", activity_note or "",
-                                  task_id=tid)
         if action == "update":
+            # status/title only; activity is derived from
+            # operations, never self-reported (0.10.39).
             return self.request(
                 "POST", f"/protocol/tasks/{tid}/update",
-                {"status": status, "activity_note": activity_note,
-                 "title": title})
+                {"status": status, "title": title})
         raise ValueError(f"unknown protocol task action: {action}")
 
-    def timeline(self, limit: int = 100):
-        return self.request("GET", f"/timeline?limit={limit}")
+    def timeline(self, limit: int = 20, detail: bool = False):
+        """Slim summary rows by default; detail=True full
+        payload with evidence. One row's full evidence:
+        operation(id)."""
+        return self.request(
+            "GET", f"/timeline?limit={limit}"
+                   f"&detail={int(detail)}")
 
     def text_read(self, path: str, max_bytes: int = 1048576):
         query = urllib.parse.urlencode(
@@ -727,17 +775,21 @@ class FastMesh1211Client:
         self-reported thinking state)."""
         return self.request("GET", "/protocol/activity")
 
-    def sessions(self, limit: int = 50):
-        """Auto-grouped sessions, display only — not Tasks."""
+    def sessions(self, limit: int = 50, detail: bool = False):
+        """Auto-grouped sessions, display only — not Tasks.
+        Summary rows (no operation_ids) unless detail=True."""
         return self.request(
-            "GET", f"/protocol/sessions?limit={limit}")
+            "GET", f"/protocol/sessions?limit={limit}"
+                   f"&detail={int(detail)}")
 
     def admission(self):
         return self.request("GET", "/protocol/admission")
 
-    def stats(self):
-        """Trusted server-derived counts; no self-reported metrics."""
-        return self.request("GET", "/protocol/stats")
+    def stats(self, detail: bool = False):
+        """Trusted server-derived counts; no self-reported
+        metrics. Slim totals+per-agent unless detail=True."""
+        return self.request(
+            "GET", f"/protocol/stats?detail={int(detail)}")
 
     def agent_me(self):
         """Who this token belongs to (server-derived identity)."""
@@ -828,13 +880,6 @@ class FastMesh1211Client:
             "POST", f"/mailbox/delegations/{task_id}/decline",
             {"reason": reason})
 
-    def activity(self, note: str, status: str | None = None):
-        """Optional activity note on an explicit Task. Not
-        required: bubble activity is derived from operations;
-        use set_intent() for a display statement."""
-        return self.protocol_task("update", status=status,
-                                  activity_note=note)
-
     def subtask(self, title: str, claimed_actor_id: str = "",
                 delegation_note: str = "",
                 requires_gui: bool = False):
@@ -871,8 +916,9 @@ class FastMesh1211Client:
 
     # ------------------------------------------ intent lanes
     def capabilities(self):
-        """Intent capability registry (lane/side-effects/verify
-        contract per capability; ships with service version)."""
+        """Intent capability registry — on demand only, NOT
+        part of the default flow: snapshot's compact
+        capabilities already list the lanes/capabilities."""
         return self.request("GET", "/intent/capabilities")
 
     def intent(self, capability: str, params: dict | None = None,

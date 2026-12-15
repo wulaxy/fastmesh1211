@@ -238,6 +238,19 @@ class MailboxStore:
                     break
             return rows
 
+    def unread_count(self, agent_id: str | None) -> int:
+        """Unread inbox count for piggybacking on snapshot /
+        response headers (0.10.39). Cached by file mtime via
+        _ensure_loaded — no per-request disk scan."""
+        if not agent_id:
+            return 0
+        with self._lock:
+            self._ensure_loaded()
+            return sum(
+                1 for msg in self._messages
+                if msg.get("to_agent_id") in (agent_id, "all")
+                and agent_id not in (msg.get("read_by") or {}))
+
     def list_all(self, limit: int = 200) -> list[dict]:
         """Owner panel view: everything, no private channel."""
         with self._lock:

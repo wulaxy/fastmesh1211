@@ -100,6 +100,25 @@ class AuditAllowlistMiddleware:
                                 f"app;dur={ms:.1f}".encode()))
                 headers.append((b"x-fastmesh-processing-ms",
                                 f"{ms:.1f}".encode()))
+                # Piggyback mailbox unread (0.10.39) on
+                # authenticated responses: cached count, so
+                # any call doubles as an inbox check and no
+                # separate poll round trip is needed.
+                try:
+                    from .mailbox import store as _mb
+                    from .security import identity_from_headers
+                    _hdrs = {k.decode("latin-1").lower():
+                             v.decode("latin-1")
+                             for k, v in scope.get("headers", [])}
+                    _ident = identity_from_headers(
+                        _hdrs, client_ip=client)
+                    if _ident is not None:
+                        headers.append((
+                            b"x-fastmesh-mailbox-unread",
+                            str(_mb.unread_count(
+                                _ident.agent_id)).encode()))
+                except Exception:
+                    pass
                 message = {**message, "headers": headers}
                 if path != "/health":
                     logger.info(
@@ -119,9 +138,6 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
-    app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024,
-                       compresslevel=6)
-
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):
         return JSONResponse(status_code=exc.status_code,
@@ -144,6 +160,13 @@ def create_app() -> FastAPI:
     # until its response body has fully streamed (bubble state).
     app.add_middleware(ProtocolMiddleware)
     app.add_middleware(ActivityMiddleware)
+    # GZip OUTERMOST (0.10.39): ProtocolMiddleware must see the
+    # plain JSON body to inject operation_id/result — with gzip
+    # inside, bodies over the threshold arrived compressed,
+    # parsing failed, and the injection was silently lost.
+    # Streaming/screenshot/download paths stay excluded.
+    app.add_middleware(SelectiveGZipMiddleware, minimum_size=512,
+                       compresslevel=6)
 
     @app.get("/health")
     def health():

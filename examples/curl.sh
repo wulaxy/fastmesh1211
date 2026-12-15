@@ -8,8 +8,8 @@ curl -s -H "X-FastMesh-Token: $FASTMESH1211_TOKEN" \
   "$FASTMESH1211_URL/snapshot"; echo
 curl -s -H "X-FastMesh-Token: $FASTMESH1211_TOKEN" \
   "$FASTMESH1211_URL/gui/windows"; echo
-# Screenshot (jpeg, max width 1280) to a file:
+# Screenshot (standard tier 960px q60; detail=high upgrades) to a file:
 curl -s -X POST -H "X-FastMesh-Token: $FASTMESH1211_TOKEN" \
   -H "Content-Type: application/json" -d '{}' \
-  "$FASTMESH1211_URL/screenshot?format=jpeg&max_width=1280" -o shot.jpg
+  "$FASTMESH1211_URL/screenshot?format=jpeg" -o shot.jpg
 echo "saved shot.jpg"

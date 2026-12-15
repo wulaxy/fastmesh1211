@@ -1,0 +1,99 @@
+# FastMesh agent details (on demand)
+
+Load only when the mandatory core (`SKILL.md`) is not enough.
+API truth: `docs/API.md`. Full guide: `docs/AGENTS.md`.
+
+## Round trips: before / after (0.10.39)
+
+Each tunnel round trip ≈0.85s median; bytes dominate screenshots.
+
+| Flow | Before | After |
+|---|---|---|
+| Start GUI work | health + snapshot + elements + screenshot = 4 | `observe()` / snapshot `include=elements,screenshot` = 1 |
+| Check mailbox | separate inbox poll = 1 | piggybacked `mailbox_unread` (snapshot field + `X-FastMesh-Mailbox-Unread` header) = 0 |
+| Fast exec | POST + poll task = 2 | `wait_seconds` inline = 1 |
+| Verify after act | separate verify call | default templates + `verify=` in the same request = 0 extra |
+| Timeline review | 20 rows ≈63KB full evidence | slim rows ≈4–6KB; full evidence by operation id / `detail=1` |
+| Screenshot | full-res q80 ≈174KB | standard 960px q60; `detail=high` only when unreadable |
+| Snapshot | disks/top_processes/monitors/events/capabilities always | lean default; `include=system_detail,capabilities,monitors`, `events=N` on demand |
+
+JSON responses gzip from 512B (images/downloads/streams never
+double-gzipped). Write responses carry slim `result` +
+`mailbox_unread`; full dimensions via `?detail=1` or
+`X-FastMesh-Detail: full`.
+
+## GUI workflow details
+
+1. Snapshot/observe first. Locked/secure desktop: stop, ask.
+2. Find window (`windows` in snapshot, or `GET /gui/windows`),
+   focus it (`focus_window` intent or `POST /gui/focus`).
+3. Prefer UIA elements (`elements`, `element_click/focus`:
+   404 absent, 409 ambiguous with candidates, 403 elevated).
+   Screenshot coordinates are the fallback; crop when possible
+   (crop geometry/quality unchanged by tiers).
+4. One step, verify (elements/screenshot/`verify={kind:...}`),
+   next. Deterministic runs: one `sequence` (all ops validated
+   upfront; takeover aborts rest, reports `stopped_at`;
+   `request_id` retry returns original outcome, never re-runs;
+   `unknown` = service died mid-op, re-observe first).
+5. Wait with `wait_for` long-poll (window/element/event/
+   control), never polling loops.
+6. Restore focus/clipboard, close test windows you opened.
+   Coordinates are physical pixels.
+
+Reading a chat app's reply: `copy_reply` intent (scroll to
+reply bottom first if needed) — clicks copy, returns full
+text, restores clipboard only if unchanged. Don't select-all
+or read content off screenshots.
+
+## Commands and files
+
+- `exec`: no shell, `{program, args, cwd, timeout, detached,
+  request_id, wait_seconds}`. Detached/`launch` for GUI or
+  long-lived programs. Nonzero exit = execution failed even on
+  HTTP 200. `request_id` same payload returns existing task,
+  different payload 409.
+- Long live output: `exec_stream` NDJSON with `seq`;
+  reconnect with same `request_id` + `after_seq` to resume
+  without re-running. Without request_id, disconnect kills it.
+- Text: `text_read` (sha256) → edit → `text_write` with
+  `expected_hash`. Small binary: upload/download (gzip=1);
+  batches: archive; medium: resumable chunked upload + Range
+  download (client `upload`/`download`). Large: PC downloads
+  itself or owner-approved object-storage link. Never parallel
+  tunnel transfers.
+- Processes: list, kill by pid+create_time only (never name).
+- Destructive/irreversible: ask owner first, prefer reversible.
+
+## Mailbox, delegation, identity card
+
+Store-and-forward only: send proves **stored**, never
+delivered/notified. Owner sees all, no private channel,
+secret-looking body text redacted server-side, never mail
+tokens. Types note/request/handover/blocked/done, optional
+task attach. Sender/owner resolves; recipient acks.
+Four-word replies: 收到 read/no commitment, 接受 started,
+完成 done+result, 卡住 blocked+reason; ack ≠ acceptance.
+Delegation offers a child task owned by the recipient
+(`offered` until accepted; decline needs reason; parent
+blocks until child finishes; GUI delegation needs the
+recipient's desktop_gui capability). Identity card (display
+name, capability checkboxes, expiry/IP binding) is owner
+panel-only; `agent_me` shows yours.
+
+## Recovery details
+
+- Unreachable: check overlay tunnel first. Service down + SSH:
+  `schtasks /run /tn FastMesh1211` (tray mode, no window pop),
+  wait, re-probe snapshot. Desktop window close only
+  minimises to tray; tray 退出 stops the service. Token
+  suddenly invalid: owner may have regenerated it — ask.
+- 401/403: token/allowlist/identity mismatch. Stop, report.
+- Input refused with a window foreground: probably elevated;
+  ask owner to minimise it or click target first.
+- Takeover bubble is capture-excluded (invisible in UU etc.):
+  `request_resume` pops a capture-visible allow/deny dialog;
+  denied cooldown 5 min, dismissed 60s.
+- File/exec/read-only still work while takeover-paused and
+  carry control-state headers; never use them to circumvent
+  the pause (e.g. launching GUI via exec).

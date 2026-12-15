@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.38"
+    "version": "0.10.39"
   },
   "paths": {
     "/health": {
@@ -1517,6 +1517,7 @@
     "/screenshot": {
       "post": {
         "summary": "Screenshot",
+        "description": "Standard tier by default (max_width=960, quality=60);\ndetail=high upgrades to full resolution q85. Explicit\nquality/max_width always win. Crop geometry is unchanged\n(no default resize on a cropped region).",
         "operationId": "screenshot_screenshot_post",
         "parameters": [
           {
@@ -1530,12 +1531,34 @@
             }
           },
           {
+            "name": "detail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Detail"
+            }
+          },
+          {
             "name": "quality",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "default": 80,
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Quality"
             }
           },
@@ -1687,7 +1710,7 @@
     "/snapshot": {
       "get": {
         "summary": "Snapshot",
-        "description": "System summary + visible windows + control state (with\nepoch) + desktop state + foreground/cursor + recent software\nevents, in one round trip.  ``include=elements,screenshot``\nadds the foreground window's UIA tree and a small JPEG.\nStart GUI work from this instead of chaining /system +\n/gui/windows + /gui/control-state + /events.",
+        "description": "Lean one-round-trip snapshot: windows, focus, control\n(epoch), desktop_state, GUI lease, derived activity, agent,\nversion, compact system/capabilities, mailbox_unread.\ninclude=elements,screenshot is the one-call observe step\n(standard screenshot tier 960px q60; detail=high or explicit\nmax_width/quality upgrades). include=system_detail adds\ndisks/top_processes, include=capabilities the full flag\ndict, include=monitors the monitor list; events=N adds\nrecent events (default 0). Success implies health.",
         "operationId": "snapshot_snapshot_get",
         "parameters": [
           {
@@ -1698,7 +1721,7 @@
               "type": "integer",
               "maximum": 50,
               "minimum": 0,
-              "default": 5,
+              "default": 0,
               "title": "Events"
             }
           },
@@ -1753,14 +1776,50 @@
             }
           },
           {
+            "name": "detail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Detail"
+            }
+          },
+          {
+            "name": "quality",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Quality"
+            }
+          },
+          {
             "name": "max_width",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "maximum": 3840,
-              "minimum": 160,
-              "default": 1280,
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Max Width"
             }
           },
@@ -3656,6 +3715,7 @@
       },
       "patch": {
         "summary": "Update Task",
+        "description": "Status/title update. activity_note is DEPRECATED\n(0.10.39): kept for compatibility, but activity is derived\nfrom operations — do not report it; use set_intent for a\nbubble statement.",
         "operationId": "update_task_protocol_tasks__task_id__patch",
         "parameters": [
           {
@@ -3735,6 +3795,7 @@
     "/protocol/tasks/{task_id}/update": {
       "post": {
         "summary": "Update Task",
+        "description": "Status/title update. activity_note is DEPRECATED\n(0.10.39): kept for compatibility, but activity is derived\nfrom operations — do not report it; use set_intent for a\nbubble statement.",
         "operationId": "update_task_protocol_tasks__task_id__update_post",
         "parameters": [
           {
@@ -4421,7 +4482,7 @@
     "/protocol/sessions": {
       "get": {
         "summary": "Protocol Sessions",
-        "description": "Auto-grouped sessions: display/search only, not Tasks.",
+        "description": "Auto-grouped sessions: display/search only, not Tasks.\nSummary rows by default (no operation_ids); detail=1 full.",
         "operationId": "protocol_sessions_protocol_sessions_get",
         "parameters": [
           {
@@ -4432,6 +4493,16 @@
               "type": "integer",
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "detail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Detail"
             }
           },
           {
@@ -4492,7 +4563,7 @@
     "/timeline": {
       "get": {
         "summary": "Timeline",
-        "description": "Recent executions across tasks, newest first, with\nserver-derived stats summary.",
+        "description": "Recent operations, newest first. Slim summary rows by\ndefault (~4KB for 20: id, agent, kind/title, status,\nverification_category, needs_reconciliation, timestamps,\ntask/intent when present) + session summaries + derived\nactivity + stats totals. detail=1 returns the full old\npayload (executions + operations with evidence, sessions\nwith operation_ids, full stats). Full evidence for one\nrow: GET /protocol/operations/{id}. The owner panel reads\nthe store directly and always gets full data.",
         "operationId": "timeline_timeline_get",
         "parameters": [
           {
@@ -4501,8 +4572,18 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "default": 100,
+              "default": 20,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "detail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Detail"
             }
           },
           {
@@ -4563,9 +4644,19 @@
     "/protocol/stats": {
       "get": {
         "summary": "Protocol Stats",
-        "description": "Trusted server-derived counts (operations, taskless\noperations, failed, unconfirmed, pending reconciliation).\nNo agent self-reported metrics, no scoring.",
+        "description": "Trusted server-derived counts (operations, taskless\noperations, failed, unconfirmed, pending reconciliation).\nNo agent self-reported metrics, no scoring. Slim by\ndefault (totals + compact per-agent counts); detail=1\nadds per_task rows and instance lists.",
         "operationId": "protocol_stats_protocol_stats_get",
         "parameters": [
+          {
+            "name": "detail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Detail"
+            }
+          },
           {
             "name": "X-FastMesh-Token",
             "in": "header",

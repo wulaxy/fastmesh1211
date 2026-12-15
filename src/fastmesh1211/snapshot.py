@@ -1,19 +1,23 @@
-"""One-request desktop snapshot.
+"""One-request desktop snapshot, lean by default (0.10.39).
 
-Over a relay tunnel every request costs a full round trip
-(measured 0.33-0.66s), so "system + windows + control state +
-recent events" as four calls is seconds of pure latency.
-GET /snapshot returns the lean summary in one response.  No
-screenshot by default (bandwidth); ``?screenshot=1`` embeds a
-small JPEG as base64 for agents that want state+image atomically.
+Over a relay tunnel every request costs a full round trip, so
+GET /snapshot returns windows/focus/control/desktop_state/
+lease/activity/agent/version + a compact system summary +
+compact capabilities + mailbox unread count in ONE response.
+Heavy sections are on demand via ``include=``:
 
-0.10.28: ``?include=elements,screenshot`` composes the heavy
-sections explicitly (elements = lean UIA tree of the foreground
-window), so the agent's main observe loop — screenshot + windows +
-elements + epoch — is ONE round trip instead of three.  The
-response also carries ``desktop_state`` (folded in from the removed
-GET /gui/state) and ``capabilities`` (version + feature flags, so
-an agent can adapt without probing endpoints).
+- ``elements`` / ``screenshot`` — foreground UIA tree / embedded
+  standard-tier JPEG (960px q60; ``detail=high`` upgrades,
+  explicit ``max_width``/``quality`` always win)
+- ``system_detail`` — disks + top_processes inside ``system``
+- ``capabilities`` — full feature-flag dict (default is compact:
+  snapshot_include + intent lanes/capabilities)
+- ``monitors`` — monitor list (default omitted)
+
+Recent events are opt-in too: ``events=N`` (default 0; the
+``events`` key stays for compatibility with an empty list).
+A successful snapshot implies the service is healthy — do not
+chain /health + /snapshot.
 """
 from __future__ import annotations
 
@@ -36,7 +40,7 @@ from .windows import enum_windows
 router = APIRouter()
 
 
-def _system_summary() -> dict | None:
+def _system_summary(detail: bool = False) -> dict | None:
     if psutil is None:
         return None
     try:
@@ -44,31 +48,33 @@ def _system_summary() -> dict | None:
     except Exception:
         cpu = None
     mem = psutil.virtual_memory()
-    disks = []
-    for part in psutil.disk_partitions(all=False):
-        try:
-            usage = psutil.disk_usage(part.mountpoint)
-        except Exception:
-            continue
-        disks.append({"device": part.device,
-                      "mountpoint": part.mountpoint,
-                      "percent": usage.percent,
-                      "free": usage.free})
-    try:
-        top = _top_processes_native(limit=3)
-        if top is None:
-            top = _top_processes_psutil(limit=3)
-    except Exception:
-        top = []
-    return {
+    out = {
         "cpu_percent": cpu,
         "cpu_count_logical": psutil.cpu_count(logical=True),
         "memory": {"total": mem.total, "available": mem.available,
                    "percent": mem.percent},
-        "disks": disks,
         "process_count": len(psutil.pids()),
-        "top_processes": top,
     }
+    if detail:
+        disks = []
+        for part in psutil.disk_partitions(all=False):
+            try:
+                usage = psutil.disk_usage(part.mountpoint)
+            except Exception:
+                continue
+            disks.append({"device": part.device,
+                          "mountpoint": part.mountpoint,
+                          "percent": usage.percent,
+                          "free": usage.free})
+        try:
+            top = _top_processes_native(limit=3)
+            if top is None:
+                top = _top_processes_psutil(limit=3)
+        except Exception:
+            top = []
+        out["disks"] = disks
+        out["top_processes"] = top
+    return out
 
 
 def _event_summary(limit: int) -> dict:
@@ -82,7 +88,8 @@ def _event_summary(limit: int) -> dict:
     return {"recent": summary, "latest_id": bus.latest_id()}
 
 
-_INCLUDE_KNOWN = ("elements", "screenshot")
+_INCLUDE_KNOWN = ("elements", "screenshot", "system_detail",
+                  "capabilities", "monitors")
 
 
 def _parse_include(include: str | None, screenshot: bool) -> set[str]:
@@ -105,6 +112,14 @@ def _derived_activity():
         return store.derived_activity()
     except Exception:
         return None
+
+
+def _mailbox_unread(agent_id: str | None) -> int:
+    try:
+        from .mailbox import store as mailbox_store
+        return mailbox_store.unread_count(agent_id)
+    except Exception:
+        return 0
 
 
 CAPABILITIES = {
@@ -131,29 +146,47 @@ CAPABILITIES = {
     "task_optional": True,
     "derived_activity": True,
     "session_grouping_display_only": True,
+    "screenshot_tiers": ["standard", "high"],
+    "slim_responses": True,
+}
+
+# Default capabilities: only what steers the next call. The full
+# flag dict is include=capabilities.
+CAPABILITIES_COMPACT = {
+    "snapshot_include": list(_INCLUDE_KNOWN),
+    "intent_lanes": CAPABILITIES["intent_lanes"],
+    "intent_capabilities": CAPABILITIES["intent_capabilities"],
+    "operation_first": True,
+    "task_optional": True,
 }
 
 
 @router.get("/snapshot", dependencies=[Depends(require_token)])
 def snapshot(request: Request,
-             events: int = Query(default=5, ge=0, le=50),
+             events: int = Query(default=0, ge=0, le=50),
              screenshot: bool = Query(default=False),
              include: str | None = Query(default=None),
              elements_depth: int = Query(default=6, ge=0, le=12),
              elements_max: int = Query(default=300, ge=1, le=2000),
-             max_width: int = Query(default=1280, ge=160, le=3840)):
-    """System summary + visible windows + control state (with
-    epoch) + desktop state + foreground/cursor + recent software
-    events, in one round trip.  ``include=elements,screenshot``
-    adds the foreground window's UIA tree and a small JPEG.
-    Start GUI work from this instead of chaining /system +
-    /gui/windows + /gui/control-state + /events."""
+             detail: str | None = Query(default=None),
+             quality: int | None = Query(default=None),
+             max_width: int | None = Query(default=None)):
+    """Lean one-round-trip snapshot: windows, focus, control
+    (epoch), desktop_state, GUI lease, derived activity, agent,
+    version, compact system/capabilities, mailbox_unread.
+    include=elements,screenshot is the one-call observe step
+    (standard screenshot tier 960px q60; detail=high or explicit
+    max_width/quality upgrades). include=system_detail adds
+    disks/top_processes, include=capabilities the full flag
+    dict, include=monitors the monitor list; events=N adds
+    recent events (default 0). Success implies health."""
     wanted = _parse_include(include, screenshot)
     state = fresh_state()
     try:
         windows = enum_windows(include_hidden=False)
     except Exception:
         windows = []
+    identity = identity_from_request(request)
     out = {
         "ok": True,
         "version": __version__,
@@ -163,16 +196,21 @@ def snapshot(request: Request,
         "cursor": state["cursor"],
         "windows": windows,
         "window_count": len(windows),
-        "monitors": _monitors(),
-        "system": _system_summary(),
+        "system": _system_summary(
+            detail="system_detail" in wanted),
         "events": _event_summary(events),
         "desktop_state": desktop_state(),
-        "capabilities": CAPABILITIES,
-        "agent": (identity_from_request(request).public()
-                  if identity_from_request(request) else None),
+        "capabilities": (CAPABILITIES
+                         if "capabilities" in wanted
+                         else CAPABILITIES_COMPACT),
+        "agent": identity.public() if identity else None,
         "gui_lease": gui_lease.current(),
         "activity": _derived_activity(),
+        "mailbox_unread": _mailbox_unread(
+            identity.agent_id if identity else None),
     }
+    if "monitors" in wanted:
+        out["monitors"] = _monitors()
     if "elements" in wanted:
         from .uia import foreground_elements
 
@@ -183,8 +221,10 @@ def snapshot(request: Request,
         # base64 so state and image arrive atomically (one RTT).
         from .screenshot import screenshot as capture
 
-        resp = capture(format="jpeg", quality=70, max_width=max_width,
-                       monitor=1, x=None, y=None, width=None, height=None)
+        resp = capture(format="jpeg", detail=detail,
+                       quality=quality, max_width=max_width,
+                       monitor=1, x=None, y=None, width=None,
+                       height=None)
         out["screenshot"] = {
             "format": "jpeg",
             "base64": base64.b64encode(resp.body).decode("ascii"),

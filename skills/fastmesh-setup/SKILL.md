@@ -11,8 +11,9 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
   `FASTMESH1211_AGENT_ID` (must match your token; mismatch = 403).
   Identity comes from the token — verify with `agent_me` /
   `GET /agents/me`. Never borrow another agent's token.
-- Same overlay network required. First call `health`, then
-  `agent_me`. No registration ceremony (0.10.38): writes
+- Same overlay network required. First call `snapshot`
+  (implies health; no health+snapshot chain), `agent_me`
+  only to confirm identity. No registration ceremony (0.10.38): writes
   auto-record an Operation server-side; explicit Task only for
   delegation/long/owner-visible work.
 - AgentKit: read `START-HERE.md`, run `install.py` (merges MCP

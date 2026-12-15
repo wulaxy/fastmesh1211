@@ -12,6 +12,40 @@ from .security import require_token
 
 router = APIRouter()
 
+# Dual tier (0.10.39): the tunnel is bandwidth-bound, so the
+# default ("standard") shot is 960px wide at JPEG q60. Upgrade
+# on demand with detail=high (full resolution, q85) or explicit
+# max_width/quality — explicit parameters always win over the
+# tier. A crop is unchanged: no default resize/quality change
+# is applied to an explicitly cropped region.
+STANDARD_MAX_WIDTH = 960
+STANDARD_QUALITY = 60
+HIGH_QUALITY = 85
+CROP_QUALITY = 80
+
+
+def resolve_screenshot_params(detail: str | None = None,
+                              quality: int | None = None,
+                              max_width: int | None = None,
+                              crop: bool = False
+                              ) -> tuple[int, int | None]:
+    """(quality, max_width) for a tier; explicit params win."""
+    tier = (detail or "standard").strip().lower()
+    if tier not in ("standard", "high"):
+        raise HTTPException(
+            status_code=400,
+            detail="detail must be standard or high")
+    if crop:
+        default_quality, default_width = CROP_QUALITY, None
+    elif tier == "high":
+        default_quality, default_width = HIGH_QUALITY, None
+    else:
+        default_quality = STANDARD_QUALITY
+        default_width = STANDARD_MAX_WIDTH
+    return (default_quality if quality is None else quality,
+            default_width if max_width is None else max_width)
+
+
 _monitors_cache: tuple[float, list] = (0.0, [])
 
 
@@ -41,11 +75,17 @@ def _monitors():
 
 
 @router.post("/screenshot", dependencies=[Depends(require_token)])
-def screenshot(format: str = Query(default="jpeg"), quality: int = Query(default=80),
+def screenshot(format: str = Query(default="jpeg"),
+               detail: str | None = Query(default=None),
+               quality: int | None = Query(default=None),
                max_width: int | None = Query(default=None),
                monitor: int = Query(default=1),
                x: int | None = Query(default=None), y: int | None = Query(default=None),
                width: int | None = Query(default=None), height: int | None = Query(default=None)):
+    """Standard tier by default (max_width=960, quality=60);
+    detail=high upgrades to full resolution q85. Explicit
+    quality/max_width always win. Crop geometry is unchanged
+    (no default resize on a cropped region)."""
     try:
         import mss
         from PIL import Image
@@ -58,6 +98,8 @@ def screenshot(format: str = Query(default="jpeg"), quality: int = Query(default
         if x < 0 or y < 0 or width <= 0 or height <= 0:
             raise HTTPException(status_code=400, detail="crop x/y must be >= 0 and width/height > 0")
         crop = (x, y, width, height)
+    quality, max_width = resolve_screenshot_params(
+        detail, quality, max_width, crop=crop is not None)
     try:
         with mss.MSS() as sct:
             if len(sct.monitors) < 2:

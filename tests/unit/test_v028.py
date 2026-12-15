@@ -63,21 +63,33 @@ def test_snapshot_capabilities_and_desktop_state(monkeypatch):
     monkeypatch.setattr(snapshot, "desktop_state",
                         lambda: {"state": "normal"})
     monkeypatch.setattr(snapshot, "enum_windows", lambda **kw: [])
-    monkeypatch.setattr(snapshot, "_system_summary", lambda: None)
+    monkeypatch.setattr(snapshot, "_system_summary",
+                        lambda detail=False: None)
     monkeypatch.setattr(snapshot, "_monitors", lambda: [])
     resp = client.get("/snapshot?events=0", headers=AUTH)
     assert resp.status_code == 200
     body = resp.json()
     assert body["desktop_state"] == {"state": "normal"}
-    assert body["capabilities"]["condition_wait"] is True
+    # 0.10.39: compact capabilities by default; full flag dict
+    # via include=capabilities.
+    assert body["capabilities"]["operation_first"] is True
+    assert "condition_wait" not in body["capabilities"]
+    assert "monitors" not in body
+    assert body["mailbox_unread"] == 0
     assert "elements" not in body  # lean by default
+    full = client.get(
+        "/snapshot?events=0&include=capabilities,monitors",
+        headers=AUTH).json()
+    assert full["capabilities"]["condition_wait"] is True
+    assert full["monitors"] == []
 
 
 def test_snapshot_include_elements(monkeypatch):
     monkeypatch.setattr(snapshot, "desktop_state",
                         lambda: {"state": "normal"})
     monkeypatch.setattr(snapshot, "enum_windows", lambda **kw: [])
-    monkeypatch.setattr(snapshot, "_system_summary", lambda: None)
+    monkeypatch.setattr(snapshot, "_system_summary",
+                        lambda detail=False: None)
     monkeypatch.setattr(snapshot, "_monitors", lambda: [])
     import fastmesh1211.uia as uia
     monkeypatch.setattr(uia, "foreground_elements",
