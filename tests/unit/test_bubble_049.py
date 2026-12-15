@@ -124,3 +124,15 @@ def test_anomaly_and_stale_and_idle():
         store._save_locked()
     display = mgr.display()
     assert display.label == "待核对" and display.dot == "red"
+
+
+def test_old_stale_task_hidden():
+    mgr = ActivityManager(clock=FakeClock())
+    old = time.time() - 11 * 3600
+    task = _task("old1", status="stale", created=old, owner="legacy")
+    from fastmesh1211.protocol import store
+    with store._lock:
+        store._tasks["old1"]["last_activity_at"] = old
+        store._tasks["old1"]["updated_at"] = old
+        store._save_locked()
+    assert mgr.display().hidden

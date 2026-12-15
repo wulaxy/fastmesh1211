@@ -1198,6 +1198,8 @@ class ProtocolStore:
                 phrase, state = "状态陈旧", "stale"
             else:
                 phrase, state = "最近执行", "recent"
+            if state == "stale" and age > 3600 and not pending:
+                return None  # old history, not current activity
             intent = op.get("intent") or ""
             if not intent:
                 for other in sorted(
@@ -1329,7 +1331,11 @@ class ProtocolStore:
                         task.get("created_at"), "normal")
             # Stale: was active, no fresh signal.
             stale_tasks = [t for t in tasks
-                           if t.get("status") == "stale"]
+                           if t.get("status") == "stale"
+                           and now - (t.get("last_activity_at")
+                                      or t.get("updated_at")
+                                      or t.get("created_at")
+                                      or now) <= 3600]
             for task in stale_tasks:
                 add(6, task_owner(task), "状态过期", "grey",
                     task.get("created_at"), "stale")
