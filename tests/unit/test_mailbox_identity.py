@@ -45,13 +45,10 @@ def http_env(tmp_path, monkeypatch, registry):
     monkeypatch.setattr(mailbox_mod.store, "_dir", tmp_path)
     monkeypatch.setattr(mailbox_mod.store, "_loaded", False)
     monkeypatch.setattr(mailbox_mod.store, "_messages", [])
-    old_mode = settings.admission_mode
-    settings.admission_mode = "strict"
     client = AgentRouter()
     for agent_id in ("agent-a", "muse-1", "watcher"):
         client.register(agent_id)
     yield client, tok_x, tok_m, tok_r, store
-    settings.admission_mode = old_mode
 
 
 def _h(agent_id, task=None):
@@ -212,15 +209,8 @@ def test_http_mailbox_flow(http_env):
                     headers=_h(tok_x))
     assert r.status_code == 400
     # inbox + ack
-    inbox = client.get("/mailbox/inbox", headers=_h(tok_m)).json()
+    inbox = client.post("/mailbox/receive", json={}, headers=_h(tok_m)).json()
     assert [m["id"] for m in inbox["messages"]] == [msg_id]
-    r = client.post(f"/mailbox/messages/{msg_id}/ack", json={},
-                    headers=_h(tok_m))
-    assert r.json()["message"]["status"] == "acked"
-    # sender resolves
-    r = client.post(f"/mailbox/messages/{msg_id}/resolve", json={},
-                    headers=_h(tok_x))
-    assert r.json()["message"]["status"] == "resolved"
     # the removed shared identity is not a recipient any more
     r = client.post("/mailbox/messages",
                     json={"to_agent_id": "legacy", "body": "旧的也看"},
@@ -293,7 +283,7 @@ def test_http_delegation_decline_and_guards(http_env):
                     json={"reason": "没空"}, headers=_h(tok_m))
     assert r.status_code == 200
     assert r.json()["task"]["status"] == "cancelled"
-    inbox = client.get("/mailbox/inbox", headers=_h(tok_x)).json()
+    inbox = client.post("/mailbox/receive", json={}, headers=_h(tok_x)).json()
     assert any("没空" in m["body"] for m in inbox["messages"])
     # parent free to complete after decline
     r = client.post(f"/protocol/tasks/{parent['id']}/complete",
@@ -346,7 +336,7 @@ def test_http_capability_deny_before_execution(http_env):
     assert r.status_code == 403
     assert r.json()["capability"] == "file_read"
     # mailbox + observation still allowed
-    r = client.get("/mailbox/inbox", headers=_h(tok_l))
+    r = client.post("/mailbox/receive", json={}, headers=_h(tok_l))
     assert r.status_code == 200
     me = client.get("/agents/me", headers=_h(tok_l)).json()
     assert me["agent"]["capabilities"]["exec"] is False

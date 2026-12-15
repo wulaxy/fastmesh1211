@@ -286,16 +286,3 @@ def test_write_result_slim_and_detail_full(tmp_path):
                      headers={**H, "X-FastMesh-Detail": "full"})
     assert r3.json()["result"]["verification"] == "confirmed"
 
-
-def test_activity_note_deprecated_but_compat():
-    tid = client.post("/protocol/tasks",
-                      json={"title": "旧活动汇报"},
-                      headers=H).json()["task"]["id"]
-    r = client.post(f"/protocol/tasks/{tid}/update",
-                    json={"activity_note": "正在干活"}, headers=H)
-    assert r.status_code == 200
-    assert "deprecated" in r.json()
-    assert r.json()["task"]["activity_note"] == "正在干活"
-    r2 = client.post(f"/protocol/tasks/{tid}/update",
-                     json={"title": "新标题"}, headers=H)
-    assert "deprecated" not in r2.json()

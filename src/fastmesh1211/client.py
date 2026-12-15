@@ -125,7 +125,6 @@ class FastMesh1211Client:
     ):
         self.base_url = (base_url
                          or os.environ.get("FASTMESH1211_URL")
-                         or os.environ.get("MUSE_AGENT_URL")
                          or "http://127.0.0.1:8001").rstrip("/")
         self.agent_id = (agent_id
                          or os.environ.get("FASTMESH1211_AGENT_ID")
@@ -850,9 +849,6 @@ class FastMesh1211Client:
             "GET", f"/protocol/sessions?limit={limit}"
                    f"&detail={int(detail)}")
 
-    def admission(self):
-        return self.request("GET", "/protocol/admission")
-
     def stats(self, detail: bool = False):
         """Trusted server-derived counts; no self-reported
         metrics. Slim totals+per-agent unless detail=True."""
@@ -898,21 +894,12 @@ class FastMesh1211Client:
     # ------------------------------------------ mailbox/delegation
     def mailbox(self, action: str = "receive", **kwargs):
         """Action dispatcher mirroring the MCP mailbox tool.
-        Daily model is two actions: send / receive (ack_ids
-        confirms the previous batch). inbox/list/ack/resolve
-        stay for compatibility; ack is deprecated."""
+        Two actions: send / receive (ack_ids confirms
+        the previous batch)."""
         if action == "send":
             return self.mailbox_send(**kwargs)
         if action == "receive":
             return self.mailbox_receive(**kwargs)
-        if action == "inbox":
-            return self.mailbox_inbox(**kwargs)
-        if action == "list":
-            return self.mailbox_list(**kwargs)
-        if action == "ack":
-            return self.mailbox_ack(**kwargs)
-        if action == "resolve":
-            return self.mailbox_resolve(**kwargs)
         raise ValueError(f"unknown mailbox action: {action}")
 
     def mailbox_send(self, to_agent_id: str, body: str,
@@ -934,27 +921,6 @@ class FastMesh1211Client:
         return self.request("POST", "/mailbox/receive", {
             "ack_ids": list(ack_ids or []),
             "unread_only": unread_only, "limit": limit})
-
-    def mailbox_inbox(self, unread_only: bool = False,
-                      limit: int = 100):
-        """Compat read; prefer mailbox_receive (ack rides along)."""
-        return self.request(
-            "GET", f"/mailbox/inbox?unread_only="
-                   f"{str(unread_only).lower()}&limit={limit}")
-
-    def mailbox_list(self, limit: int = 100):
-        return self.request("GET",
-                            f"/mailbox/messages?limit={limit}")
-
-    def mailbox_ack(self, message_id: str):
-        """Deprecated: pass ack_ids to mailbox_receive instead."""
-        return self.request(
-            "POST", f"/mailbox/messages/{message_id}/ack", {})
-
-    def mailbox_resolve(self, message_id: str):
-        """Sender resolves own message (owner resolves in panel)."""
-        return self.request(
-            "POST", f"/mailbox/messages/{message_id}/resolve", {})
 
     def delegate(self, to_agent_id: str, title: str, body: str = "",
                  parent_task_id: str | None = None,

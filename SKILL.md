@@ -64,8 +64,7 @@ Generic click/type are never L1. Explicit Task
 (`protocol_task` start) only for delegation/long/owner-visible
 work; wrong task_id rejected, never downgraded. Optional
 `set_intent` bubble statement, absent = no penalty. Activity
-is derived from operations — never self-report it
-(activity_note deprecated).
+is derived from operations — never self-report it.
 Read the slim `result` {status, verification_category,
 needs_reconciliation, operation_id}: HTTP 200 is not success,
 `success_insufficient_verification` is not a confirmation.

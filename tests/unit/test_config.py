@@ -27,15 +27,3 @@ def test_old_config_keys_ignored_and_env_override(tmp_path):
     # No credential file is generated on first run.
     assert not (tmp_path / "token.txt").exists()
 
-
-def test_legacy_env_prefix_still_accepted(tmp_path):
-    cfg = tmp_path / "config.json"
-    cfg.write_text("{}", encoding="utf-8")
-    settings = load_settings(cfg, environ={"MUSE_AGENT_PORT": "9200"})
-    assert settings.port == 9200
-    # New prefix wins over the legacy one.
-    settings = load_settings(
-        cfg,
-        environ={"MUSE_AGENT_PORT": "9200", "FASTMESH1211_PORT": "9300"},
-    )
-    assert settings.port == 9300

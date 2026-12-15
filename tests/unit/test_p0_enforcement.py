@@ -8,7 +8,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fastmesh1211.app import create_app
-from fastmesh1211.config import _admission_mode
 from fastmesh1211.core import settings
 from fastmesh1211.protocol import store
 
@@ -18,10 +17,7 @@ client = TestClient(create_app(), client=("127.0.0.1", 50000))
 
 @pytest.fixture
 def strict():
-    old = settings.admission_mode
-    settings.admission_mode = "strict"
     yield
-    settings.admission_mode = old
 
 
 def _register(title="P0 测试"):
@@ -38,16 +34,6 @@ def _exec(tid, code):
               "wait_seconds": 10},
         headers={**H, "X-FastMesh-Task": tid})
 
-
-def test_admission_defaults(tmp_path):
-    assert _admission_mode({}, {}, None) == "strict"
-    cfg = tmp_path / "config.json"
-    cfg.write_text("{}")
-    assert _admission_mode({}, {}, cfg) == "audit"
-    assert _admission_mode({}, {"admission_mode": "strict"},
-                           cfg) == "strict"
-    assert _admission_mode({"FASTMESH1211_ADMISSION_MODE": "audit"},
-                           {}, None) == "audit"
 
 
 def test_taskless_write_admitted_and_wrong_task_rejected(
@@ -93,7 +79,6 @@ def test_taskless_write_admitted_and_wrong_task_rejected(
 def test_admission_mode_legacy_value_ignored(tmp_path):
     """audit/strict no longer gate writes; no temp task, no
     would_reject — just a taskless Operation."""
-    assert settings.admission_mode == "audit"
     target = tmp_path / "audit.txt"
     before = len(store.list_tasks(200))
     r = client.post("/files/text-write",
@@ -196,14 +181,11 @@ def test_reconciliation_blocks_completion():
     # Bubble phrase precedence.
     from fastmesh1211.activity import ActivityManager
     assert ActivityManager().display().label == "待核对"
-    r = client.post(f"/protocol/tasks/{tid}/reconcile",
-                    json={"execution_id": ex["id"],
-                          "action": "confirm",
+    r = client.post(f"/protocol/operations/{ex['id']}/reconcile",
+                    json={"action": "confirm",
                           "note": "checked UI, submitted"},
                     headers=H)
     assert r.status_code == 200
-    assert r.json()["task"]["status"] == "active"
-    assert r.json()["task"]["pending_reconciliation"] == 0
     r = client.post(f"/protocol/tasks/{tid}/complete", headers=H)
     assert r.json()["task"]["status"] == "completed"
 
@@ -215,7 +197,7 @@ def test_violated_and_unknown_need_reconciliation():
             tid, kind="gui", summary="x", outcome="done",
             evidence={"effect_status": effect})
         assert ex["reconciliation"]["state"] == "needed"
-        store.reconcile(tid, ex["id"], "void")
+        store.reconcile_operation(ex["id"], "void")
     task = store.get_task(tid)
     assert task["pending_reconciliation"] == 0
     store.update_task(tid, status="completed")

@@ -259,13 +259,10 @@ def http_agents(tmp_path, monkeypatch):
     from fastmesh1211 import protocol as protocol_mod
     monkeypatch.setattr(protocol_mod.store, "_dir", tmp_path)
     monkeypatch.setattr(protocol_mod.store, "_loaded", False)
-    old_mode = settings.admission_mode
-    settings.admission_mode = "strict"
     client = AgentRouter()
     for agent_id in ("agent-a", "muse-1", "watcher"):
         client.register(agent_id)
     yield client, "agent-a", "muse-1", "watcher"
-    settings.admission_mode = old_mode
 
 
 def _h(agent_id, task=None, agent=None):

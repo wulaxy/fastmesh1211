@@ -30,13 +30,10 @@ def http_env(tmp_path, monkeypatch):
     monkeypatch.setattr(mailbox_mod.store, "_dir", tmp_path)
     monkeypatch.setattr(mailbox_mod.store, "_loaded", False)
     monkeypatch.setattr(mailbox_mod.store, "_messages", [])
-    old_mode = settings.admission_mode
-    settings.admission_mode = "strict"
     client = AgentRouter()
     client.register("agent-a")
     client.register("muse-1")
     yield client, tok_x, tok_m
-    settings.admission_mode = old_mode
 
 
 def _h(agent_id):
@@ -87,12 +84,6 @@ def test_send_defaults_and_receive_ack_ids(http_env):
                       json={"ack_ids": [msg3["id"]]},
                       headers=_h(tok_x)).json()
     assert out["acked"] == [] and out["ack_skipped"] == [msg3["id"]]
-    # old ack endpoint still works, marked deprecated
-    r = client.post(f"/mailbox/messages/{msg3['id']}/ack", json={},
-                    headers=_h(tok_m))
-    assert r.status_code == 200
-    assert r.json()["deprecated"] is True
-    assert r.json()["message"]["status"] == "acked"
 
 
 def test_export_markdown_snapshot_redacted(tmp_path):

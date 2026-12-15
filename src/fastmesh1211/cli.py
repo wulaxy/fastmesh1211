@@ -15,7 +15,7 @@ def _print(value) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="fastmesh1211-client", description="Control a FastMesh1211 service")
-    parser.add_argument("--url", help="base URL (default: FASTMESH1211_URL / legacy MUSE_AGENT_URL or http://127.0.0.1:8001)")
+    parser.add_argument("--url", help="base URL (default: FASTMESH1211_URL or http://127.0.0.1:8001)")
     parser.add_argument("--proxy", help="proxy URL for tunnelled setups; empty string disables proxies")
     parser.add_argument("--agent-id", help="your agent id (default: FASTMESH1211_AGENT_ID); must match this device's binding")
     sub = parser.add_subparsers(dest="command", required=True)

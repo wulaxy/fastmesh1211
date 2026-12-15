@@ -467,7 +467,6 @@ class ProtocolStore:
 
     # ---------------------------------------------------------- tasks
     def create_task(self, title: str, *, temporary: bool = False,
-                    activity_note: str = "",
                     parent_task_id: str | None = None,
                     claimed_actor_id: str = "",
                     delegation_note: str = "",
@@ -534,8 +533,6 @@ class ProtocolStore:
             "delegation_note": sanitize_text(delegation_note),
             "depth": (int(parent.get("depth") or 0) + 1)
                      if parent else 0,
-            "activity_note": sanitize_text(activity_note),
-            "activity_note_at": now if activity_note else None,
             "created_at": now, "updated_at": now,
             "last_activity_at": now,
             "executions": [],
@@ -762,31 +759,7 @@ class ProtocolStore:
                         "operation_id": target["id"]}
             return None
 
-    def reconcile(self, task_id: str, execution_id: str,
-                  action: str, note: str = "") -> dict | None:
-        """Task-scoped reconcile (compat): resolves the operation,
-        returns the task. Completion stays blocked until none
-        pending on that task."""
-        if action not in ("confirm", "void"):
-            raise HTTPException(400, "action must be confirm or void")
-        with self._lock:
-            self._ensure_loaded()
-            task = self._tasks.get(task_id)
-            if task is None:
-                return None
-            known = execution_id in self._operations or any(
-                ex.get("id") == execution_id
-                for ex in task.get("executions", []))
-            if not known:
-                raise HTTPException(404, "execution not found")
-        self.reconcile_operation(execution_id, action, note)
-        with self._lock:
-            self._ensure_loaded()
-            task = self._tasks.get(task_id)
-            return self._public(task, full=True) if task else None
-
     def update_task(self, task_id: str, *, status: str | None = None,
-                    activity_note: str | None = None,
                     title: str | None = None) -> dict | None:
         with self._lock:
             self._ensure_loaded()
@@ -838,13 +811,10 @@ class ProtocolStore:
                         "pending_execution_ids": pending_ids,
                         "pending_operation_ids": pending_ids,
                         "instruction": "先核对每条待确认执行：POST "
-                            "/protocol/tasks/{id}/reconcile "
+                            "/protocol/operations/{id}/reconcile "
                             "{execution_id, action: confirm|void}，"
                             "再完成任务。不要盲目重试原操作。"})
                 task["status"] = status
-            if activity_note is not None:
-                task["activity_note"] = sanitize_text(activity_note)
-                task["activity_note_at"] = now
             if title:
                 task["title"] = sanitize_text(title, 120)
             task["updated_at"] = now
@@ -1723,8 +1693,6 @@ class ProtocolStore:
             "id": task["id"], "title": task["title"],
             "status": task["status"],
             "temporary": bool(task.get("temporary")),
-            "activity_note": task.get("activity_note", ""),
-            "activity_note_at": _iso(task.get("activity_note_at")),
             "created_at": _iso(task.get("created_at")),
             "updated_at": _iso(task.get("updated_at")),
             "last_activity_at": _iso(task.get("last_activity_at")),
@@ -1773,7 +1741,6 @@ AUTH = [Depends(require_auth)]
 
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    activity_note: str = ""
     parent_task_id: str | None = None
     claimed_actor_id: str = ""
     delegation_note: str = ""
@@ -1782,7 +1749,6 @@ class TaskCreate(BaseModel):
 
 class TaskUpdate(BaseModel):
     status: str | None = None
-    activity_note: str | None = None
     title: str | None = None
 
 
@@ -1835,7 +1801,7 @@ def create_task(req: TaskCreate, request: Request):
     if req.parent_task_id:
         store.owned_task(req.parent_task_id, identity)
     return {"ok": True, "task": store.create_task(
-        req.title, activity_note=req.activity_note,
+        req.title,
         parent_task_id=req.parent_task_id,
         claimed_actor_id=req.claimed_actor_id,
         delegation_note=req.delegation_note,
@@ -1858,25 +1824,15 @@ def get_task(task_id: str):
     return {"ok": True, "task": task}
 
 
-@router.patch("/protocol/tasks/{task_id}", dependencies=AUTH)
 @router.post("/protocol/tasks/{task_id}/update", dependencies=AUTH)
 def update_task(task_id: str, req: TaskUpdate, request: Request):
-    """Status/title update. activity_note is DEPRECATED
-    (0.10.39): kept for compatibility, but activity is derived
-    from operations — do not report it; use set_intent for a
-    bubble statement."""
+    """Status/title update."""
     store.owned_task(task_id, _identity(request))
     task = store.update_task(task_id, status=req.status,
-                             activity_note=req.activity_note,
                              title=req.title)
     if task is None:
         raise HTTPException(404, "task not found")
-    out = {"ok": True, "task": task}
-    if req.activity_note is not None:
-        out["deprecated"] = (
-            "activity_note is deprecated; activity is derived "
-            "from operations (use set_intent for display)")
-    return out
+    return {"ok": True, "task": task}
 
 
 @router.post("/protocol/tasks/{task_id}/complete", dependencies=AUTH)
@@ -1890,42 +1846,6 @@ def cancel_task(task_id: str, request: Request):
     return update_task(task_id, TaskUpdate(status="cancelled"),
                        request)
 
-
-class ReconcileRequest(BaseModel):
-    execution_id: str
-    action: str  # confirm | void
-    note: str = ""
-
-
-@router.post("/protocol/tasks/{task_id}/reconcile",
-             dependencies=AUTH)
-def reconcile_task(task_id: str, req: ReconcileRequest,
-                   request: Request):
-    """Resolve one needs_reconciliation execution after checking
-    reality: confirm = effect happened, void = it did not (or was
-    superseded). Task completion is blocked until none pending.
-    Owner agent only (panel reconcile is the owner path)."""
-    store.owned_task(task_id, _identity(request))
-    task = store.reconcile(task_id, req.execution_id, req.action,
-                           req.note)
-    if task is None:
-        raise HTTPException(404, "task not found")
-    return {"ok": True, "task": task}
-
-
-@router.get("/protocol/admission", dependencies=AUTH)
-def admission_info():
-    """Write admission (0.10.38): identity + identity-card
-    capability; registration is automated server-side (Operation
-    auto-created before execution). Task optional; wrong task_id
-    rejected, never downgraded. admission_mode is a legacy config
-    value kept for compatibility and no longer gates writes."""
-    return {"ok": True,
-            "admission": "identity_capability",
-            "task_required": False,
-            "operation_recording": "automatic-before-execution",
-            "admission_mode": settings.admission_mode,
-            "legacy_admission_mode": settings.admission_mode}
 
 
 @router.get("/protocol/operations", dependencies=AUTH)

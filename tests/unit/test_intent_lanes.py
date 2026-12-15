@@ -26,10 +26,7 @@ client = TestClient(create_app(), client=("127.0.0.1", 50000))
 
 @pytest.fixture
 def strict():
-    old = settings.admission_mode
-    settings.admission_mode = "strict"
     yield
-    settings.admission_mode = old
 
 
 def _register(title="intent 测试"):

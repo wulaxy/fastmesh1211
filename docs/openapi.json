@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.48"
+    "version": "0.10.50"
   },
   "paths": {
     "/health": {
@@ -2404,58 +2404,12 @@
             }
           }
         }
-      },
-      "patch": {
-        "summary": "Update Task",
-        "description": "Status/title update. activity_note is DEPRECATED\n(0.10.39): kept for compatibility, but activity is derived\nfrom operations — do not report it; use set_intent for a\nbubble statement.",
-        "operationId": "update_task_protocol_tasks__task_id__patch",
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Task Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TaskUpdate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/protocol/tasks/{task_id}/update": {
       "post": {
         "summary": "Update Task",
-        "description": "Status/title update. activity_note is DEPRECATED\n(0.10.39): kept for compatibility, but activity is derived\nfrom operations — do not report it; use set_intent for a\nbubble statement.",
+        "description": "Status/title update.",
         "operationId": "update_task_protocol_tasks__task_id__update_post",
         "parameters": [
           {
@@ -2568,71 +2522,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/protocol/tasks/{task_id}/reconcile": {
-      "post": {
-        "summary": "Reconcile Task",
-        "description": "Resolve one needs_reconciliation execution after checking\nreality: confirm = effect happened, void = it did not (or was\nsuperseded). Task completion is blocked until none pending.\nOwner agent only (panel reconcile is the owner path).",
-        "operationId": "reconcile_task_protocol_tasks__task_id__reconcile_post",
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Task Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReconcileRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/protocol/admission": {
-      "get": {
-        "summary": "Admission Info",
-        "description": "Write admission (0.10.38): identity + identity-card\ncapability; registration is automated server-side (Operation\nauto-created before execution). Task optional; wrong task_id\nrejected, never downgraded. admission_mode is a legacy config\nvalue kept for compatibility and no longer gates writes.",
-        "operationId": "admission_info_protocol_admission_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
               }
             }
           }
@@ -3204,52 +3093,15 @@
         "description": "Store a message for another agent / owner / all. Response\nsays stored only — no delivery/notification claim. With a\n``delegation`` block this also creates an offered child task\nowned by the recipient under your parent task.",
         "operationId": "send_message_mailbox_messages_post",
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/MessageCreate"
               }
             }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
           },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "get": {
-        "summary": "List Messages",
-        "description": "Messages you sent or received (owner sees all in panel).",
-        "operationId": "list_messages_mailbox_messages_get",
-        "parameters": [
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "default": 100,
-              "title": "Limit"
-            }
-          }
-        ],
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3287,131 +3139,6 @@
           },
           "required": true
         },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/mailbox/inbox": {
-      "get": {
-        "summary": "Inbox",
-        "description": "Messages addressed to you (or all). Check at task start,\nwhen blocked/409, and at wrap-up — nothing pushes to you.\nPrefer POST /mailbox/receive (ack_ids rides along).",
-        "operationId": "inbox_mailbox_inbox_get",
-        "parameters": [
-          {
-            "name": "unread_only",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": false,
-              "title": "Unread Only"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "default": 100,
-              "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/mailbox/messages/{message_id}/ack": {
-      "post": {
-        "summary": "Ack Message",
-        "description": "Deprecated (0.10.42): confirm read via ack_ids on the\nnext POST /mailbox/receive instead. Kept working for old\nclients; semantics unchanged (ack != acceptance).",
-        "operationId": "ack_message_mailbox_messages__message_id__ack_post",
-        "deprecated": true,
-        "parameters": [
-          {
-            "name": "message_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Message Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/mailbox/messages/{message_id}/resolve": {
-      "post": {
-        "summary": "Resolve Message",
-        "operationId": "resolve_message_mailbox_messages__message_id__resolve_post",
-        "parameters": [
-          {
-            "name": "message_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Message Id"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -5352,29 +5079,6 @@
         "title": "ReceiveCreate",
         "description": "Daily receive (0.10.42): optionally confirm the previous\nbatch read via ack_ids, get the current inbox in one call."
       },
-      "ReconcileRequest": {
-        "properties": {
-          "execution_id": {
-            "type": "string",
-            "title": "Execution Id"
-          },
-          "action": {
-            "type": "string",
-            "title": "Action"
-          },
-          "note": {
-            "type": "string",
-            "title": "Note",
-            "default": ""
-          }
-        },
-        "type": "object",
-        "required": [
-          "execution_id",
-          "action"
-        ],
-        "title": "ReconcileRequest"
-      },
       "RequestResumeBody": {
         "properties": {
           "reason": {
@@ -5394,11 +5098,6 @@
             "maxLength": 200,
             "minLength": 1,
             "title": "Title"
-          },
-          "activity_note": {
-            "type": "string",
-            "title": "Activity Note",
-            "default": ""
           },
           "parent_task_id": {
             "anyOf": [
@@ -5445,17 +5144,6 @@
               }
             ],
             "title": "Status"
-          },
-          "activity_note": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Activity Note"
           },
           "title": {
             "anyOf": [

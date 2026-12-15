@@ -139,10 +139,6 @@ redacted — editing it changes nothing).
   confirms the previous batch read (only your own mail;
   unknown ids skipped) and returns the current inbox +
   `unread` in one call. Receiving alone marks nothing read.
-- Compat: `GET /mailbox/inbox`, `GET /mailbox/messages`,
-  `POST /mailbox/messages/{id}/resolve` (sender/owner);
-  `POST /mailbox/messages/{id}/ack` is deprecated — use
-  `ack_ids` on the next receive.
 - Rate limit 30 messages/minute/agent (`429
   MAILBOX_RATE_LIMITED`). Secret-looking body spans (bearer/sk-
   keys, credential assignments) are redacted before storage and
@@ -243,15 +239,13 @@ execution — if recording fails the write is refused (500
 **optional** (delegation / long goal / owner-visible progress /
 explicit completion condition) and is never auto-created; no
 temp tasks. `428` no longer means missing registration; the
-legacy `admission_mode` config is parsed for compatibility and
-does not gate writes. An explicit `X-FastMesh-Task` (or
+An explicit `X-FastMesh-Task` (or
 `task_id`) is validated and **never downgraded**: nonexistent →
 404 `TASK_NOT_FOUND`, another agent's → 403 `TASK_NOT_OWNED`,
 terminal → 409 `TASK_TERMINAL`, offered delegation → 409
 `DELEGATION_NOT_ACCEPTED`. Optional `X-FastMesh-Intent`
 (percent-encoded statement, SDK `set_intent()`) shows on the
 bubble; absent = no penalty, never affects admission.
-`GET /protocol/admission` reports this model.
 
 **Results.** Write responses carry `operation_id` (+
 `execution_id`, same id), `protocol_task_id` (null when
@@ -299,14 +293,10 @@ authorization semantics.
 - `POST /protocol/tasks` `{title, requires_gui?}`
   → explicit Task (optional)
 - `GET /protocol/tasks?limit=` / `GET /protocol/tasks/{id}`
-- `PATCH /protocol/tasks/{task_id}` `{status?, title?}`
-  (`activity_note` accepted for compatibility but DEPRECATED:
-  activity is derived from operations; response flags it)
-- `POST /protocol/tasks/{task_id}/update` same as PATCH
+- `POST /protocol/tasks/{task_id}/update` `{status?, title?}`
 - `POST /protocol/tasks/{task_id}/complete` (409 if children
   open or reconciliation pending)
 - `POST /protocol/tasks/{task_id}/cancel`
-- `POST /protocol/tasks/{task_id}/reconcile` (compat, task-scoped)
 - `GET /timeline?limit=20` → slim summary rows (id, agent/
   display, kind/title, status, verification_category,
   `needs_reconciliation` only when true, timestamps, task/

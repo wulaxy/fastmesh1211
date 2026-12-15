@@ -150,7 +150,6 @@ class PanelApi:
             "takeover_pause": settings.takeover_pause,
             "resume_request": settings.resume_request,
             "auto_update_check": settings.auto_update_check,
-            "admission_mode": settings.admission_mode,
             "allowed_ips": sorted(settings.allowed_ips),
         }
 
@@ -655,12 +654,6 @@ class PanelApi:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "path": str(out)}
 
-    def set_admission(self, strict: bool) -> dict:
-        mode = "strict" if strict else "audit"
-        settings.admission_mode = mode
-        control.save_config(settings, {"admission_mode": mode})
-        return {"ok": True, "admission_mode": mode}
-
     def reconcile_execution(self, task_id: str, execution_id: str,
                             action: str) -> dict:
         """Panel reconcile at the Operation layer (taskless ops
@@ -811,7 +804,6 @@ class DesktopApp:
             settings.takeover_pause = fresh.takeover_pause
             settings.resume_request = fresh.resume_request
             settings.auto_update_check = fresh.auto_update_check
-            settings.admission_mode = fresh.admission_mode
             if fresh.config_path:
                 settings.config_path = fresh.config_path
         except Exception:

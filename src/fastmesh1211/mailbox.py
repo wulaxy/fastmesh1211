@@ -581,51 +581,6 @@ def receive(req: ReceiveCreate, request: Request):
             "note": _PEER_NOTE}
 
 
-@router.get("/mailbox/inbox", dependencies=AUTH)
-def inbox(request: Request, unread_only: bool = False,
-          limit: int = 100):
-    """Messages addressed to you (or all). Check at task start,
-    when blocked/409, and at wrap-up — nothing pushes to you.
-    Prefer POST /mailbox/receive (ack_ids rides along)."""
-    identity = _identity(request)
-    return {"ok": True, "agent_id": identity.agent_id,
-            "messages": store.list_for(
-                identity.agent_id, inbox_only=True,
-                unread_only=unread_only, limit=limit),
-            "note": _PEER_NOTE}
-
-
-@router.get("/mailbox/messages", dependencies=AUTH)
-def list_messages(request: Request, limit: int = 100):
-    """Messages you sent or received (owner sees all in panel)."""
-    identity = _identity(request)
-    return {"ok": True, "agent_id": identity.agent_id,
-            "messages": store.list_for(identity.agent_id,
-                                       limit=limit),
-            "note": _PEER_NOTE}
-
-
-@router.post("/mailbox/messages/{message_id}/ack",
-             dependencies=AUTH, deprecated=True)
-def ack_message(message_id: str, request: Request):
-    """Deprecated (0.10.42): confirm read via ack_ids on the
-    next POST /mailbox/receive instead. Kept working for old
-    clients; semantics unchanged (ack != acceptance)."""
-    identity = _identity(request)
-    return {"ok": True, "deprecated": True,
-            "instruction": "已读确认改走下次 receive 的 ack_ids，"
-                           "日常只用 send/receive 两动作。",
-            "message": store.ack(message_id, identity.agent_id)}
-
-
-@router.post("/mailbox/messages/{message_id}/resolve",
-             dependencies=AUTH)
-def resolve_message(message_id: str, request: Request):
-    identity = _identity(request)
-    return {"ok": True,
-            "message": store.resolve(message_id, identity.agent_id)}
-
-
 @router.post("/mailbox/delegate", dependencies=AUTH)
 def delegate(req: DelegateCreate, request: Request):
     """Offer a child task to another agent: child owned by the

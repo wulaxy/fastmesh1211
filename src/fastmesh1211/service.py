@@ -119,7 +119,6 @@ def _start_activity_runtime():
                     settings.overlay_badge = fresh.overlay_badge
                     settings.takeover_pause = fresh.takeover_pause
                     settings.resume_request = fresh.resume_request
-                    settings.admission_mode = fresh.admission_mode
                     manager.set_takeover_enabled(fresh.takeover_pause)
                     manager.set_resume_request_enabled(
                         fresh.resume_request)

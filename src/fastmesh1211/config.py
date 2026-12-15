@@ -15,8 +15,7 @@ from pathlib import Path
 
 
 def _env(env, name: str) -> str | None:
-    """FASTMESH1211_<name>, falling back to legacy MUSE_AGENT_<name>."""
-    return env.get(f"FASTMESH1211_{name}") or env.get(f"MUSE_AGENT_{name}")
+    return env.get(f"FASTMESH1211_{name}")
 
 
 def _default_data_dir() -> Path:
@@ -25,13 +24,6 @@ def _default_data_dir() -> Path:
         return Path(local_app_data) / "FastMesh1211"
     return Path.home() / ".local" / "share" / "fastmesh1211"
 
-
-def _legacy_data_dir() -> Path:
-    # Pre-rename (muse-agent) data location, read as a migration fallback.
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        return Path(local_app_data) / "muse-agent"
-    return Path.home() / ".local" / "share" / "muse-agent"
 
 
 def _candidate_config_paths() -> list[Path]:
@@ -47,7 +39,6 @@ def _candidate_config_paths() -> list[Path]:
         paths.append(exe_dir.parent / "config.json")
     paths.append(Path(__file__).resolve().parents[2] / "config.json")
     paths.append(_default_data_dir() / "config.json")
-    paths.append(_legacy_data_dir() / "config.json")
     # De-duplicate while preserving order.
     seen: set[str] = set()
     out: list[Path] = []
@@ -88,11 +79,6 @@ class Settings:
     # Panel checks GitHub Releases for a newer version on open
     # (throttled, silent on failure); never auto-downloads.
     auto_update_check: bool = True
-    # Legacy write-admission config (0.10.30 strict/audit). Since
-    # 0.10.38 admission is identity+capability based and Operation
-    # recording is automatic; this value is parsed for config
-    # compatibility only and no longer gates writes.
-    admission_mode: str = "strict"
 
     def __post_init__(self) -> None:
         if not str(self.data_dir).strip() or str(self.data_dir) == '.':
@@ -113,15 +99,6 @@ def _resolve_path(value: str | None, base: Path) -> Path | None:
     path = Path(value).expanduser()
     return path if path.is_absolute() else base / path
 
-
-def _admission_mode(env, raw: dict, path) -> str:
-    """strict for new installs; existing config without the key
-    defaults to audit so upgrades do not break old agents."""
-    value = _env(env, "ADMISSION_MODE") or raw.get("admission_mode")
-    if value:
-        value = str(value).strip().lower()
-        return value if value in ("strict", "audit") else "strict"
-    return "audit" if path is not None and path.is_file() else "strict"
 
 
 def load_settings(
@@ -157,6 +134,5 @@ def load_settings(
         takeover_pause=bool(raw.get('takeover_pause', True)),
         resume_request=bool(raw.get('resume_request', True)),
         auto_update_check=bool(raw.get('auto_update_check', True)),
-        admission_mode=_admission_mode(env, raw, path),
     )
     return settings

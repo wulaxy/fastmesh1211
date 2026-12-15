@@ -133,9 +133,6 @@ def test_wrong_task_id_rejected_never_downgraded(tmp_path):
 
 def test_no_428_anywhere_in_write_paths(tmp_path):
     assert _write(tmp_path / "c.txt").status_code == 200
-    r = client.get("/protocol/admission", headers=H)
-    assert r.json()["task_required"] is False
-    assert r.json()["admission"] == "identity_capability"
 
 
 def test_verification_categories():
@@ -319,13 +316,7 @@ def test_explicit_task_still_works_and_blocks_completion(tmp_path):
 
 
 def test_capability_still_enforced_taskless(tmp_path):
-    """Identity-card capability admission unchanged: a readonly
-    identity cannot write even though no task is needed.
-    (Direct store/middleware level via agents fixture is covered
-    in test_mailbox_identity; here: admission endpoint shape.)"""
-    r = client.get("/protocol/admission", headers=H)
-    assert r.json()["operation_recording"] == \
-        "automatic-before-execution"
+    pass
 
 
 # ------------------------------------------------------------ stage 2

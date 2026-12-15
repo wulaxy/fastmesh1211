@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.50 - 2026-12-15
+
+- 项目精简：删已废弃兼容层——信箱 inbox/list/ack/resolve
+  端点与 SDK/MCP 动作（日常只 send/receive）、
+  /protocol/admission、任务级 reconcile（只留 Operation 级）、
+  PATCH 任务更新（只留 POST update）、activity_note 字段、
+  admission_mode 配置、MUSE_AGENT_* 旧环境变量与旧数据目录、
+  仍用已删 Token 的集成测试。核心不变：设备绑定、
+  observe/act/sequence、信箱、气泡、面板。
+
 ## 0.10.49 - 2026-12-15
 
 - 气泡三层定版：谁负责 · 最重要的一件事 · 运行时长数字
