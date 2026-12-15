@@ -603,6 +603,45 @@ class PanelApi:
             return {"ok": False, "error": str(detail or exc)}
         return {"ok": True, **self.get_mailbox()}
 
+    def export_mailbox_md(self) -> dict:
+        """Owner-triggered one-time md snapshot (0.10.42):
+        non-authoritative, redacted, save dialog picks the
+        location (Desktop fallback). Editing the file changes
+        nothing server-side."""
+        from datetime import datetime
+
+        from .mailbox import MailboxStore, export_markdown
+        store = MailboxStore(data_dir=settings.data_dir)
+        messages = list(reversed(store.list_all(1000)))
+        text = export_markdown(messages)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        filename = f"FastMesh-信箱导出-{stamp}.md"
+        path = None
+        window = getattr(self._app, "window", None)
+        if window is not None:
+            try:
+                import webview
+                picked = window.create_file_dialog(
+                    webview.SAVE_DIALOG,
+                    directory=str(Path.home() / "Desktop"),
+                    save_filename=filename,
+                    file_types=("Markdown (*.md)",))
+                if picked:
+                    path = Path(picked[0] if isinstance(
+                        picked, (list, tuple)) else picked)
+                else:
+                    return {"ok": False, "cancelled": True}
+            except Exception:
+                path = None
+        if path is None:
+            path = Path.home() / "Desktop" / filename
+        try:
+            path.write_text(text, encoding="utf-8")
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "path": str(path),
+                "count": len(messages)}
+
     def copy_text(self, text: str) -> dict:
         try:
             return {"ok": clipboard.copy_text(str(text or ""))}
@@ -1498,8 +1537,17 @@ div.log .empty{color:var(--faint);padding:8px 6px}
  <section class="page" id="page-mailbox">
   <h1>信箱</h1>
   <div class="sect">
-   <div class="sect-head"><h2>Agent 之间的留言（你能看到全部）</h2>
-    <button class="btn ghost small" onclick="loadMailbox()">刷新</button></div>
+   <div class="sect-head"><h2>Agent 之间的留言（你能看到全部，最新在上）</h2>
+    <span>
+     <button class="btn ghost small" id="mail-filter-all"
+      onclick="setMailFilter('all')">全部</button>
+     <button class="btn ghost small" id="mail-filter-unread"
+      onclick="setMailFilter('unread')">只看未读</button>
+     <button class="btn ghost small"
+      onclick="exportMailboxMd()">导出 md 快照</button>
+     <button class="btn ghost small" onclick="loadMailbox()">刷新</button>
+    </span></div>
+   <p class="hint" id="mail-count"></p>
    <div id="mail-list"><div class="empty">加载中…</div></div>
   </div>
   <div class="sect"><h2>以主人身份发一条</h2>
@@ -2012,9 +2060,29 @@ const MAIL_TYPE={note:'留言',request:'请求',handover:'交接',blocked:'阻�
 const MAIL_STATUS={open:'未读',acked:'已读',resolved:'已解决'};
 const DELEG_STATE={offered:'委派等待接受',accepted:'委派已接受',
  declined:'委派已拒绝',done:'委派已完成',completed:'委派已完成'};
+let mailFilter='all',mailCache=null;
+function setMailFilter(f){mailFilter=f;
+ if(mailCache)renderMailbox(mailCache);}
+async function exportMailboxMd(){
+ const r=await api().export_mailbox_md();
+ if(r.ok)toast('已导出 '+r.count+' 条到 '+r.path);
+ else if(!r.cancelled)toast('导出失败：'+(r.error||''),true);}
 async function loadMailbox(){
  try{renderMailbox(await api().get_mailbox());}catch(e){}}
 function renderMailbox(r){
+ mailCache=r;
+ const all=r.messages||[];
+ const unreadN=all.filter(m=>m.status==='open'&&
+  !Object.keys(m.read_by||{}).length).length;
+ const cnt=document.getElementById('mail-count');
+ if(cnt)cnt.textContent='共 '+all.length+' 条，未读 '+unreadN+
+  ' 条。导出是那一刻的快照，改文件不影响信箱。';
+ for(const f of ['all','unread']){
+  const b=document.getElementById('mail-filter-'+f);
+  if(b)b.classList.toggle('primary',mailFilter===f);}
+ r={...r,messages:mailFilter==='unread'
+  ?all.filter(m=>m.status==='open'&&
+    !Object.keys(m.read_by||{}).length):all};
  const sel=document.getElementById('mail-to');
  if(sel&&r.agents)sel.innerHTML=r.agents.map(a=>
   '<option value="'+esc(a.agent_id)+'">'+esc(a.display_name)+'</option>').join('')
@@ -2035,7 +2103,9 @@ function renderMailbox(r){
    '<div class="body">'+esc(m.body)+'</div>'+
    '<div class="foot">'+(m.redacted?'含疑似密钥，已打码 · ':'')+
    esc(deleg.replace(/^ · /,''))+btn+'</div></div></div>';
- }).join(''):'<div class="empty">暂无留言。Agent 之间用信箱协调，你在这里能看到全部。</div>';}
+ }).join(''):'<div class="empty">'+(mailFilter==='unread'
+  ?'没有未读留言。'
+  :'暂无留言。Agent 之间用信箱协调，你在这里能看到全部。')+'</div>';}
 async function ownerSendMail(){
  const to=document.getElementById('mail-to').value;
  const body=document.getElementById('mail-body').value.trim();

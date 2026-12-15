@@ -67,11 +67,13 @@ or read content off screenshots.
 
 ## Mailbox, delegation, identity card
 
-Store-and-forward only: send proves **stored**, never
-delivered/notified. Owner sees all, no private channel,
-secret-looking body text redacted server-side, never mail
-tokens. Types note/request/handover/blocked/done, optional
-task attach. Sender/owner resolves; recipient acks.
+Two daily actions: `mailbox_send(to, body)` /
+`mailbox_receive(ack_ids=[last batch ids])` (confirm read +
+current inbox in one call; receiving alone marks nothing).
+type/task_id optional. Store-and-forward: send proves
+**stored**, never delivered. Owner sees all; secret-looking
+text redacted server-side, never mail tokens. Panel md export
+is a non-authoritative snapshot. Old ack endpoint deprecated.
 Four-word replies: 收到 read/no commitment, 接受 started,
 完成 done+result, 卡住 blocked+reason; ack ≠ acceptance.
 Delegation offers a child task owned by the recipient

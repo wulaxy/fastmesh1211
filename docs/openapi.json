@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastMesh1211",
-    "version": "0.10.41"
+    "version": "0.10.42"
   },
   "paths": {
     "/health": {
@@ -5438,10 +5438,81 @@
         }
       }
     },
+    "/mailbox/receive": {
+      "post": {
+        "summary": "Receive",
+        "description": "The daily receive (0.10.42): pass ``ack_ids`` from the\nprevious batch to confirm them read (only your own mail is\nacked; unknown ids are skipped), get the current inbox in\nthe same call. Send + receive are the whole daily model —\nreceiving alone never marks anything read, so a crash after\nfetching cannot fake an ack.",
+        "operationId": "receive_mailbox_receive_post",
+        "parameters": [
+          {
+            "name": "X-FastMesh-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fastmesh-Token"
+            }
+          },
+          {
+            "name": "X-Muse-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Muse-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceiveCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mailbox/inbox": {
       "get": {
         "summary": "Inbox",
-        "description": "Messages addressed to you (or all). Check at task start,\nwhen blocked/409, and at wrap-up — nothing pushes to you.",
+        "description": "Messages addressed to you (or all). Check at task start,\nwhen blocked/409, and at wrap-up — nothing pushes to you.\nPrefer POST /mailbox/receive (ack_ids rides along).",
         "operationId": "inbox_mailbox_inbox_get",
         "parameters": [
           {
@@ -5522,7 +5593,9 @@
     "/mailbox/messages/{message_id}/ack": {
       "post": {
         "summary": "Ack Message",
+        "description": "Deprecated (0.10.42): confirm read via ack_ids on the\nnext POST /mailbox/receive instead. Kept working for old\nclients; semantics unchanged (ack != acceptance).",
         "operationId": "ack_message_mailbox_messages__message_id__ack_post",
+        "deprecated": true,
         "parameters": [
           {
             "name": "message_id",
@@ -7412,6 +7485,31 @@
           "create_time"
         ],
         "title": "ProcessKill"
+      },
+      "ReceiveCreate": {
+        "properties": {
+          "ack_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Ack Ids"
+          },
+          "unread_only": {
+            "type": "boolean",
+            "title": "Unread Only",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit",
+            "default": 100
+          }
+        },
+        "type": "object",
+        "title": "ReceiveCreate",
+        "description": "Daily receive (0.10.42): optionally confirm the previous\nbatch read via ack_ids, get the current inbox in one call."
       },
       "ReconcileRequest": {
         "properties": {

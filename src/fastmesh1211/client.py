@@ -812,11 +812,15 @@ class FastMesh1211Client:
         return self.request("GET", f"/protocol/tree?limit={limit}")
 
     # ------------------------------------------ mailbox/delegation
-    def mailbox(self, action: str = "inbox", **kwargs):
-        """Action dispatcher mirroring the MCP mailbox tool:
-        send/inbox/list/ack/resolve."""
+    def mailbox(self, action: str = "receive", **kwargs):
+        """Action dispatcher mirroring the MCP mailbox tool.
+        Daily model is two actions: send / receive (ack_ids
+        confirms the previous batch). inbox/list/ack/resolve
+        stay for compatibility; ack is deprecated."""
         if action == "send":
             return self.mailbox_send(**kwargs)
+        if action == "receive":
+            return self.mailbox_receive(**kwargs)
         if action == "inbox":
             return self.mailbox_inbox(**kwargs)
         if action == "list":
@@ -830,16 +834,26 @@ class FastMesh1211Client:
     def mailbox_send(self, to_agent_id: str, body: str,
                      msg_type: str = "note",
                      task_id: str | None = None):
-        """Store a message for another agent/owner/all. Stored
-        only — never delivered/notified; they see it next time
-        they check. A peer message is NOT owner authorization."""
+        """Send: mailbox_send("muse-1", "收到，开始干").
+        type/task_id optional. Stored only — they see it next
+        time they receive. Peer mail is NOT owner authorization."""
         return self.request("POST", "/mailbox/messages", {
-            "to_agent_id": to_agent_id, "type": msg_type,
+            "to_agent_id": to_agent_id, "type": msg_type or "note",
             "body": body, "task_id": task_id})
+
+    def mailbox_receive(self, ack_ids=None,
+                        unread_only: bool = False,
+                        limit: int = 100):
+        """Receive: mailbox_receive() first time; next time
+        mailbox_receive(ack_ids=[ids from last batch]) confirms
+        those read and returns the current inbox in one call."""
+        return self.request("POST", "/mailbox/receive", {
+            "ack_ids": list(ack_ids or []),
+            "unread_only": unread_only, "limit": limit})
 
     def mailbox_inbox(self, unread_only: bool = False,
                       limit: int = 100):
-        """Check at task start / when blocked / at wrap-up."""
+        """Compat read; prefer mailbox_receive (ack rides along)."""
         return self.request(
             "GET", f"/mailbox/inbox?unread_only="
                    f"{str(unread_only).lower()}&limit={limit}")
@@ -849,6 +863,7 @@ class FastMesh1211Client:
                             f"/mailbox/messages?limit={limit}")
 
     def mailbox_ack(self, message_id: str):
+        """Deprecated: pass ack_ids to mailbox_receive instead."""
         return self.request(
             "POST", f"/mailbox/messages/{message_id}/ack", {})
 

@@ -117,20 +117,24 @@ resolve the current display name. `GET /agents/me` and
 owner sees everything in the panel 信箱 page (no private
 channel) and can send as `owner` / resolve any message.
 
-- `POST /mailbox/messages {to_agent_id, type, body, task_id?,
-  delegation?}` → `{stored: true, message}` — stored only,
-  never delivered/notified/pushed. `to_agent_id` is an agent id,
-  `owner`, `all`, or `legacy`. `type`:
-  `note|request|handover|blocked|done`; body ≤ 4KB; optional
-  `task_id` attach (validated to exist). `from_agent_id` is the
-  authenticated principal, unforgeable.
-- `GET /mailbox/inbox?unread_only=&limit=` — mail to you/all.
-  Check at task start, when blocked/409, at wrap-up.
-- `GET /mailbox/messages` — mail you sent or received.
-- `POST /mailbox/messages/{id}/ack` — recipient read-ack
-  (`read_by` timestamps, status `open → acked`).
-- `POST /mailbox/messages/{id}/resolve` — sender resolves
-  (owner resolves any in the panel; status `resolved`).
+Daily model is two actions (0.10.42): **send / receive**.
+Server is the sole authority; the panel can export a one-time
+md snapshot (owner-triggered, labelled non-authoritative,
+redacted — editing it changes nothing).
+
+- `POST /mailbox/messages {to_agent_id, body}` → stored only,
+  never delivered/notified/pushed. `type`
+  (`note|request|handover|blocked|done`, default `note`) and
+  `task_id` attach are optional, omitting is never penalised.
+  Body ≤ 4KB; `from_agent_id` is the authenticated principal.
+- `POST /mailbox/receive {ack_ids?, unread_only?, limit?}` —
+  confirms the previous batch read (only your own mail;
+  unknown ids skipped) and returns the current inbox +
+  `unread` in one call. Receiving alone marks nothing read.
+- Compat: `GET /mailbox/inbox`, `GET /mailbox/messages`,
+  `POST /mailbox/messages/{id}/resolve` (sender/owner);
+  `POST /mailbox/messages/{id}/ack` is deprecated — use
+  `ack_ids` on the next receive.
 - Rate limit 30 messages/minute/agent (`429
   MAILBOX_RATE_LIMITED`). Secret-looking body spans (`fm_…`
   tokens, bearer/sk- keys, `token=…` assignments) are redacted
@@ -152,8 +156,8 @@ back. Parent completion stays blocked until the child finishes.
 Depth limit 3; delegating to an agent already in the ancestor
 chain is rejected (`DELEGATION_CYCLE`); `needs_gui: true` to an
 agent without `desktop_gui` is rejected at creation
-(`DELEGATION_CAPABILITY`). SDK: `mailbox_send/inbox/list/ack/
-resolve`, `delegate/accept_delegation/decline_delegation`.
+(`DELEGATION_CAPABILITY`). SDK: `mailbox_send/mailbox_receive` (daily),
+`delegate/accept_delegation/decline_delegation`.
 MCP (advanced group): `mailbox`, `delegate` tools.
 
 ## Anti-conflict minimal set (0.10.37)

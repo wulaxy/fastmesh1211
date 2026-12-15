@@ -1,4 +1,7 @@
-"""Agent mailbox + cross-agent delegation (0.10.35).
+"""Agent mailbox + cross-agent delegation (0.10.35; 0.10.42
+minimal operation model: daily send/receive only, ack rides on
+the next receive as ``ack_ids``; server stays sole authority,
+md export is an owner-triggered non-authoritative snapshot).
 
 Store-and-forward only: a send response says ``stored`` — the
 server cannot wake an agent that is not running, so it never
@@ -284,6 +287,30 @@ class MailboxStore:
             self._save_locked()
             return self._public(msg)
 
+    def ack_many(self, message_ids, agent_id: str) -> dict:
+        """Batch read-ack (0.10.42): only mail addressed to the
+        caller (or all) is acked; unknown / not-recipient ids are
+        skipped, never fail the batch — the caller confirms the
+        previous receive batch, ids may already be pruned."""
+        acked, skipped = [], []
+        with self._lock:
+            self._ensure_loaded()
+            by_id = {m.get("id"): m for m in self._messages}
+            for mid in list(message_ids or [])[:500]:
+                msg = by_id.get(str(mid))
+                if msg is None or msg.get("to_agent_id") not in (
+                        agent_id, "all"):
+                    skipped.append(str(mid))
+                    continue
+                msg.setdefault("read_by", {}).setdefault(
+                    agent_id, self._clock())
+                if msg.get("status") == "open":
+                    msg["status"] = "acked"
+                acked.append(str(mid))
+            if acked:
+                self._save_locked()
+        return {"acked": acked, "skipped": skipped}
+
     def resolve(self, message_id: str, actor_agent_id: str) -> dict:
         """Sender or owner resolves. Recipients ack; they do not
         resolve other people's messages."""
@@ -320,6 +347,53 @@ class MailboxStore:
 
 
 store = MailboxStore()
+
+_TYPE_LABELS = {"note": "留言", "request": "请求",
+                "handover": "交接", "blocked": "阻塞",
+                "done": "完成"}
+_STATUS_LABELS = {"open": "未读", "acked": "已读",
+                  "resolved": "已解决"}
+
+
+def export_markdown(messages: list[dict],
+                    exported_at: float | None = None) -> str:
+    """One-time owner-triggered md snapshot (0.10.42). NOT
+    authoritative: editing the file changes nothing, state is
+    judged server-side only. Bodies were redacted before
+    storage and are re-redacted here as defence in depth."""
+    ts = exported_at if exported_at is not None else time.time()
+    when = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+    lines = [
+        "# FastMesh 信箱导出（快照）",
+        "",
+        f"- 导出时间：{when}",
+        f"- 共 {len(messages)} 条",
+        "- **非权威快照**：这是导出那一刻的副本，改这个文件"
+        "不会改变信箱；已读/解决等状态以 FastMesh 服务端为准。",
+        "- 疑似密钥已打码；文件是明文，自己保管好。",
+        "",
+    ]
+    for msg in messages:
+        body, _ = redact_body(str(msg.get("body") or ""))
+        created = str(msg.get("created_at") or "")[:16] \
+            .replace("T", " ")
+        head = (f"## {created} · {msg.get('from_display_name')}"
+                f" → {msg.get('to_display_name')}")
+        meta = [_TYPE_LABELS.get(msg.get("type"), "留言"),
+                _STATUS_LABELS.get(msg.get("status"),
+                                   str(msg.get("status") or ""))]
+        if msg.get("redacted"):
+            meta.append("含疑似密钥，已打码")
+        delegation = msg.get("delegation") or {}
+        if delegation.get("state"):
+            meta.append(f"委派：{delegation['state']}")
+        lines += [head, "", " · ".join(m for m in meta if m), ""]
+        lines += [f"> {line}" if line else ">"
+                  for line in body.splitlines()] or ["> （空）"]
+        lines.append("")
+    return "\n".join(lines)
+
+
 router = APIRouter()
 AUTH = [Depends(require_token)]
 
@@ -437,10 +511,21 @@ class DelegationSpec(BaseModel):
 
 class MessageCreate(BaseModel):
     to_agent_id: str
+    # Optional, defaults to a plain note; task_id optional too —
+    # omitting either is never penalised (0.10.42).
     type: str = "note"
     body: str = ""
     task_id: str | None = None
     delegation: DelegationSpec | None = None
+
+
+class ReceiveCreate(BaseModel):
+    """Daily receive (0.10.42): optionally confirm the previous
+    batch read via ack_ids, get the current inbox in one call."""
+    ack_ids: list[str] = Field(default_factory=list,
+                               max_length=500)
+    unread_only: bool = False
+    limit: int = 100
 
 
 class DelegateCreate(BaseModel):
@@ -475,18 +560,40 @@ def send_message(req: MessageCreate, request: Request):
     _validate_task_attach(req.task_id)
     message = store.send(
         from_agent_id=identity.agent_id, to_agent_id=to_agent_id,
-        msg_type=req.type, body=req.body, task_id=req.task_id)
+        msg_type=(req.type or "note"), body=req.body,
+        task_id=req.task_id)
     presence_store.counter(identity.agent_id, "mailbox_sent")
     return {"ok": True, "stored": True, "message": message,
             "note": "已存入信箱；对方下次主动查信箱时看到，"
                     "不承诺推送/已通知。" + _PEER_NOTE}
 
 
+@router.post("/mailbox/receive", dependencies=AUTH)
+def receive(req: ReceiveCreate, request: Request):
+    """The daily receive (0.10.42): pass ``ack_ids`` from the
+    previous batch to confirm them read (only your own mail is
+    acked; unknown ids are skipped), get the current inbox in
+    the same call. Send + receive are the whole daily model —
+    receiving alone never marks anything read, so a crash after
+    fetching cannot fake an ack."""
+    identity = _identity(request)
+    ack = store.ack_many(req.ack_ids, identity.agent_id) \
+        if req.ack_ids else {"acked": [], "skipped": []}
+    return {"ok": True, "agent_id": identity.agent_id,
+            "acked": ack["acked"], "ack_skipped": ack["skipped"],
+            "messages": store.list_for(
+                identity.agent_id, inbox_only=True,
+                unread_only=req.unread_only, limit=req.limit),
+            "unread": store.unread_count(identity.agent_id),
+            "note": _PEER_NOTE}
+
+
 @router.get("/mailbox/inbox", dependencies=AUTH)
 def inbox(request: Request, unread_only: bool = False,
           limit: int = 100):
     """Messages addressed to you (or all). Check at task start,
-    when blocked/409, and at wrap-up — nothing pushes to you."""
+    when blocked/409, and at wrap-up — nothing pushes to you.
+    Prefer POST /mailbox/receive (ack_ids rides along)."""
     identity = _identity(request)
     return {"ok": True, "agent_id": identity.agent_id,
             "messages": store.list_for(
@@ -506,10 +613,15 @@ def list_messages(request: Request, limit: int = 100):
 
 
 @router.post("/mailbox/messages/{message_id}/ack",
-             dependencies=AUTH)
+             dependencies=AUTH, deprecated=True)
 def ack_message(message_id: str, request: Request):
+    """Deprecated (0.10.42): confirm read via ack_ids on the
+    next POST /mailbox/receive instead. Kept working for old
+    clients; semantics unchanged (ack != acceptance)."""
     identity = _identity(request)
-    return {"ok": True,
+    return {"ok": True, "deprecated": True,
+            "instruction": "已读确认改走下次 receive 的 ack_ids，"
+                           "日常只用 send/receive 两动作。",
             "message": store.ack(message_id, identity.agent_id)}
 
 

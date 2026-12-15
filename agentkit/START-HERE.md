@@ -26,8 +26,9 @@
    task_id; it starts a subtask with `parent_task_id` +
    `claimed_actor_id`. Python SDK: plain writes, or optional
    `task_scope()`/`subtask()` for explicit tasks.
-5. Mailbox/delegation: `mailbox_unread` piggybacks on
-   snapshot/response header; check inbox when >0/blocked/wrap-up (store-and-forward, owner sees all; peer mail
+5. Mailbox/delegation: two daily actions send(to,body) /
+   receive(ack_ids=last batch); `mailbox_unread` piggybacks on
+   snapshot/response header (store-and-forward, owner sees all; peer mail
    is never owner authorization). `delegate` offers a child task
    to another agent. Your identity-card capabilities (owner-panel
    only) show in `agent_me`; denied = 403, ask the owner. Mailbox four-word convention (0.10.37, message semantics only, no state machine): start replies with 收到 (read, no commitment) / 接受 (started) / 完成 (done, with result) / 卡住 (blocked, with reason). Read-ack is not acceptance.
