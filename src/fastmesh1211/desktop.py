@@ -1411,7 +1411,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
  <section class="page" id="page-agents">
   <h1>Agent 与接入</h1>
   <div class="sect" id="device-sect" hidden>
-   <div class="sect-head"><h2>设备绑定</h2>
+   <div class="sect-head"><h2>设备绑定申请</h2>
     <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
    <div id="device-list"></div>
    <p class="hint">内网设备申请绑定后出现在这里。你批准后，那台设备直接以所选 Agent 身份连接，能力按身份卡勾选；不批准它没有任何权限。绑定随时可解除。</p>
@@ -1444,7 +1444,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    </div></div>
    <div class="step"><div class="step-n">3</div><div class="step-body">
     <div class="t">导出接入包 + 申请绑定</div>
-    <p class="sub" style="margin-bottom:12px">接入包是技能和文档，不含任何密钥，可以放心转发。对方加入内网后申请设备绑定，你在上方批准即可连接；不在内网的设备无法接入。</p>
+    <p class="sub" style="margin-bottom:12px">接入包是技能和文档，不含任何密钥，可以放心转发。对方加入内网后申请设备绑定，你在申请区批准即可连接；不在内网的设备无法接入。</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
      <button class="btn" onclick="exportKit()">__ICON_folder__导出接入包到桌面</button>
      <button class="btn primary" onclick="createAgent()">创建身份</button>
@@ -1858,9 +1858,10 @@ function agentRow(a){
  const line2=[a.agent_id,agoText(a.last_seen_age_seconds),
   a.holds_gui_lease?'正在用桌面':'',doing].filter(Boolean).join(' · ');
  const binds=a.device_bindings||[];
- const bindLine=binds.length?'<div class="agent-line2">已绑定设备：'+
-  binds.map(b=>esc(b.device_name||b.ip)+'（'+esc(b.ip)+'）').join('、')+'</div>'
-  :'<div class="agent-line2"><span class="warn">还没有绑定设备：对方申请后在上方批准。</span></div>';
+ const bindLine=binds.length?binds.map(b=>'<div class="agent-line2">已绑定设备：'+
+  esc(b.device_name||b.ip)+'（'+esc(b.ip)+'） '+
+  '<button class="btn ghost small" onclick="askUnbind(\''+esc(b.ip)+'\')">解除绑定</button></div>').join('')
+  :'<div class="agent-line2"><span class="warn">还没有绑定设备：对方申请后在申请区批准。</span></div>';
  const vc=a.virtual_clipboard||{};
  const vcLine=vc.chars?'<div class="agent-line2">虚拟剪贴板 '+vc.chars+' 字：'+esc(vc.preview||'')+(vc.preview_truncated?'…':'')+
   ' <button class="btn ghost small" onclick="clearVClip(\''+a.agent_id+'\')">清空</button></div>':'';
@@ -1933,20 +1934,12 @@ function deviceTier(i){
  document.getElementById('dev-caps-'+i).innerHTML=capBoxes('devcap'+i,caps);}
 function renderDevices(r){
  devicePending=r.device_pending||[];
- const binds=r.device_bindings||[],rej=r.device_rejected||[];
+ const rej=r.device_rejected||[];
  const sect=document.getElementById('device-sect');
  const el=document.getElementById('device-list');
  if(!sect||!el)return;
- sect.hidden=!(devicePending.length||binds.length||rej.length);
- const nameOf=id=>{const a=(r.agents||[]).find(x=>x.agent_id===id);
-  return a?a.display_name:id;};
+ sect.hidden=!(devicePending.length||rej.length);
  el.innerHTML=devicePending.map((d,i)=>deviceRow(d,i,r.agents||[])).join('')
-  +binds.map(b=>'<div class="agent"><div class="agent-line1">'+
-   '<span class="name">'+esc(b.device_name||b.ip)+'</span>'+
-   '<span class="chip blue">已绑定 · '+esc(nameOf(b.agent_id))+'</span>'+
-   '<span class="spacer"></span>'+
-   '<button class="btn ghost small" onclick="askUnbind(\''+esc(b.ip)+'\')">解除绑定</button></div>'+
-   '<div class="agent-line2">'+esc(b.ip)+' · 这台设备已绑定</div></div>').join('')
   +rej.map(d=>'<div class="agent"><div class="agent-line1">'+
    '<span class="name">'+esc(d.device_name||d.ip)+'</span>'+
    '<span class="chip bad">已拒绝</span><span class="spacer"></span>'+
@@ -2000,7 +1993,7 @@ async function createAgent(){
  const tier=document.getElementById('new-agent-tier').value;
  if(!id){toast('先填 Agent ID',true);return;}
  const r=await api().create_agent(id,name||id,tier,readCaps('wiz'));
- if(r.ok){renderAgents(r);toast('身份已创建，让对方申请设备绑定后在上方批准');}
+ if(r.ok){renderAgents(r);toast('身份已创建，让对方申请设备绑定后在申请区批准');}
  else toast('创建失败：'+(r.error||''),true);}
 function askRevokeAgent(id,name){
  ask('停用 '+name,'该 Agent 立即停用、设备绑定解除、桌面租约释放。之后重新批准它的设备绑定即可恢复。',async()=>{
