@@ -34,6 +34,21 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _reset_confirmations():
+    # Pending L3 confirmations now surface on the bubble (0.10.49);
+    # they must not leak between tests.
+    from fastmesh1211.intent import confirmations
+    with confirmations._lock:
+        confirmations._ensure_loaded()
+        confirmations._items.clear()
+        confirmations._save_locked()
+    yield
+    with confirmations._lock:
+        confirmations._items.clear()
+        confirmations._save_locked()
+
+
+@pytest.fixture(autouse=True)
 def _reset_gui_lease():
     # The GUI lease is process-wide and idle-releases after 5 min;
     # tests must not inherit a previous test's holder.

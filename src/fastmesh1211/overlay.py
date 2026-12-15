@@ -809,7 +809,8 @@ class Overlay:
                     changed.clear()
 
                 halo_name = display.halo if glow_on else "none"
-                if badge_on:
+                if badge_on and not getattr(display, "hidden",
+                                            False):
                     if display.dot == "white_red":
                         dot = RED if int(now / 0.45) % 2 else WHITE
                     elif display.dot == "red":

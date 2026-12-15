@@ -110,7 +110,7 @@ def test_classify_file_label_has_action_and_filename():
 def test_idle_display_is_waiting():
     mgr = ActivityManager(clock=FakeClock())
     display = mgr.display()
-    assert display.text == "Agent 等待操作"
+    assert display.text == "" and display.hidden
     assert display.idle and display.halo == "none"
     assert not display.clickable
 
@@ -135,7 +135,7 @@ def test_display_priority_and_hold():
     # Hold after completion, then back to waiting.
     assert mgr.display().kind == "view"
     clock.now += 1.6
-    assert mgr.display().text == "Agent 等待操作"
+    assert mgr.display().hidden
 
 
 def test_consecutive_ops_switch_without_flicker():
@@ -157,7 +157,7 @@ def test_takeover_halo_minimum_breath_and_hold():
     clock.now += 1.1
     assert mgr.display().halo == "blue"  # still breathing/holding
     clock.now += 1.0
-    assert mgr.display().text == "Agent 等待操作"
+    assert mgr.display().hidden
 
 
 def test_failed_and_unauthorized_alerts():
@@ -165,17 +165,17 @@ def test_failed_and_unauthorized_alerts():
     mgr = ActivityManager(clock=clock)
     op = mgr.begin_request("GET", "/files/download", {"path": "x"})
     mgr.finish(op, 404, path="/files/download")
-    assert mgr.display().text == "Agent 操作失败"
+    assert mgr.display().label == "操作失败"
     assert mgr.display().dot == "red"
     clock.now += 3
     op = mgr.begin_request("GET", "/gui/windows")
     mgr.finish(op, 401, path="/gui/windows")
-    assert mgr.display().text == "未授权请求被拒绝"
+    assert mgr.display().label == "未授权"
     clock.now += 3
     # Elevated-element 403 is an operation failure, not unauthorized.
     op = mgr.begin_request("GET", "/gui/elements")
     mgr.finish(op, 403, path="/gui/elements")
-    assert mgr.display().text == "Agent 操作失败"
+    assert mgr.display().label == "操作失败"
 
 
 # ------------------------------------------------------------ trigger logic
@@ -240,7 +240,7 @@ def test_resume_grace_then_unlock_and_session_cleared():
     _start_gui_session(mgr, clock)
     assert mgr.note_physical_input("key", now=clock.now)
     assert mgr.request_resume(now=clock.now)
-    assert mgr.display().text == "Agent 即将继续"
+    assert mgr.display().label == "即将继续"
     assert mgr.is_locked()  # still gated during grace
     # Mouse drift during grace does not re-lock.
     assert not mgr.note_physical_input(
@@ -248,7 +248,7 @@ def test_resume_grace_then_unlock_and_session_cleared():
     clock.now += 1.1
     mgr.tick(clock.now)
     assert not mgr.is_locked()
-    assert mgr.display().text == "Agent 等待操作"
+    assert mgr.display().hidden
     # Session cleared: user's own input no longer locks.
     assert not mgr.note_physical_input("click", now=clock.now)
 
@@ -366,7 +366,7 @@ def test_api_gate_423_and_control_endpoints(tmp_path):
 def test_health_does_not_change_display():
     client = TestClient(create_app(), client=("127.0.0.1", 50000))
     assert client.get("/health").status_code == 200
-    assert manager.display().text == "Agent 等待操作"
+    assert manager.display().hidden
 
 
 # ------------------------------------------------------------ MCP + misc

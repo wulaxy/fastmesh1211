@@ -1268,6 +1268,116 @@ class ProtocolStore:
                 "source": "derived-from-operations",
             }
 
+    def bubble_candidates(self) -> list[dict]:
+        """Three-layer bubble candidates (0.10.49): responsible
+        agent + one label + runtime.  Rank: 2 waiting owner,
+        3 anomaly/reconciliation, 4 subagent, 5 normal, 6 stale.
+        (Rank 1 controlling-desktop and L3 come from activity /
+        intent.)  Task/intent/flags stay in the panel."""
+        now = _now()
+        out: list[dict] = []
+
+        def add(rank, agent_id, label, dot, started, kind):
+            out.append({
+                "rank": rank, "kind": kind,
+                "agent_id": agent_id or "",
+                "display_name": self.agent_store.display_name(
+                    agent_id or HISTORY_ID),
+                "label": label, "dot": dot,
+                "started_at": started or now,
+            })
+
+        with self._lock:
+            self._ensure_loaded()
+            tasks = list(self._tasks.values())
+            for task in tasks:
+                self._refresh_stale_locked(task)
+            ops = list(self._operations.values())
+            # Waiting owner.
+            for task in tasks:
+                if task.get("status") == "waiting_user":
+                    add(2, task_owner(task), "等你", "amber",
+                        task.get("updated_at")
+                        or task.get("created_at"), "waiting")
+            # Anomaly: pending reconciliation first, then latest
+            # failed/rejected operation (until a newer op lands).
+            pending = [o for o in ops
+                       if (o.get("reconciliation") or {}).get(
+                           "state") == "needed"]
+            for op in pending:
+                add(3, op.get("agent_id"), "待核对", "red",
+                    op.get("started_at"), "reconciliation")
+            if ops:
+                latest = max(ops, key=lambda o: o.get(
+                    "started_at") or 0)
+                if latest.get("status") in ("failed", "rejected") \
+                        and now - (latest.get("finished_at")
+                                   or latest.get("started_at")
+                                   or now) <= SESSION_IDLE_SECONDS:
+                    add(3, latest.get("agent_id"), "操作失败",
+                        "red", latest.get("started_at"), "failed")
+            # Subagents: active child tasks grouped by responsible
+            # agent; count only, names/detail in panel.
+            groups: dict[str, list[dict]] = {}
+            for task in tasks:
+                if task.get("status") in TERMINAL:
+                    continue
+                if not (task.get("parent_task_id")
+                        or task.get("claimed_actor_id")):
+                    continue
+                if task.get("status") in (
+                        "waiting_user", "needs_reconciliation",
+                        "stale"):
+                    continue
+                groups.setdefault(task_owner(task), []).append(task)
+            for owner, children in groups.items():
+                label = "子代理" if len(children) == 1 else \
+                    f"{len(children)}个子代理"
+                add(4, owner, label, "blue",
+                    min(t.get("created_at") or now
+                        for t in children), "subagent")
+            # Normal: running operation, else active main task.
+            running = [o for o in ops
+                       if o.get("status") == "running"
+                       and now - (o.get("started_at") or now)
+                       <= self.stale_seconds]
+            for op in running:
+                task = self._tasks.get(op.get("task_id") or "")
+                if task and (task.get("parent_task_id")
+                             or task.get("claimed_actor_id")):
+                    continue  # subagent rank covers it
+                add(5, op.get("agent_id"),
+                    (op.get("title") or "操作")[:12], "blue",
+                    op.get("started_at"), "normal")
+            for task in tasks:
+                if task.get("status") in (
+                        "registered", "active", "offered"):
+                    if task.get("parent_task_id") or \
+                            task.get("claimed_actor_id"):
+                        continue
+                    add(5, task_owner(task), "操作", "blue",
+                        task.get("created_at"), "normal")
+            # Stale: was active, no fresh signal.
+            stale_tasks = [t for t in tasks
+                           if t.get("status") == "stale"]
+            for task in stale_tasks:
+                add(6, task_owner(task), "状态过期", "grey",
+                    task.get("created_at"), "stale")
+            if ops and not running:
+                latest = max(ops, key=lambda o: o.get(
+                    "started_at") or 0)
+                age = now - (latest.get("finished_at")
+                             or latest.get("started_at") or now)
+                if latest.get("status") == "running" or \
+                        SESSION_IDLE_SECONDS < age <= 3600:
+                    if latest.get("status") not in (
+                            "failed", "rejected"):
+                        add(6, latest.get("agent_id"),
+                            "状态过期", "grey",
+                            latest.get("started_at"), "stale")
+        return sorted(out, key=lambda c: (c["rank"],
+                                          c["started_at"]))
+
     def activity_list(self) -> list[dict]:
         with self._lock:
             self._ensure_loaded()

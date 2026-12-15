@@ -195,7 +195,7 @@ def test_reconciliation_blocks_completion():
     assert r.json()["detail"]["code"] == "RECONCILIATION_REQUIRED"
     # Bubble phrase precedence.
     from fastmesh1211.activity import ActivityManager
-    assert "等待核对" in ActivityManager().display().text
+    assert ActivityManager().display().label == "待核对"
     r = client.post(f"/protocol/tasks/{tid}/reconcile",
                     json={"execution_id": ex["id"],
                           "action": "confirm",

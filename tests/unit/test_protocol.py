@@ -78,8 +78,9 @@ def test_bubble_phrases():
         store._operations.clear(); store._save_locked()
     t = store.create_task("气泡任务")
     mgr = ActivityManager()
-    assert "等待 Agent" in mgr.display().text
+    assert mgr.display().label == "操作"
     store.update_task(t["id"], status="waiting_user")
-    assert "等待你" in mgr.display().text
+    disp = mgr.display()
+    assert disp.label == "等你" and disp.dot == "amber"
     store.update_task(t["id"], status="completed")
-    assert "已完成" in mgr.display().text
+    assert mgr.display().hidden

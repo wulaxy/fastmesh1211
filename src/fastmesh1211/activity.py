@@ -197,6 +197,7 @@ class Operation:
     started_at: float
     label: str = ""
     agent_name: str = ""
+    is_subagent: bool = False
 
     def __post_init__(self) -> None:
         if not self.label:
@@ -207,13 +208,47 @@ class Operation:
 class DisplayState:
     kind: str
     text: str
-    dot: str = "blue"    # blue | red | amber | white_red
+    dot: str = "blue"    # blue | red | amber | grey | white_red
     halo: str = "none"   # none | blue | amber | red (bubble halo)
     clickable: bool = False
     idle: bool = False
+    hidden: bool = False
+    # Three layers (0.10.49): responsible agent / one label /
+    # runtime numbers only, e.g. Muse · 子代理 · 12:34.
+    agent: str = ""
+    label: str = ""
+    duration_seconds: float | None = None
 
 
-IDLE_DISPLAY = DisplayState(IDLE, "Agent 等待操作", dot="blue", idle=True)
+IDLE_DISPLAY = DisplayState(IDLE, "", dot="blue", idle=True,
+                            hidden=True)
+
+_KIND_LABELS = {
+    VIEW: "查看屏幕", DESKTOP: "操作桌面", FILE: "操作文件",
+    EXEC: "执行命令", SYSTEM: "读取系统",
+    AGENT_TAKEOVER: "操作桌面",
+}
+
+
+def format_duration(seconds: float) -> str:
+    total = max(0, int(seconds))
+    if total >= 3600:
+        return f"{total // 3600}:{total % 3600 // 60:02d}:" \
+               f"{total % 60:02d}"
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _bubble(kind: str, agent: str, label: str,
+            duration: float | None, *, dot: str = "blue",
+            halo: str = "none", clickable: bool = False,
+            idle: bool = False) -> DisplayState:
+    parts = [p for p in (agent, label) if p]
+    if duration is not None:
+        parts.append(format_duration(duration))
+    return DisplayState(
+        kind, " · ".join(parts), dot=dot, halo=halo,
+        clickable=clickable, idle=idle, agent=agent, label=label,
+        duration_seconds=duration)
 
 
 def should_trigger_takeover(event: str, *, injected: bool,
@@ -311,19 +346,14 @@ class ActivityManager:
 
     # ------------------------------------------------------------ operations
     def begin(self, spec: OperationSpec | None,
-              agent_name: str = "") -> Operation | None:
+              agent_name: str = "",
+              is_subagent: bool = False) -> Operation | None:
         if spec is None:
             return None
         with self._lock:
             op = Operation(next(self._ids), spec, self._clock(),
-                           agent_name=agent_name)
-            if agent_name:
-                # Bubble names WHO is operating: Muse 正在接管 /
-                # 大肥鱼 查看屏幕 / 历史身份 执行命令.
-                label = op.label
-                if label.startswith("Agent "):
-                    label = label[len("Agent "):]
-                op.label = f"{agent_name} {label}"
+                           agent_name=agent_name,
+                           is_subagent=is_subagent)
             self._ops[op.id] = op
             if spec.gui_input:
                 self._last_gui_input_at = op.started_at
@@ -334,9 +364,11 @@ class ActivityManager:
     def begin_request(self, method: str, path: str,
                       query: Mapping[str, str] | None = None,
                       agent_name: str = "",
+                      is_subagent: bool = False,
                       ) -> Operation | None:
         return self.begin(classify(method, path, query),
-                          agent_name=agent_name)
+                          agent_name=agent_name,
+                          is_subagent=is_subagent)
 
     def begin_background(self, kind: str, label: str = "") -> Operation:
         return self.begin(OperationSpec(kind, label or _LABELS[kind]))
@@ -356,37 +388,40 @@ class ActivityManager:
         now = self._clock()
         with self._lock:
             if self._ops.pop(op.id, None) is None:
-                return  # already finished (streaming double-signal)
+                return
             if op.spec.gui_input:
                 self._last_gui_input_at = now
                 self._reset_move_anchor()
             if status in (401, 429) or (
                     status == 403 and not path.startswith("/gui/element")):
-                self._alert = (
-                    DisplayState(UNAUTHORIZED, "未授权请求被拒绝",
-                                 dot="red", halo="red"),
-                    now + self.alert_hold_seconds)
+                self._alert = ((UNAUTHORIZED, op.agent_name,
+                                "未授权", op.started_at),
+                               now + self.alert_hold_seconds)
             elif status is not None and status >= 400 and status != 423:
-                self._alert = (
-                    DisplayState(FAILED, "Agent 操作失败", dot="red",
-                                 halo="red"),
-                    now + self.alert_hold_seconds)
+                self._alert = ((FAILED, op.agent_name, "操作失败",
+                                op.started_at),
+                               now + self.alert_hold_seconds)
             else:
                 hold = self.hold_seconds
                 if op.spec.kind == AGENT_TAKEOVER:
-                    # At least one full breath of the halo, even for a
-                    # single instantaneous click.
                     hold = max(hold, self.breath_seconds,
                                op.started_at + self.breath_seconds - now)
-                self._recent = (self._display_for(op),
-                                now + max(hold, 0.0))
+                self._recent = (op, now + max(hold, 0.0))
         self._notify()
 
-    def _display_for(self, op: Operation) -> DisplayState:
+    def _op_candidate(self, op: Operation, now: float) -> tuple:
+        """(rank, DisplayState) for an in-flight/recent operation."""
+        dur = now - op.started_at
         if op.spec.kind == AGENT_TAKEOVER:
-            return DisplayState(AGENT_TAKEOVER, op.label,
-                                dot="white_red", halo="blue")
-        return DisplayState(op.spec.kind, op.label, dot="blue")
+            return 1, _bubble(AGENT_TAKEOVER, op.agent_name,
+                              "操作桌面", dur, dot="white_red",
+                              halo="blue")
+        if op.is_subagent:
+            return 4, _bubble("subagent", op.agent_name,
+                              "子代理", dur)
+        return 5, _bubble(op.spec.kind, op.agent_name,
+                          _KIND_LABELS.get(op.spec.kind, "操作"),
+                          dur)
 
     # ------------------------------------------------------------ display
     def display(self, now: float | None = None) -> DisplayState:
@@ -396,43 +431,58 @@ class ActivityManager:
             if self._state == "user_takeover":
                 return DisplayState(
                     USER_TAKEOVER, "用户接管中 · 点击让 Agent 继续",
-                    dot="amber", halo="amber", clickable=True)
+                    dot="amber", halo="amber", clickable=True,
+                    label="用户接管中")
             if self._state == "resuming":
-                return DisplayState(RESUMING, "Agent 即将继续",
-                                    dot="blue", halo="amber")
-            if self._alert is not None and now < self._alert[1]:
-                return self._alert[0]
-            if self._ops:
-                op = max(self._ops.values(),
-                         key=lambda o: (_PRIORITY.get(o.spec.kind, 0),
-                                        o.started_at, o.id))
-                return self._display_for(op)
+                return _bubble(RESUMING, "", "即将继续", None,
+                               halo="amber")
+            candidates: list[tuple[int, int, float, DisplayState]] = []
+            for op in self._ops.values():
+                rank, disp = self._op_candidate(op, now)
+                candidates.append((rank, -_PRIORITY.get(op.spec.kind, 0),
+                                   op.started_at, disp))
             if self._recent is not None and now < self._recent[1]:
-                return self._recent[0]
-            task_display = _protocol_display()
-            if task_display is not None:
-                return task_display
-            return IDLE_DISPLAY
+                op = self._recent[0]
+                rank, disp = self._op_candidate(op, now)
+                # Finished work only fills the hold gap; anything
+                # actually in flight outranks it.
+                candidates.append((5, 0, op.started_at, disp))
+            if self._alert is not None and now < self._alert[1]:
+                kind, agent, label, started = self._alert[0]
+                candidates.append((3, 0, started, _bubble(
+                    kind, agent, label, now - started,
+                    dot="red", halo="red")))
+            for rank, started, disp in _external_candidates():
+                candidates.append((rank, 0, started, disp))
+            if not candidates:
+                return IDLE_DISPLAY
+            candidates.sort(key=lambda c: (c[0], c[1], c[2]))
+            return candidates[0][3]
 
     def next_display_deadline(self,
                               now: float | None = None) -> float | None:
-        """When display() will next change on its own (alert/recent
-        hold expiry, resume grace end), or None if it only changes
-        on the next operation/input.  Lets the overlay sleep until
-        then instead of polling."""
+        """Next self-driven display change.  Active bubble ticks
+        every second (runtime layer); holds/resume as before."""
         now = self._clock() if now is None else now
         with self._lock:
             if self._state == "resuming":
                 return self._resume_deadline
             if self._state == "user_takeover":
-                # Dialog auto-close (timer also drives it).
                 return self._rr_deadline
+            recent_live = self._recent is not None \
+                and now < self._recent[1]
+            alert_live = self._alert is not None \
+                and now < self._alert[1]
+            if not self._ops and not recent_live \
+                    and not alert_live \
+                    and not _external_candidates():
+                return None
+            deadlines = [now + 1.0]
             if self._alert is not None and now < self._alert[1]:
-                return self._alert[1]
-            if not self._ops and self._recent is not None \
-                    and now < self._recent[1]:
-                return self._recent[1]
-            return None
+                deadlines.append(self._alert[1])
+            if self._recent is not None and now < self._recent[1]:
+                deadlines.append(self._recent[1])
+            return min(deadlines)
 
     # ------------------------------------------------------------ lock state
     @property
@@ -903,6 +953,7 @@ class ActivityMiddleware:
             ).items() if v
         }
         agent_name = ""
+        is_subagent = False
         try:
             from .security import identity_from_headers
             hdrs = {k.decode("latin-1").lower(): v.decode("latin-1")
@@ -919,11 +970,12 @@ class ActivityMiddleware:
                     _task = _pstore.get_task(_tid)
                     if _task and (_task.get("parent_task_id")
                                   or _task.get("claimed_actor_id")):
-                        agent_name = f"{agent_name} · 子代理操作中"
+                        is_subagent = True
         except Exception:
             agent_name = ""
-        op = self.manager.begin_request(scope.get("method", ""), path,
-                                        query, agent_name=agent_name)
+        op = self.manager.begin_request(
+            scope.get("method", ""), path, query,
+            agent_name=agent_name, is_subagent=is_subagent)
         if op is not None:
             scope["fastmesh_activity_op"] = op
             scope.setdefault("state", {})["fastmesh_activity_op"] = op
@@ -965,72 +1017,32 @@ class ActivityMiddleware:
             finish(status)
 
 
-def _protocol_display() -> DisplayState | None:
-    """Bubble from derived operation activity (0.10.38): agent
-    name + derived phrase + optional intent statement. Only
-    provable facts — never 思考中. Falls back to an explicit
-    Task view when no operation exists yet."""
+def _external_candidates() -> list[tuple[int, float, DisplayState]]:
+    """L3 pending (rank 2) + protocol bubble candidates.
+    started_at here is wall time; only used for ordering within
+    a rank, duration computed from wall clock."""
+    out: list[tuple[int, float, DisplayState]] = []
+    wall = time.time()
+    try:
+        from .intent import confirmations
+        for item in confirmations.list_pending():
+            started = item.get("created_at") or wall
+            out.append((2, started, _bubble(
+                "waiting", item.get("agent_display_name") or "",
+                "等你批准", wall - started, dot="amber",
+                halo="amber")))
+    except Exception:
+        pass
     try:
         from .protocol import store
-        act = store.derived_activity()
+        for cand in store.bubble_candidates():
+            started = cand.get("started_at") or wall
+            out.append((cand["rank"], started, _bubble(
+                cand["kind"], cand.get("display_name") or "",
+                cand["label"], wall - started,
+                dot=cand.get("dot") or "blue",
+                halo="red" if cand.get("dot") == "red" else "none",
+                idle=cand["kind"] == "stale")))
     except Exception:
-        act = None
-    if act and not (act.get("state") == "stale"
-                    and (act.get("age_seconds") or 0) > 1800):
-        age = act.get("age_seconds") or 0
-        age_text = f"{int(age)}秒前" if age < 60 else \
-            f"{int(age // 60)}分钟前"
-        owner = act.get("display_name") or ""
-        # Intent is the agent's statement; title is server fact.
-        # Show intent when present, else the operation title.
-        what = (act.get("intent") or act.get("title")
-                or "操作")[:24]
-        phrase = act.get("phrase") or "最近执行"
-        dot = {"running": "blue", "recent": "blue",
-               "needs_reconciliation": "amber",
-               "failed": "red", "rejected": "red",
-               "stale": "grey"}.get(act.get("state"), "blue")
-        sub = " · 子代理操作中" if act.get("is_subagent") else ""
-        text = f"{owner}{sub} · {what} · {phrase} · {age_text}" \
-            if owner else f"{what}{sub} · {phrase} · {age_text}"
-        if act.get("task_title") and act.get("intent"):
-            text += f" · {act['task_title'][:16]}"
-        if act.get("requires_gui"):
-            text += " · 需要桌面"
-        pending = act.get("pending_reconciliation") or 0
-        if pending and act.get("state") != \
-                "needs_reconciliation":
-            text += f" · {pending} 条待核对"
-        return DisplayState("protocol", text, dot=dot,
-                            idle=(act.get("state") == "stale"))
-    try:
-        from .protocol import store
-        task = store.active_task()
-    except Exception:
-        return None
-    if not task:
-        return None
-    age = task.get("last_activity_age_seconds") or 0
-    age_text = f"{int(age)}秒前" if age < 60 else f"{int(age // 60)}分钟前"
-    status = task.get("status")
-    phrase, dot = {
-        "waiting_user": ("等待你", "amber"),
-        "offered": ("等待接受委派", "amber"),
-        "needs_reconciliation": ("结果未确认", "amber"),
-        "stale": ("状态未知", "grey"),
-        "completed": ("已完成", "blue"),
-        "failed": ("操作失败", "red"),
-        "cancelled": ("已完成", "grey"),
-    }.get(status, ("等待 Agent", "blue"))
-    title = (task.get("title") or "任务")[:24]
-    owner = task.get("owner_display_name") or ""
-    sub = " · 子代理操作中" if task.get("is_subagent") else ""
-    text = f"{owner}{sub} · {title} · {phrase} · {age_text}" \
-        if owner else f"{title}{sub} · {phrase} · {age_text}"
-    if task.get("requires_gui"):
-        text += " · 需要桌面"
-    open_count = task.get("open_task_count") or 0
-    if open_count > 1:
-        text += f" · +{open_count - 1} 个任务进行中"
-    return DisplayState("protocol", text,
-                        dot=dot, idle=(status == "stale"))
+        pass
+    return out

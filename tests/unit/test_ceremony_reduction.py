@@ -363,10 +363,11 @@ def test_bubble_agent_derived_intent(tmp_path):
     from fastmesh1211.activity import ActivityManager
     _write(tmp_path / "h.txt", "x", headers={
         "X-FastMesh-Intent": urllib.parse.quote("备份照片")})
-    text = ActivityManager().display().text
-    assert "备份照片" in text
-    assert "最近执行" in text
-    assert "思考" not in text
+    # 0.10.49: intent/task detail left the bubble (panel only);
+    # a finished write leaves the bubble hidden.
+    disp = ActivityManager().display()
+    assert "备份照片" not in disp.text
+    assert disp.hidden
 
 
 def test_panel_timeline_data(tmp_path):
