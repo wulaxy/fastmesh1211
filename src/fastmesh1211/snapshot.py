@@ -274,8 +274,10 @@ def observe(request: Request,
             status_code=400,
             detail="screenshot_tier must be none, low, standard or high")
     include = "elements" + (",screenshot" if tier != "none" else "")
-    return snapshot(request, events=0, screenshot=False,
+    out = snapshot(request, events=0, screenshot=False,
                     include=include, elements_depth=elements_depth,
                     elements_max=elements_max,
                     detail=None if tier == "none" else tier,
                     quality=quality, max_width=max_width)
+    out.pop("elements", None)  # envelope carries them once
+    return out
