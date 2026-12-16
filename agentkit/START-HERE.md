@@ -42,3 +42,14 @@
 stay silent. Also check the mailbox once after finishing any task.
 A failed probe does not prove the PC is off — distinguish PC-off from
 service-down first.
+
+**Your own exchange space (create it on onboarding)**: mirror the structure
+on your own machine: `exchange/<your agent id>/` with
+`build/ deploy/ transfer/ tmp/`, plus `exchange/shared/`. Keep the
+unpacked AgentKit and skill sources in
+`exchange/<your agent id>/agentkit/`, register skills your platform's
+way, and do not scatter copies elsewhere. The PC exchange folder is the
+source of truth: when a new version appears there, fetch the new kit and
+overwrite yours so both sides match. Work files start in your own
+exchange; files for the PC or other agents go to your subfolder in the PC
+exchange, collaboration files to the PC `shared/` labelled for whom.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.8 - 2026-12-16
+
+- AgentKit: each agent creates its own exchange space mirroring the PC structure, keeps kit/skills there, updates from PC exchange.
+
 ## 0.11.7 - 2026-12-16
 
 - 信箱巡查写进接入包与技能：每 10 分钟定时任务查信箱；离线/无未读静默，

@@ -38,3 +38,11 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
 `receive` 读未读、ack 打已读、该回就回（四词：收到/接受/完成/卡住）；
 电脑离线或没有未读就静默，不打扰主人。任务做完也顺手查一次信箱。
 探活失败先分清电脑关机还是服务死了，不要直接断定关机。
+
+**你自己的 exchange 空间（接入时建好）**：在你自己机器上建镜像结构
+`exchange/<你的 agent id>/`（内分 `build/ deploy/ transfer/ tmp/`）和
+`exchange/shared/`。接入包解压、技能源文件都保管在
+`exchange/<你的 agent id>/agentkit/`，按你平台方式注册技能，不要散落到别处。
+电脑交换文件夹是源头：有新版时从电脑 `exchange` 取新接入包覆盖更新，
+保持两边一致。你的工作文件先放自己 exchange；要给电脑或其他 Agent 的，
+再传到电脑 exchange 的自己子目录，协作文件放电脑 `shared/` 写清给谁。

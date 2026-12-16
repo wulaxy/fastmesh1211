@@ -131,3 +131,5 @@ never old coordinates. Errors carry retryable/reobserve/recovery.
 stay silent. Also check the mailbox once after finishing any task.
 A failed probe does not prove the PC is off — distinguish PC-off from
 service-down first.
+
+Your own exchange space: mirror `exchange/<agent id>/{build,deploy,transfer,tmp}` + `exchange/shared/` on your machine; keep kit/skills in `exchange/<agent id>/agentkit/`, update from the PC exchange kit when it changes.
