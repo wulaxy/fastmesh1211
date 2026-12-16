@@ -1,5 +1,5 @@
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(0, 11, 1, 0), prodvers=(0, 11, 1, 0)),
+  ffi=FixedFileInfo(filevers=(0, 11, 2, 0), prodvers=(0, 11, 2, 0)),
   kids=[
     StringFileInfo([StringTable("080404B0", [
       StringStruct("CompanyName", "wulaxy"),

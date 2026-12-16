@@ -46,7 +46,7 @@ Source: "uninstall-task.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\assets\icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 ; Keep an existing config on upgrade; only create on first install.
 ; Legacy root config.json is migrated into data/ on first start.
-Source: "..\docs\config.example.json"; DestDir: "{app}\data"; DestName: "config.json"; Flags: onlyifdoesntexist createallsubdirs
+Source: "..\docs\config.example.json"; DestDir: "{app}\data"; DestName: "config.json"; Flags: onlyifdoesntexist
 
 [InstallDelete]
 ; Pre-0.11.2 loose root copies, now tucked into subfolders.
