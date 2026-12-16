@@ -177,7 +177,7 @@ def test_panel_html_icons_and_colours():
     html = desktop.PANEL_HTML
     assert "__ICON_" not in html  # all Lucide placeholders replaced
     assert html.count("<svg") >= 10
-    for colour in ("#f8fafc", "#0f172a", "#64748b", "#2563eb", "#eff6ff"):
+    for colour in ("#f4f7fb", "#0f172a", "#64748b", "#2563eb", "#eff6ff"):
         assert colour in html
     assert "FastMesh1211" not in html  # display name is FastMesh
 

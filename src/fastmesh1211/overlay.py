@@ -86,13 +86,13 @@ DOT_COLORS = {
     "stale": (148, 163, 184),
 }
 APP_COLORS = {
-    "normal": ((37, 99, 235), (239, 246, 255), (219, 234, 254),
+    "normal": ((37, 99, 235), (242, 247, 255), (219, 234, 254),
                (30, 58, 138), (29, 78, 216)),
-    "recovered": ((22, 163, 74), (240, 253, 244), (220, 252, 231),
+    "recovered": ((22, 163, 74), (243, 253, 246), (220, 252, 231),
                   (20, 83, 45), (21, 128, 61)),
-    "paused": ((220, 38, 38), (254, 242, 242), (254, 226, 226),
+    "paused": ((220, 38, 38), (255, 245, 245), (254, 226, 226),
                (127, 29, 29), (185, 28, 28)),
-    "error": ((220, 38, 38), (254, 242, 242), (254, 226, 226),
+    "error": ((220, 38, 38), (255, 245, 245), (254, 226, 226),
               (127, 29, 29), (185, 28, 28)),
 }
 # Legacy single-status names -> (task_status, app_status).
@@ -150,7 +150,10 @@ def _font(size: int):
             _font_cache[size] = ImageFont.truetype(
                 "C:/Windows/Fonts/msyhbd.ttc", size)
         except Exception:
-            _font_cache[size] = ImageFont.load_default()
+            try:  # Pillow>=10: sized default font (Linux tests)
+                _font_cache[size] = ImageFont.load_default(size=size)
+            except Exception:
+                _font_cache[size] = ImageFont.load_default()
     return _font_cache[size]
 
 
@@ -199,18 +202,18 @@ def render_bubble(text: str, *, task_status: str = "running",
     labels, which sit astride the line in the transparent break
     with a soft same-tint halo so they stay readable over any
     desktop (the readout-pill / notched-outline treatment)."""
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageFilter
 
-    border, bg, _tint, fg, label_fg = APP_COLORS.get(
+    border, bg, tint, fg, label_fg = APP_COLORS.get(
         app_status, APP_COLORS["normal"])
     dot = DOT_COLORS.get(task_status, DOT_COLORS["running"])
-    scale = 4
-    font = _font(12 * scale)
+    scale = 6  # supersample harder: smoother pill/border edges
+    font = _font(13 * scale)
     label_font = _font(10 * scale)
     probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
     text = _ellipsize(probe, text, font, 300 * scale)
     text_w = _text_w(probe, text, font) / scale
-    tw = max(172, int(34 + text_w + 20))
+    tw = max(176, int(36 + text_w + 22))
     top_gap, bottom_gap = _bubble_geometry(
         tw, duration, operation, probe, label_font, scale)
     img = Image.new("RGBA", (tw * scale, BUBBLE_H * scale),
@@ -219,13 +222,37 @@ def render_bubble(text: str, *, task_status: str = "running",
     s = scale
     alpha = 190 if idle else 245
     y0, y1 = BODY_Y * s, (BODY_Y + BODY_H) * s
-    # Body fill only: the breaks stay transparent, desktop shows
-    # through around the astride labels.
-    d.rounded_rectangle([s, y0, tw * s - s, y1],
-                        radius=BODY_RADIUS * s, fill=bg + (alpha,))
+    # Soft drop shadow under the body only (clipped to the lower
+    # half so the top border break stays fully transparent).
+    shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle(
+        [2 * s, y0 + 3 * s, tw * s - 2 * s, y1 + 3 * s],
+        radius=BODY_RADIUS * s, fill=(15, 42, 80, 64))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(3 * s))
+    shadow.paste((0, 0, 0, 0),
+                 (0, 0, tw * s, y0 + BODY_H * s // 2))
+    img.alpha_composite(shadow)
+    d = ImageDraw.Draw(img)
+    # Body fill: a barely-there vertical tint (lighter at top),
+    # clipped to the pill so the breaks stay transparent and the
+    # desktop shows through around the astride labels.
+    grad = Image.new("RGBA", (tw * s, BODY_H * s), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(grad)
+    top = tuple(min(255, c + 10) for c in bg)
+    for i in range(BODY_H * s):
+        t = i / max(1, BODY_H * s - 1)
+        gd.line([0, i, tw * s, i], fill=tuple(
+            round(top[k] + (bg[k] - top[k]) * t)
+            for k in range(3)) + (alpha,))
+    mask = Image.new("L", grad.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [s, 0, tw * s - s, BODY_H * s],
+        radius=BODY_RADIUS * s, fill=255)
+    img.paste(grad, (0, y0), mask)
+    d = ImageDraw.Draw(img)
     # Border segments: rounded ends plus top/bottom lines that stop
     # at the gaps, with round caps on the broken ends.
-    lw = max(2, int(1.6 * s))
+    lw = max(2, int(2.0 * s))
     col = border + (255 if not idle else 200,)
     r = BODY_RADIUS * s
     for box, a0, a1 in (
@@ -254,19 +281,30 @@ def render_bubble(text: str, *, task_status: str = "running",
     # Status dot, body text, astride labels.
     cy = (BODY_Y + BODY_H // 2) * s
     text_alpha = 225 if idle else 255
+    # Dot with a soft same-tint ring (task channel) + highlight.
+    d.ellipse([11 * s, cy - 7 * s, 25 * s, cy + 7 * s],
+              fill=tint + (text_alpha,))
     d.ellipse([13 * s, cy - 5 * s, 23 * s, cy + 5 * s],
               fill=dot + (text_alpha,))
-    tx = max(30 * s, (28 + (tw - 38 - text_w) / 2) * s)
+    d.ellipse([15 * s, cy - 4 * s, 17 * s, cy - 2 * s],
+              fill=(255, 255, 255, 70 if not idle else 45))
+    tx = max(32 * s, (30 + (tw - 40 - text_w) / 2) * s)
     d.text((tx, cy), text, anchor="lm",
            fill=fg + (text_alpha,), font=font)
-    if duration:
-        d.text((tw * s // 2, y0), duration, anchor="mm",
+    # Astride labels: wide soft tint halo first (readable over any
+    # desktop), then the tighter body-tint stroke that visually
+    # cuts the border line.
+    for label, ly in ((duration, y0), (operation, y1)):
+        if not label:
+            continue
+        d.text((tw * s // 2, ly), label, anchor="mm",
                fill=label_fg + (text_alpha,), font=label_font,
-               stroke_width=max(2, s * 3 // 4), stroke_fill=bg + (alpha,))
-    if operation:
-        d.text((tw * s // 2, y1), operation, anchor="mm",
+               stroke_width=max(3, s * 5 // 4),
+               stroke_fill=tint + (120 if not idle else 90,))
+        d.text((tw * s // 2, ly), label, anchor="mm",
                fill=label_fg + (text_alpha,), font=label_font,
-               stroke_width=max(2, s * 3 // 4), stroke_fill=bg + (alpha,))
+               stroke_width=max(2, s * 3 // 4),
+               stroke_fill=bg + (alpha,))
     return img.resize((tw, BUBBLE_H), Image.LANCZOS)
 
 
@@ -382,15 +420,16 @@ def _render_dialog(reason: str) -> bytes:
     drawn as plain text (already sanitized/capped upstream)."""
     from PIL import Image, ImageChops, ImageDraw
 
-    scale = 4
+    scale = 6
     w, h = DIALOG_W, DIALOG_H
     img = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     s = scale
     # Card + soft shadow edge.
     d.rounded_rectangle([2 * s, 2 * s, (w - 2) * s, (h - 2) * s],
-                        radius=18 * s, fill=(255, 255, 255, 248),
-                        outline=(147, 197, 253, 255), width=2 * s)
+                        radius=18 * s, fill=(255, 255, 255, 250),
+                        outline=(191, 219, 254, 255),
+                        width=max(2, int(1.2 * s)))
     d.ellipse([22 * s, 24 * s, 34 * s, 36 * s], fill=AMBER + (255,))
     d.text((44 * s, 30 * s), "Agent 请求继续操作", anchor="lm",
            font=_font(16 * s), fill=(15, 23, 42, 255))
