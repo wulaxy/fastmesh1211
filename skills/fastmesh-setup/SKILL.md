@@ -33,3 +33,8 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
   capabilities; 403 CAPABILITY_DENIED means the owner hasn't
   granted it — ask, don't bypass. Revoked = disabled +
   unbound; only a fresh panel approval restores access.
+
+**信箱巡查（接入后必须设）**：用你平台的**每 10 分钟定时任务**查信箱。每次巡查：电脑在线就
+`receive` 读未读、ack 打已读、该回就回（四词：收到/接受/完成/卡住）；
+电脑离线或没有未读就静默，不打扰主人。任务做完也顺手查一次信箱。
+探活失败先分清电脑关机还是服务死了，不要直接断定关机。

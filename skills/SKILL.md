@@ -123,3 +123,11 @@ never old coordinates. Errors carry retryable/reobserve/recovery.
 
 0.10.45: observe(since=snapshot_id) delta or full+reset; act_sequence homogeneous steps, depends_on_ui needs prev after guard, fail-stop never replay; MCP core verbs observe/act/act_sequence/intent/wait_for/exec/file/mail.
 0.10.47: device binding is the ONLY auth (register -> owner panel approve -> bound; reject cooldown/unbind; auth_method=device).
+
+**Mailbox patrol (required after onboarding)**: check the mailbox with a
+**scheduled task every 10 minutes** on your platform. Each run: if the PC is online,
+`receive` unread mail, ack it read, and reply as needed
+(收到/接受/完成/卡住); if the PC is offline or there is no unread mail,
+stay silent. Also check the mailbox once after finishing any task.
+A failed probe does not prove the PC is off — distinguish PC-off from
+service-down first.

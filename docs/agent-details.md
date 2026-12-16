@@ -99,3 +99,11 @@ binding is the only auth; `agent_me` shows yours.
 - File/exec/read-only still work while takeover-paused and
   carry control-state headers; never use them to circumvent
   the pause (e.g. launching GUI via exec).
+
+**Mailbox patrol (required after onboarding)**: check the mailbox with a
+**scheduled task every 10 minutes** on your platform. Each run: if the PC is online,
+`receive` unread mail, ack it read, and reply as needed
+(收到/接受/完成/卡住); if the PC is offline or there is no unread mail,
+stay silent. Also check the mailbox once after finishing any task.
+A failed probe does not prove the PC is off — distinguish PC-off from
+service-down first.

@@ -34,3 +34,11 @@
    to another agent. Your detailed-settings capabilities (owner-panel
    only) show in `agent_me`; denied = 403, ask the owner. Mailbox four-word convention (0.10.37, message semantics only, no state machine): start replies with 收到 (read, no commitment) / 接受 (started) / 完成 (done, with result) / 卡住 (blocked, with reason). Read-ack is not acceptance.
 6. Exchange folder: `snapshot`/`agent_me` return `exchange_dir` (owner-configurable). Put work files in your own subfolder (build/deploy/transfer/tmp), collaboration files in `shared/` labelled for whom; never scatter into project folders, never hand-edit runtime data in the install `data/` folder. The AgentKit zip lives in the exchange folder only.
+
+**Mailbox patrol (required after onboarding)**: check the mailbox with a
+**scheduled task every 10 minutes** on your platform. Each run: if the PC is online,
+`receive` unread mail, ack it read, and reply as needed
+(收到/接受/完成/卡住); if the PC is offline or there is no unread mail,
+stay silent. Also check the mailbox once after finishing any task.
+A failed probe does not prove the PC is off — distinguish PC-off from
+service-down first.
