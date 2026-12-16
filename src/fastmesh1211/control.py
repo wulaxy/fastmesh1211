@@ -414,6 +414,64 @@ def restart_service_detailed(settings: Settings) -> dict:
             "error": None}
 
 
+class ServiceWatchdog:
+    """Tray-side revival policy (2026-12-16 silent-death fix).
+
+    The service once died/hung after logon autostart with no log
+    line, and the tray only probed status — it never revived it,
+    so 8001 stayed dead until a manual schtasks run.  The tray now
+    feeds every status probe here: while the service is *expected*
+    to run (not manually stopped), consecutive failed probes past
+    ``fail_threshold`` trigger a restart, with backoff between
+    attempts and a cap so a persistently broken service does not
+    restart-loop forever.  Pure logic, clock injected for tests.
+    """
+
+    def __init__(self, fail_threshold: int = 3,
+                 backoffs: tuple = (5.0, 15.0, 30.0, 60.0),
+                 max_attempts: int = 5, window: float = 600.0):
+        self.expected = True
+        self.fail_threshold = fail_threshold
+        self.backoffs = backoffs
+        self.max_attempts = max_attempts
+        self.window = window
+        self._failures = 0
+        self._attempts: list[float] = []
+        self._next_at = 0.0
+        self.gave_up = False
+
+    def set_expected(self, expected: bool) -> None:
+        self.expected = expected
+        self._failures = 0
+        if expected:
+            self.gave_up = False
+            self._attempts.clear()
+            self._next_at = 0.0
+
+    def observe(self, running: bool, now: float) -> bool:
+        """Feed one probe result; True means restart the service now."""
+        if running:
+            self._failures = 0
+            self._attempts.clear()
+            self.gave_up = False
+            return False
+        if not self.expected or self.gave_up:
+            return False
+        self._failures += 1
+        if self._failures < self.fail_threshold or now < self._next_at:
+            return False
+        self._attempts = [t for t in self._attempts
+                           if now - t < self.window]
+        if len(self._attempts) >= self.max_attempts:
+            self.gave_up = True
+            return False
+        idx = min(len(self._attempts), len(self.backoffs) - 1)
+        self._next_at = now + self.backoffs[idx]
+        self._attempts.append(now)
+        self._failures = 0
+        return True
+
+
 def wait_healthy(settings: Settings, timeout: float = 30.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:

@@ -154,18 +154,21 @@ class PanelApi:
         }
 
     def start_service(self) -> dict:
+        getattr(self._app, "set_expected_running", lambda e: None)(True)
         result = control.start_service_detailed(settings)
         self._app.invalidate_status()
         return {**self.get_state(), "ok": result["ok"],
                 "error": result.get("error")}
 
     def stop_service(self) -> dict:
+        getattr(self._app, "set_expected_running", lambda e: None)(False)
         result = control.stop_service_detailed(settings)
         self._app.invalidate_status()
         return {**self.get_state(), "ok": result["ok"],
                 "error": result.get("error")}
 
     def restart_service(self) -> dict:
+        getattr(self._app, "set_expected_running", lambda e: None)(True)
         result = control.restart_service_detailed(settings)
         self._app.invalidate_status()
         return {**self.get_state(), "ok": result["ok"],
@@ -778,9 +781,16 @@ class DesktopApp:
             is_locked=self._agent_locked)
         self.tray_ok = self.tray.start()
         self.start_hidden = start_hidden
+        self.watchdog = control.ServiceWatchdog()
+        self._reviving = False
         self._config_mtime: float | None = None
         self._titlebar_styled = False
         self._icon_handles: dict[int, int] = {}
+
+    def set_expected_running(self, expected: bool) -> None:
+        watchdog = getattr(self, "watchdog", None)
+        if watchdog is not None:
+            watchdog.set_expected(expected)
 
     def set_status(self, status: dict) -> None:
         import time
@@ -835,9 +845,45 @@ class DesktopApp:
         return bool(fresh and state.get("locked"))
 
     def ensure_service(self) -> None:
+        self.watchdog.set_expected(True)
         if not control.probe_health(settings):
             control.start_service(settings)
             control.wait_healthy(settings, timeout=30)
+
+    def _revive_service(self) -> None:
+        """Watchdog restart: log what the corpse looked like, kill a
+        hung-but-alive service process, start a fresh one."""
+        import time
+
+        if self._reviving:
+            return
+        self._reviving = True
+        try:
+            state = control.read_state(settings) or {}
+            pid = state.get("pid")
+            alive = control.pid_alive(pid if isinstance(pid, int) else None)
+            heartbeat_age = time.time() - float(
+                control.read_control_state(settings).get("updated_at") or 0)
+            logger.error(
+                "service not responding (pid=%s alive=%s "
+                "heartbeat_age=%.0fs); tray reviving it",
+                pid, alive, heartbeat_age)
+            # Stop first: a hung process still holds the port, and a
+            # fresh start would just fail to bind (seen 2026-12-16).
+            control.stop_service_detailed(settings)
+            result = control.start_service_detailed(settings, timeout=30)
+            if result["ok"]:
+                logger.info("service revived by tray, pid=%s",
+                            result.get("pid"))
+                self.tray.notify("FastMesh", "后台服务已自动恢复。")
+            else:
+                logger.error("tray revival failed: %s",
+                             result.get("error"))
+            self.set_status(control.service_status(settings))
+        except Exception:
+            logger.exception("tray revival failed")
+        finally:
+            self._reviving = False
 
     def show_window(self) -> None:
         self._window_visible = True
@@ -857,6 +903,7 @@ class DesktopApp:
 
     def exit_now(self) -> None:
         self.exiting = True
+        self.watchdog.set_expected(False)
         try:
             if control.probe_health(settings):
                 control.stop_service(settings)
@@ -881,6 +928,7 @@ class DesktopApp:
                         self.show_window()
                     elif event == "toggle":
                         if self.status.get("running"):
+                            self.watchdog.set_expected(False)
                             control.stop_service(settings)
                         else:
                             self.ensure_service()
@@ -907,8 +955,20 @@ class DesktopApp:
                 cadence = 2.0 if self._window_visible else 5.0
                 if now - last_status >= cadence:
                     last_status = now
-                    self.set_status(control.service_status(settings))
+                    status = control.service_status(settings)
+                    self.set_status(status)
                     self._style_titlebar()
+                    if not self.exiting and self.watchdog.observe(
+                            bool(status.get("running")), now):
+                        threading.Thread(
+                            target=self._revive_service,
+                            daemon=True).start()
+                    elif self.watchdog.gave_up and not status.get("running"):
+                        logger.error(
+                            "service revival gave up after repeated "
+                            "failures; manual start needed")
+                        self.watchdog.gave_up = False
+                        self.watchdog.set_expected(False)
             except Exception:
                 logger.exception("desktop poll failed")
             time.sleep(0.15)

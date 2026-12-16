@@ -189,8 +189,38 @@ def _nodelay_http_protocol():
     return NoDelayH11Protocol
 
 
+def _install_crash_logging() -> None:
+    """2026-12-16: the service died after autostart with zero log
+    lines.  Make every death leave a reason: faulthandler for hard
+    crashes, excepthooks for Python errors, and run_service logs
+    how uvicorn exited (bind failure returns/raises quietly)."""
+    import faulthandler
+
+    try:
+        fh = open(settings.log_dir / "faulthandler.log", "a",
+                  encoding="utf-8", buffering=1)
+        faulthandler.enable(file=fh)
+    except Exception:
+        pass
+
+    def excepthook(exc_type, exc, tb):
+        logger.error("service uncaught exception",
+                     exc_info=(exc_type, exc, tb))
+
+    sys.excepthook = excepthook
+
+    def thread_hook(args):
+        logger.error("service thread %s uncaught exception",
+                     args.thread.name if args.thread else "?",
+                     exc_info=(args.exc_type, args.exc_value,
+                               args.exc_traceback))
+
+    threading.excepthook = thread_hook
+
+
 def run_service() -> int:
     settings.ensure_dirs()
+    _install_crash_logging()
     if sys.stdout is None or sys.stderr is None:
         console = open(settings.log_dir / "console.log", "a",
                        encoding="utf-8", buffering=1)
@@ -209,6 +239,7 @@ def run_service() -> int:
     stop_activity = _start_activity_runtime()
     import uvicorn
 
+    rc = 0
     try:
         # timeout_keep_alive: uvicorn's 5s default closes pooled
         # connections while a large response is still trickling
@@ -216,9 +247,20 @@ def run_service() -> int:
         uvicorn.run(app, host=settings.host, port=settings.port,
                     log_level="info", access_log=False,
                     timeout_keep_alive=120, http=_nodelay_http_protocol())
+        # Reaching here without serving means uvicorn gave up
+        # (e.g. could not bind: port held / address not ready).
+        logger.error("service exiting: uvicorn returned "
+                     "(bind failure or shutdown)")
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+        logger.error("service exiting: SystemExit code=%r", exc.code)
+    except BaseException:
+        rc = 1
+        logger.exception("service exiting: unhandled exception")
     finally:
         import os
 
         stop_activity()
         clear_state(settings, pid=os.getpid())
-    return 0
+        logger.info("service stopped rc=%d", rc)
+    return rc
