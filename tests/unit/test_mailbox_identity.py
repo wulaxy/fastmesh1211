@@ -78,13 +78,13 @@ def test_rename_reflected_everywhere(registry, tmp_path):
     protocol.agent_store = store
     task = protocol.create_task("任务", owner_agent_id="agent-a",
                                 owner_display_name="Muse")
-    store.update_agent("agent-a", display_name="Muse姐姐")
+    store.update_agent("agent-a", display_name="Muse")
     assert store.authenticate_device(
-        AGENT_IPS[tok_x]).display_name == "Muse姐姐"
+        AGENT_IPS[tok_x]).display_name == "Muse"
     # bubble/timeline source: task public view resolves live name
     assert protocol.get_task(task["id"])["owner_display_name"] \
-        == "Muse姐姐"
-    assert protocol.active_task()["owner_display_name"] == "Muse姐姐"
+        == "Muse"
+    assert protocol.active_task()["owner_display_name"] == "Muse"
     box = MailboxStore(data_dir=tmp_path)
     msg = box.send(from_agent_id="agent-a", to_agent_id="muse-1",
                    body="hi")

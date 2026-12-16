@@ -13,7 +13,7 @@ tasks/
 *.bak
 *.bak-*
 shots/
-# Build/deploy/test output belongs in exchange/agent-a/{build,deploy,tmp}, not repo root
+# Build/deploy/test output belongs in exchange/<agent>/{build,deploy,tmp}, not repo root
 /.pytest-tmp*/
 /.ruff_cache/
 /build*/

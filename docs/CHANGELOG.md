@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.11.5 - 2026-12-16
+
+- 公开文档与面板只署名 wulaxy、Muse Spark。
+
 ## 0.11.4 - 2026-12-16
 
-- 关于页作者改为 wulaxy、Muse Agent（Muse，模型 Muse Spark）。
+- 关于页作者改为 wulaxy、Muse Spark。
 
 ## 0.11.3 - 2026-12-16
 
