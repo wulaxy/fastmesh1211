@@ -39,7 +39,7 @@ def test_no_manual_agent_add_active_register_only():
     for gone in ("建身份</div>", "创建身份", "createAgent",
                  "new-agent-id", "wizardTier"):
         assert gone not in PANEL_HTML
-    for text in ("接入新 Agent", "导出接入包到交换文件夹",
+    for text in ("接入新 Agent", "导出接入包",
                  "设备绑定申请", "新建 Agent", "绑定已有 Agent",
                  "新建并绑定", "绑定到这个 Agent", "approve-grid"):
         assert text in PANEL_HTML
@@ -55,7 +55,9 @@ def test_timeline_humanized_filters():
 
 def test_settings_single_network_save():
     assert PANEL_HTML.count("保存网络设置") == 1
-    assert "开关即时保存" in PANEL_HTML
+    # 0.11.12: switches save instantly and toast 已保存; the
+    # heading no longer repeats it.
+    assert "气泡与接管" in PANEL_HTML
     # 关于 moved out of 设置 (0.11.0).
     settings = PANEL_HTML.split('id="page-settings"')[1] \
         .split('id="page-logs"')[0]

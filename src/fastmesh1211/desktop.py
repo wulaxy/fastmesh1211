@@ -1313,372 +1313,457 @@ PANEL_HTML = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>FastMesh</title>
 <style>
-:root{--bg:#f8fafc;--surface:#fff;--ink:#0f172a;--body:#334155;
- --muted:#64748b;--faint:#64748b;--line:#e2e8f0;--blue:#2563eb;
- --blue-dark:#1d4ed8;--blue-soft:#eff6ff;--red:#dc2626;--red-soft:#fef2f2;
- --amber:#b45309;--amber-soft:#fffbeb;--r-sm:8px;--r-lg:12px;
- --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s6:24px;--s8:32px}
+/* FastMesh panel — one control system.
+   Tokens: paper #f8fafc, surface #ffffff, ink #0f172a,
+   slate #64748b, mesh blue #2563eb, ice #eff6ff.
+   Every button / select / input / segmented filter is the same
+   box: 32px tall, 7px radius, 1px slate border, 13px type.
+   Emphasis comes from fill, never from a different size. */
+:root{--paper:#f8fafc;--surface:#fff;--ink:#0f172a;--body:#334155;
+ --muted:#64748b;--line:#e2e8f0;--ctl-line:#cbd5e1;--blue:#2563eb;
+ --blue-dark:#1d4ed8;--ice:#eff6ff;--red:#dc2626;--red-soft:#fef2f2;
+ --amber:#b45309;--amber-soft:#fffbeb;--ctl-h:32px;--ctl-r:7px}
 *{box-sizing:border-box;margin:0;padding:0}
-body{font-family:"Microsoft YaHei UI",system-ui,sans-serif;background:var(--bg);
- color:var(--ink);display:flex;height:100vh;overflow:hidden;font-size:14px}
+body{font-family:"Microsoft YaHei UI",system-ui,sans-serif;
+ background:var(--paper);color:var(--ink);display:flex;height:100vh;
+ overflow:hidden;font-size:14px}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:5px;
  border:3px solid transparent;background-clip:padding-box}
-::-webkit-scrollbar-thumb:hover{background:#94a3b8;border:3px solid transparent;
- background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:#94a3b8;
+ border:3px solid transparent;background-clip:padding-box}
 ::-webkit-scrollbar-track{background:transparent}
-aside{width:188px;background:var(--surface);border-right:1px solid var(--line);
- display:flex;flex-direction:column;padding:22px 12px 16px;flex-shrink:0}
-.logo{font-size:16px;font-weight:700;padding:0 10px 2px;letter-spacing:.01em}
-.logo-ver{font-size:12px;color:var(--faint);padding:0 10px 20px;
- font-variant-numeric:tabular-nums}
-nav{display:flex;flex-direction:column;gap:2px}
-nav button{display:flex;align-items:center;gap:10px;padding:9px 12px;border:0;
- border-radius:var(--r-sm);background:transparent;color:var(--body);font:inherit;
- cursor:pointer;text-align:left}
-nav button svg{width:18px;height:18px;flex-shrink:0}
-nav button:hover{background:#eef2f7}
-nav button.active{background:var(--blue-soft);color:var(--blue);font-weight:600}
-nav button:focus-visible,.exit:focus-visible,.link:focus-visible{
- outline:2px solid #93c5fd;outline-offset:1px}
-.badge{margin-left:auto;background:var(--red);color:#fff;font-size:11px;
- font-weight:700;min-width:19px;height:19px;border-radius:999px;
- display:none;align-items:center;justify-content:center;padding:0 5px}
-.badge.show{display:inline-flex}
-.exit{margin-top:auto;display:flex;align-items:center;gap:10px;padding:9px 12px;
- border:0;border-radius:var(--r-sm);background:transparent;color:var(--faint);
- font:inherit;cursor:pointer;text-align:left}
-.exit svg{width:18px;height:18px}
-.exit:hover{background:var(--red-soft);color:var(--red)}
-main{flex:1;padding:32px 40px;overflow-y:auto}
-.wrap{max-width:720px;margin:0 auto}
-.page{display:none}.page.active{display:block}
-h1{font-size:20px;font-weight:650;margin-bottom:var(--s6);letter-spacing:.01em}
-.sect{margin-bottom:var(--s8)}
-.sect>h2,.sect-head h2{font-size:14px;font-weight:650;color:var(--ink);margin-bottom:var(--s2)}
-.sect-head{display:flex;align-items:center;justify-content:space-between;
- margin-bottom:4px}
-.row{display:flex;align-items:center;justify-content:space-between;gap:16px;
- padding:12px 2px;border-top:1px solid var(--line)}
-.row:first-of-type{border-top:0}
-.label{font-weight:600;display:flex;align-items:center;gap:8px}
-.label svg{width:17px;height:17px;color:var(--blue)}
-.sub{color:var(--muted);font-size:12px;margin-top:3px;line-height:1.55}
-.hint{color:var(--muted);font-size:12px;line-height:1.65;margin-top:12px}
-.row-main{min-width:0}
-.row-side{display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap;
- justify-content:flex-end}
-.empty{color:var(--faint);font-size:13px;padding:12px 2px}
-.chip{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;
- border-radius:999px;background:#eef2f7;color:var(--muted);white-space:nowrap}
-.chip.ok{background:var(--blue-soft);color:var(--blue)}
-.chip.bad{background:var(--red-soft);color:var(--red)}
-.chip.warn{background:var(--amber-soft);color:var(--amber)}
-.chip.blue{background:var(--blue-soft);color:var(--blue)}
-/* overview */
-.status{display:flex;align-items:center;gap:11px;padding:2px 2px 0}
-.dot{width:10px;height:10px;border-radius:50%;background:#cbd5e1;flex-shrink:0;
- transition:background .25s,box-shadow .25s}
-.dot.on{background:var(--blue);box-shadow:0 0 0 4px var(--blue-soft)}
-.dot.busy{background:#d97706;box-shadow:0 0 0 4px var(--amber-soft);
- animation:pulse 1s ease-in-out infinite}
-@keyframes pulse{50%{box-shadow:0 0 0 7px rgba(217,119,6,.12)}}
-.status b{font-size:16px;font-weight:650}
-.pid{margin-left:auto;color:var(--faint);font-size:12px;
- font-variant-numeric:tabular-nums}
-.meta{display:flex;flex-wrap:wrap;gap:8px 26px;padding:13px 2px 0;
- color:var(--muted);font-size:13px}
-.meta .k{color:var(--faint);margin-right:7px}
-.meta .v{color:var(--ink);font-weight:550;font-variant-numeric:tabular-nums}
-.meta .v.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;
- font-size:12px}
-.upd-link{color:var(--blue);cursor:pointer;font-weight:550;margin-left:8px}
-.upd-link:hover{text-decoration:underline}
-.btns{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
-button.btn{display:inline-flex;align-items:center;gap:7px;padding:9px 18px;
- border-radius:var(--r-sm);border:1px solid var(--line);background:var(--surface);color:var(--ink);
- font:inherit;font-weight:550;cursor:pointer;
- transition:background .15s,border-color .15s}
-button.btn svg{width:16px;height:16px}
-button.btn:hover:not(:disabled){background:var(--blue-soft);border-color:#bfdbfe}
-button.btn:active:not(:disabled){transform:scale(.98)}
-button.btn:focus-visible{outline:none;border-color:var(--blue);
- box-shadow:0 0 0 3px #dbeafe}
-button.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
-button.btn.primary:hover:not(:disabled){background:var(--blue-dark);
+button,select,input,textarea{font:inherit}
+:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.spacer{flex:1}
+.muted{color:var(--muted)}
+/* ---------- the one control box ---------- */
+.btn,select.ctl,input.ctl,.text-input,.mail-search,.logbar input,
+.logbar select,.compose select,.tl-filters select{
+ height:var(--ctl-h);border:1px solid var(--ctl-line);
+ border-radius:var(--ctl-r);background:var(--surface);color:var(--ink);
+ font-size:13px;font-weight:550;padding:0 12px;outline:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;
+ gap:6px;cursor:pointer;white-space:nowrap;
+ transition:background .12s,border-color .12s,color .12s}
+.btn svg{width:15px;height:15px;flex-shrink:0}
+.btn:hover:not(:disabled){background:var(--ice);border-color:#93c5fd}
+.btn:active:not(:disabled){background:#dbeafe}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn.primary:hover:not(:disabled){background:var(--blue-dark);
  border-color:var(--blue-dark)}
-button.btn.danger{color:var(--red);border-color:#fecaca}
-button.btn.danger:hover:not(:disabled){background:var(--red-soft);
- border-color:#fca5a5;color:var(--red)}
-button.btn.danger-solid{background:var(--red);border-color:var(--red);color:#fff}
-button.btn.danger-solid:hover:not(:disabled){background:#b91c1c;
+.btn.primary:active:not(:disabled){background:var(--blue-dark)}
+.btn.danger{color:var(--red);border-color:#fecaca}
+.btn.danger:hover:not(:disabled){background:var(--red-soft);
+ border-color:#fca5a5}
+.btn.danger-solid{background:var(--red);border-color:var(--red);color:#fff}
+.btn.danger-solid:hover:not(:disabled){background:#b91c1c;
  border-color:#b91c1c}
-button.btn:disabled{background:#eef2f7;border-color:#e2e8f0;color:#94a3b8;
- cursor:default;box-shadow:none}
-button.btn.small{padding:6px 13px;font-size:13px;border-radius:8px}
-button.btn.ghost{border-color:transparent;background:transparent;
- color:var(--muted)}
-button.btn.ghost:hover:not(:disabled){background:#eef2f7;border-color:transparent}
-button.btn .spinner{display:none;width:15px;height:15px;border-radius:50%;
+.btn.ghost{border-color:transparent;background:transparent;
+ color:var(--body)}
+.btn.ghost:hover:not(:disabled){background:#e8eef6;border-color:transparent}
+.btn.ghost.danger{color:var(--red)}
+.btn.ghost.danger:hover:not(:disabled){background:var(--red-soft)}
+.btn:disabled{background:#eef2f7;border-color:var(--line);
+ color:#94a3b8;cursor:default}
+.btn.ghost:disabled{background:transparent;border-color:transparent;
+ color:#94a3b8}
+.btn.ghost.row-del{color:var(--muted)}
+.btn.ghost.row-del:hover:not(:disabled){color:var(--red);
+ background:var(--red-soft)}
+.btn .spinner{display:none;width:14px;height:14px;border-radius:50%;
  border:2px solid rgba(37,99,235,.25);border-top-color:var(--blue);
  animation:spin .7s linear infinite}
-button.btn.primary .spinner{border-color:rgba(255,255,255,.35);
+.btn.primary .spinner{border-color:rgba(255,255,255,.35);
  border-top-color:#fff}
-button.btn.loading .spinner{display:block}
-button.btn.loading svg{display:none}
+.btn.loading .spinner{display:block}
+.btn.loading svg{display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
-.need{border-top:1px solid var(--line);padding:12px 2px;display:flex;
- gap:12px;align-items:flex-start}
-.need:first-of-type{border-top:0}
-.need svg{width:18px;height:18px;flex-shrink:0;margin-top:1px}
-.need .grow{flex:1;min-width:0}
-.need .t{font-weight:600}
-.need .d{color:var(--muted);font-size:12px;margin-top:2px;line-height:1.55;
- word-break:break-word}
-.doing{display:flex;align-items:center;gap:10px;padding:13px 2px;
- border-top:1px solid var(--line)}
-.doing:first-of-type{border-top:0}
-.adot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
-.doing .who{font-weight:600;white-space:nowrap}
-.doing .what{color:var(--muted);font-size:12px;overflow:hidden;
- text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
-/* update banner */
-#upd-banner{display:none;background:var(--blue-soft);border:1px solid #dbeafe;
- border-radius:12px;padding:14px 16px;margin-bottom:22px}
-#upd-banner.show{display:block}
-#upd-banner .t{font-weight:650;display:flex;align-items:center;gap:8px}
-#upd-banner .t svg{width:16px;height:16px;color:var(--blue)}
-#upd-notes{color:var(--muted);font-size:12px;line-height:1.6;margin-top:5px;
- display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
- overflow:hidden}
-#upd-actions{display:flex;gap:8px;margin-top:11px;align-items:center}
-#upd-progress{display:none;margin-top:11px;color:var(--muted);font-size:12px}
-#upd-bar{height:4px;background:#dbeafe;border-radius:2px;margin-top:7px;
- overflow:hidden}
-#upd-bar i{display:block;height:100%;width:0;background:var(--blue);
- border-radius:2px;transition:width .3s}
-/* switches + forms */
-.switch{position:relative;width:44px;height:25px;flex-shrink:0;cursor:pointer}
-.switch input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
-.switch i{position:absolute;inset:0;background:#d3dce6;border-radius:999px;
- transition:.15s;pointer-events:none}
-.switch i:before{content:"";position:absolute;width:19px;height:19px;left:3px;
- top:3px;background:var(--surface);border-radius:50%;transition:.15s;
- box-shadow:0 1px 3px rgba(15,23,42,.25)}
+select.ctl,.text-input:is(select),.compose select,.tl-filters select,
+.logbar select{appearance:none;-webkit-appearance:none;
+ padding-right:28px;cursor:pointer;
+ background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+ background-repeat:no-repeat;background-position:right 9px center}
+select.ctl:hover,.compose select:hover,.tl-filters select:hover,
+.logbar select:hover{border-color:#93c5fd}
+input.ctl:focus,.text-input:focus,.mail-search:focus,
+.logbar input:focus,select.ctl:focus,.compose select:focus,
+.tl-filters select:focus,.logbar select:focus,
+.compose textarea:focus,textarea.ssh-input:focus{
+ border-color:var(--blue);box-shadow:0 0 0 3px #dbeafe}
+.text-input{width:100%;min-width:0;font-weight:400}
+textarea.text-input{height:auto;min-height:64px;padding:7px 12px;
+ font-family:Consolas,monospace;font-size:13px;line-height:1.55;
+ resize:vertical}
+input[type=datetime-local].text-input{font-weight:400}
+/* segmented filter: same outer box, solid fill marks the choice */
+.seg{display:inline-flex;height:var(--ctl-h);padding:2px;gap:2px;
+ border:1px solid var(--ctl-line);border-radius:var(--ctl-r);
+ background:var(--surface)}
+.seg button{border:0;background:transparent;font-size:13px;
+ font-weight:550;padding:0 13px;border-radius:5px;cursor:pointer;
+ color:var(--muted);white-space:nowrap;
+ transition:background .12s,color .12s}
+.seg button:hover{color:var(--ink)}
+.seg button.active{background:var(--blue);color:#fff}
+/* status label: one chip shape everywhere */
+.chip{display:inline-flex;align-items:center;height:20px;
+ font-size:11.5px;font-weight:600;padding:0 7px;border-radius:5px;
+ border:1px solid var(--line);background:#f1f5f9;color:#475569;
+ white-space:nowrap}
+.chip.ok,.chip.blue{background:var(--ice);border-color:#bfdbfe;
+ color:var(--blue-dark)}
+.chip.bad{background:var(--red-soft);border-color:#fecaca;
+ color:var(--red)}
+.chip.warn{background:var(--amber-soft);border-color:#fde68a;
+ color:var(--amber)}
+.row-check{width:15px;height:15px;accent-color:var(--blue);
+ flex-shrink:0;cursor:pointer;margin:0}
+/* switch: same 32px row rhythm, smaller than before */
+.switch{position:relative;width:38px;height:22px;flex-shrink:0;
+ cursor:pointer;display:inline-block}
+.switch input{position:absolute;inset:0;opacity:0;margin:0;
+ cursor:pointer}
+.switch i{position:absolute;inset:0;background:#cbd5e1;
+ border-radius:999px;transition:.15s;pointer-events:none}
+.switch i:before{content:"";position:absolute;width:16px;height:16px;
+ left:3px;top:3px;background:var(--surface);border-radius:50%;
+ transition:.15s;box-shadow:0 1px 2px rgba(15,23,42,.25)}
 .switch input:checked+i{background:var(--blue)}
-.switch input:checked+i:before{transform:translateX(19px)}
+.switch input:checked+i:before{transform:translateX(16px)}
 .switch input:focus-visible+i{box-shadow:0 0 0 3px #bfdbfe}
 .switch input:disabled{cursor:not-allowed}
 .switch input:disabled+i{background:repeating-linear-gradient(45deg,
  #e6ecf3 0 6px,#eef2f7 6px 12px)}
-.switch input:disabled+i:before{background:#f8fafc;
- box-shadow:0 1px 2px rgba(15,23,42,.12)}
-.state{font-size:12px;color:var(--faint);white-space:nowrap}
-.state.on{color:var(--blue);font-weight:600}
+.state{font-size:12px;color:var(--muted);white-space:nowrap}
+.state.on{color:var(--blue-dark);font-weight:600}
 .state.warn{color:var(--amber);font-weight:600}
-.field{padding:12px 2px;border-top:1px solid var(--line)}
-.field:first-of-type{border-top:0}
-.field>label{display:block;font-weight:600;margin-bottom:7px}
-.field .sub{margin:0 0 8px}
-.text-input{padding:9px 12px;border:1px solid #cbd5e1;border-radius:var(--r-sm);
- font:inherit;color:var(--ink);background:var(--surface);outline:none;min-width:0;
- width:100%}
-.text-input:focus{border-color:var(--blue);box-shadow:0 0 0 3px #dbeafe}
-textarea.text-input{height:88px;font-family:Consolas,monospace;font-size:13px;
- resize:vertical}
-.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.approve-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
-@media(max-width:760px){.approve-grid{grid-template-columns:1fr}}
-.approve-opt{border:1px solid var(--line);border-radius:var(--r-sm);padding:14px}
-.approve-opt h3{margin:0 0 4px;font-size:14px}
-.approve-opt .sub{line-height:1.5}
-.caps{display:grid;grid-template-columns:1fr 1fr;column-gap:28px}
-.cap-row{display:flex;align-items:center;justify-content:space-between;
- gap:12px;padding:9px 2px;border-top:1px solid var(--line);
- font-size:13px;color:var(--body);cursor:pointer}
-.cap-row .cap-name{flex:1;min-width:0}
-.ds{margin-top:6px}
-.ds-group{margin-top:16px}
-.ds-group:first-of-type{margin-top:10px}
-.ds-title{font-size:12px;font-weight:650;color:var(--faint);
- letter-spacing:.04em;margin-bottom:4px}
-.ds-actions{display:flex;gap:8px;align-items:center;margin-top:16px;
- padding-top:14px;border-top:1px solid var(--line)}
-/* agent rows */
-.agent{padding:16px 2px;border-top:1px solid var(--line)}
-.agent:first-of-type{border-top:0}
-.agent-line1{display:flex;align-items:center;gap:9px}
-.agent-line1 .name{font-weight:650}
-.agent-line1 .spacer{flex:1}
-.agent-line2{color:var(--muted);font-size:12px;margin-top:4px;
+/* ---------- frame ---------- */
+aside{width:184px;background:var(--surface);
+ border-right:1px solid var(--line);display:flex;
+ flex-direction:column;padding:18px 10px 12px;flex-shrink:0}
+.logo{font-size:16px;font-weight:700;padding:0 10px;letter-spacing:.01em}
+.logo-ver{font-size:12px;color:var(--muted);padding:1px 10px 16px;
+ font-variant-numeric:tabular-nums}
+nav{display:flex;flex-direction:column;gap:2px}
+nav button{position:relative;display:flex;align-items:center;gap:9px;
+ height:34px;padding:0 10px;border:0;border-radius:var(--ctl-r);
+ background:transparent;color:var(--body);font-size:13.5px;
+ cursor:pointer;text-align:left}
+nav button svg{width:17px;height:17px;flex-shrink:0}
+nav button:hover{background:#eef2f7}
+nav button.active{background:var(--ice);color:var(--blue-dark);
+ font-weight:650}
+nav button.active:before{content:"";position:absolute;left:-10px;
+ top:7px;bottom:7px;width:3px;border-radius:2px;
+ background:var(--blue)}
+.badge{margin-left:auto;background:var(--red);color:#fff;
+ font-size:11px;font-weight:700;min-width:18px;height:18px;
+ border-radius:999px;display:none;align-items:center;
+ justify-content:center;padding:0 5px}
+.badge.show{display:inline-flex}
+.exit{margin-top:auto;display:flex;align-items:center;gap:9px;
+ height:34px;padding:0 10px;border:0;border-radius:var(--ctl-r);
+ background:transparent;color:var(--muted);font-size:13.5px;
+ cursor:pointer;text-align:left}
+.exit svg{width:17px;height:17px}
+.exit:hover{background:var(--red-soft);color:var(--red)}
+main{flex:1;padding:24px 32px;overflow-y:auto}
+.wrap{max-width:800px;margin:0 auto}
+.page{display:none}.page.active{display:block}
+h1{font-size:19px;font-weight:650;margin-bottom:18px;
+ letter-spacing:.01em}
+.sect{margin-bottom:26px}
+.sect>h2,.sect-head h2{font-size:13.5px;font-weight:650;
+ color:var(--ink)}
+.sect>h2{margin-bottom:6px}
+.sect-head{display:flex;align-items:center;gap:8px;margin-bottom:6px;
+ justify-content:space-between;
+ min-height:var(--ctl-h)}
+.sect-head .spacer{flex:1}
+.sub{color:var(--muted);font-size:12px;margin-top:2px;line-height:1.5}
+.hint{color:var(--muted);font-size:12px;line-height:1.6}
+.empty{color:var(--muted);font-size:13px;padding:10px 6px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.toolbar .count{color:var(--muted);font-size:12px;white-space:nowrap;
+ font-variant-numeric:tabular-nums}
+.vdiv{width:1px;height:20px;background:var(--line);flex-shrink:0}
+/* dense rows: aligned columns, hairline separators */
+.row{display:flex;align-items:center;gap:12px;padding:8px 6px;
+ border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.row-main{min-width:0;flex:1}
+.label{font-weight:600;font-size:13.5px;display:flex;
+ align-items:center;gap:8px}
+.label svg{width:16px;height:16px;color:var(--blue)}
+.row-side{display:flex;align-items:center;gap:8px;flex-shrink:0;
+ flex-wrap:wrap;justify-content:flex-end}
+time{color:var(--muted);font-size:12px;white-space:nowrap;
+ font-variant-numeric:tabular-nums}
+/* ---------- overview ---------- */
+.status{display:flex;align-items:center;gap:10px;padding:0 6px}
+.dot{width:10px;height:10px;border-radius:50%;background:#cbd5e1;
+ flex-shrink:0;transition:background .25s,box-shadow .25s}
+.dot.on{background:var(--blue);box-shadow:0 0 0 4px var(--ice)}
+.dot.busy{background:#d97706;box-shadow:0 0 0 4px var(--amber-soft);
+ animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 7px rgba(217,119,6,.12)}}
+.status b{font-size:16px;font-weight:650}
+.pid{margin-left:auto;color:var(--muted);font-size:12px;
+ font-variant-numeric:tabular-nums}
+.meta{display:flex;flex-wrap:wrap;gap:6px 28px;padding:10px 6px 0;
+ color:var(--muted);font-size:13px}
+.meta .k{margin-right:7px}
+.meta .v{color:var(--ink);font-weight:550;
+ font-variant-numeric:tabular-nums}
+.meta .v.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,
+ monospace;font-size:12px}
+.upd-link{color:var(--blue-dark);cursor:pointer;font-weight:550;
+ margin-left:8px;background:none;border:0;font-size:13px;padding:0}
+.upd-link:hover{text-decoration:underline}
+#page-home .btns{margin-top:14px;padding:0 6px}
+.need{display:flex;gap:10px;align-items:flex-start;padding:9px 6px;
+ border-top:1px solid var(--line)}
+.need:first-of-type{border-top:0}
+.need>svg{width:17px;height:17px;flex-shrink:0;margin-top:2px;
+ color:var(--amber)}
+.need .grow{flex:1;min-width:0}
+.need .t{font-weight:600;font-size:13.5px}
+.need .d{color:var(--muted);font-size:12px;margin-top:2px;
  line-height:1.55;word-break:break-word}
+.doing{display:grid;align-items:center;column-gap:10px;
+ grid-template-columns:9px 104px 1fr auto 64px;
+ padding:7px 6px;border-top:1px solid var(--line)}
+.doing:first-of-type{border-top:0}
+.adot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
+.doing .who{font-weight:600;white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis}
+.doing .what{color:var(--muted);font-size:12.5px;overflow:hidden;
+ text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.doing .state{text-align:right}
+/* update banner */
+#upd-banner{display:none;background:var(--ice);
+ border:1px solid #bfdbfe;border-radius:10px;padding:12px 14px;
+ margin-bottom:20px}
+#upd-banner.show{display:block}
+#upd-banner .t{font-weight:650;display:flex;align-items:center;
+ gap:8px}
+#upd-banner .t svg{width:16px;height:16px;color:var(--blue)}
+#upd-notes{color:var(--muted);font-size:12px;line-height:1.6;
+ margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;
+ -webkit-box-orient:vertical;overflow:hidden}
+#upd-actions{display:flex;gap:8px;margin-top:10px;align-items:center}
+#upd-progress{display:none;margin-top:10px;color:var(--muted);
+ font-size:12px}
+#upd-bar{height:4px;background:#dbeafe;border-radius:2px;
+ margin-top:6px;overflow:hidden}
+#upd-bar i{display:block;height:100%;width:0;background:var(--blue);
+ border-radius:2px;transition:width .3s}
+/* ---------- agents ---------- */
+.agent{padding:10px 6px;border-top:1px solid var(--line)}
+.agent:first-of-type{border-top:0}
+.agent-line1{display:flex;align-items:center;gap:8px;min-height:24px}
+.agent-line1 .name{font-weight:650}
+.agent-line1 .meta-r{margin-left:auto;color:var(--muted);
+ font-size:12px;white-space:nowrap}
+.agent-line2{color:var(--muted);font-size:12px;margin-top:3px;
+ line-height:1.55;word-break:break-word;display:flex;
+ align-items:center;gap:8px;flex-wrap:wrap}
 .agent-line2 .warn{color:var(--amber);font-weight:600}
-details.fold{margin-top:8px}
-details.fold>summary{cursor:pointer;color:var(--blue);font-size:13px;
- padding:4px 0;list-style:none}
+details.fold{margin-top:6px}
+details.fold>summary{cursor:pointer;color:var(--blue-dark);
+ font-size:13px;font-weight:550;padding:4px 0;list-style:none;
+ width:fit-content}
 details.fold>summary::-webkit-details-marker{display:none}
 details.fold>summary:before{content:"› ";font-weight:700}
 details.fold[open]>summary:before{content:"⌄ "}
-.danger-zone{margin-top:14px;border-top:1px solid #fecaca;padding-top:12px}
+.ds{margin-top:4px}
+.ds-group{margin-top:14px}
+.ds-group:first-of-type{margin-top:8px}
+.ds-title{font-size:12.5px;font-weight:650;margin-bottom:6px}
+.ds-actions{display:flex;gap:8px;align-items:center;margin-top:14px;
+ padding-top:12px;border-top:1px solid var(--line)}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+.field-label{display:block;color:var(--muted);font-size:12px;
+ margin-bottom:5px}
+.caps{display:grid;grid-template-columns:1fr 1fr;column-gap:28px}
+.cap-row{display:flex;align-items:center;justify-content:space-between;
+ gap:12px;padding:6px 2px;border-top:1px solid var(--line);
+ font-size:13px;color:var(--body);cursor:pointer}
+.cap-row .cap-name{flex:1;min-width:0;white-space:nowrap}
+.approve-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;
+ margin-top:10px}
+@media(max-width:760px){.approve-grid{grid-template-columns:1fr}}
+.approve-opt{border:1px solid var(--line);border-radius:10px;
+ padding:12px;background:var(--surface)}
+.approve-opt h3{font-size:13.5px;margin-bottom:3px}
+.approve-opt .stack{margin-top:10px}
+.approve-opt .caps{margin-top:8px}
+.ssh-key{border-top:1px solid var(--line);padding:7px 0}
+.ssh-key .fp{font-family:Consolas,monospace;font-size:12px;
+ color:var(--muted);word-break:break-all;margin-top:2px}
+textarea.ssh-input{width:100%;border:1px solid var(--ctl-line);
+ border-radius:var(--ctl-r);padding:7px 12px;
+ font-family:Consolas,monospace;font-size:12px;color:var(--ink);
+ background:var(--surface);outline:none;resize:vertical;
+ line-height:1.55}
+.danger-zone{margin-top:12px;border-top:1px solid #fecaca;
+ padding-top:10px}
 .danger-zone .dz-t{color:var(--red);font-weight:650;font-size:12px;
  display:flex;align-items:center;gap:7px;margin-bottom:6px}
 .danger-zone .dz-t svg{width:15px;height:15px}
-/* timeline / events / mail */
-.seg{display:inline-flex;background:#eef2f7;border-radius:var(--r-sm);padding:3px;
- gap:2px}
-.seg button{border:0;background:transparent;font:inherit;font-size:13px;
- padding:6px 14px;border-radius:8px;cursor:pointer;color:var(--muted)}
-.seg button.active{background:var(--surface);color:var(--blue);font-weight:600;
- box-shadow:none;border:1px solid var(--line)}
-.tl{padding:12px 2px;border-top:1px solid var(--line)}
+/* ---------- timeline: ledger rows ---------- */
+#page-timeline h1{margin-bottom:12px}
+.tl-tools{position:sticky;top:-24px;z-index:5;background:var(--paper);
+ padding:10px 0 10px;border-bottom:1px solid var(--line);
+ display:flex;flex-direction:column;gap:8px}
+.tl-tools select{max-width:190px}
+#timeline-attention .attn{margin:8px 6px 2px;color:var(--amber);
+ font-weight:600;font-size:12.5px}
+.tl{padding:7px 6px;border-top:1px solid var(--line);border-radius:6px}
 .tl:first-of-type{border-top:0}
-.tl-main{display:flex;align-items:baseline;gap:10px}
-.tl time,.ev time,.mail time{color:var(--faint);font-size:12px;
- white-space:nowrap;font-variant-numeric:tabular-nums}
-.tl .who{font-weight:600;white-space:nowrap}
+.tl:hover,.mail:hover,.ev:hover{background:var(--ice)}
+.tl-main{display:grid;align-items:center;column-gap:10px;
+ grid-template-columns:16px 82px 96px 1fr auto auto auto;
+ min-height:24px}
+.tl .who{font-weight:600;white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis;font-size:13px}
 .tl .what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
- white-space:nowrap;color:var(--body)}
-.tl details{margin-top:4px}
-.tl summary{cursor:pointer;color:var(--faint);font-size:12px;list-style:none}
+ white-space:nowrap;color:var(--body);font-size:13px}
+.tl .tl-meta{color:var(--muted);font-size:12px;white-space:nowrap;
+ font-variant-numeric:tabular-nums}
+.tl details{margin:2px 0 2px 26px}
+.tl summary{cursor:pointer;color:var(--muted);font-size:12px;
+ list-style:none;width:fit-content;padding:2px 0}
 .tl summary::-webkit-details-marker{display:none}
-.tl .detail{color:var(--muted);font-size:12px;line-height:1.7;
- padding:6px 0 2px 2px;word-break:break-word}
-.ev{display:flex;gap:12px;align-items:baseline;padding:9px 2px;
- border-top:1px solid var(--line);font-size:13px}
+.tl summary:before{content:"› ";font-weight:700}
+.tl details[open]>summary:before{content:"⌄ "}
+.tl .detail{color:var(--muted);font-size:12px;line-height:1.65;
+ padding:3px 0 2px;word-break:break-word}
+.tl .recon{margin:4px 0 2px 26px}
+.tl .recon .detail{padding:0}
+.tl .recon .btns{margin-top:6px}
+.tl .folded-inner{margin-left:26px}
+.task-row .row-main{display:flex;align-items:baseline;gap:10px;
+ min-width:0}
+.task-row .sub{margin-top:0;white-space:nowrap}
+/* ---------- events / listeners ---------- */
+.ev{display:grid;align-items:center;column-gap:12px;
+ grid-template-columns:82px auto 1fr auto;padding:6px;
+ border-top:1px solid var(--line);font-size:13px;border-radius:6px}
 .ev:first-child{border-top:0}
-.ev .etype{font-weight:600;color:var(--ink);white-space:nowrap}
-.ev .efolder{color:var(--muted);overflow:hidden;text-overflow:ellipsis;
- white-space:nowrap}
-.mail{display:flex;gap:12px;padding:14px 2px;border-top:1px solid var(--line);
- align-items:flex-start}
+.ev .etype{font-weight:600;white-space:nowrap}
+.ev .efolder{color:var(--muted);overflow:hidden;
+ text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+/* ---------- mailbox ---------- */
+#page-mailbox.active{display:flex;flex-direction:column;
+ height:calc(100vh - 48px)}
+#page-mailbox h1{margin-bottom:12px}
+.mail-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+ padding-bottom:10px;border-bottom:1px solid var(--line)}
+.mail-search{width:170px;font-weight:400}
+.mail-count{color:var(--muted);font-size:12px;white-space:nowrap}
+#mail-list{flex:1;min-height:0;overflow-y:auto;padding-right:4px}
+.mail{display:flex;gap:10px;padding:9px 6px;
+ border-top:1px solid var(--line);align-items:flex-start;
+ cursor:pointer;border-radius:6px}
 .mail:first-of-type{border-top:0}
+.mail .row-check{margin-top:3px}
 .mail .grow{flex:1;min-width:0}
-.mail .head{font-weight:600;display:flex;gap:8px;align-items:center;
- flex-wrap:wrap}
-.mail{cursor:pointer}
-.mail .body{color:var(--muted);line-height:1.55;margin-top:3px;
- word-break:break-word;white-space:pre-wrap;display:-webkit-box;
- -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.row-check{width:16px;height:16px;accent-color:var(--blue);
- flex-shrink:0;cursor:pointer}
-.tl-main .row-check{align-self:center}
-.ev .ev-del{margin-left:auto}
+.mail .head{font-weight:600;font-size:13.5px;display:flex;gap:8px;
+ align-items:center;flex-wrap:wrap;min-height:24px}
+.mail .head .acts{margin-left:auto;display:flex;gap:2px}
+.mail .body{color:var(--muted);font-size:13px;line-height:1.55;
+ margin-top:1px;word-break:break-word;white-space:pre-wrap;
+ display:-webkit-box;-webkit-line-clamp:2;
+ -webkit-box-orient:vertical;overflow:hidden}
+.mail .foot{color:var(--amber);font-size:12px;margin-top:2px}
+.unread-dot{width:8px;height:8px;border-radius:50%;
+ background:var(--blue);flex-shrink:0;margin-top:7px}
+.compose{display:flex;gap:8px;align-items:flex-end;padding-top:12px;
+ border-top:1px solid var(--line)}
+.compose select{max-width:170px}
+.compose textarea{flex:1;min-width:0;min-height:var(--ctl-h);
+ border:1px solid var(--ctl-line);border-radius:var(--ctl-r);
+ padding:6px 12px;color:var(--ink);background:var(--surface);
+ outline:none;resize:none;line-height:1.5;max-height:120px;
+ overflow-y:auto;font-size:13.5px}
+.send-hint{color:var(--muted);font-size:12px;padding:5px 2px 0;
+ text-align:right}
 .mail-detail-body{white-space:pre-wrap;word-break:break-word;
  line-height:1.7;color:var(--body);max-height:46vh;overflow-y:auto;
  text-align:left}
-.about-p{color:var(--body);line-height:1.75;font-size:13px;
- margin:8px 0}
-.about-p b{color:var(--ink)}
-.mail .foot{color:var(--faint);font-size:12px;margin-top:4px}
-.unread-dot{width:8px;height:8px;border-radius:50%;background:var(--blue);
- flex-shrink:0;margin-top:6px}
-/* mailbox: chat layout — toolbar pinned top, list scrolls alone,
-   compose pinned bottom, always reachable without scrolling */
-#page-mailbox.active{display:flex;flex-direction:column;
- height:calc(100vh - 68px)}
-#page-mailbox h1{margin-bottom:14px}
-.mail-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
- padding-bottom:12px;border-bottom:1px solid var(--line)}
-.mail-tools .spacer{flex:1}
-.mail-search{border:1px solid #cbd5e1;border-radius:var(--r-sm);padding:7px 12px;
- font:inherit;font-size:13px;color:var(--ink);background:var(--surface);outline:none;
- width:170px}
-.mail-search:focus{border-color:var(--blue);box-shadow:0 0 0 3px #dbeafe}
-.mail-count{color:var(--faint);font-size:12px;white-space:nowrap}
-#mail-list{flex:1;min-height:0;overflow-y:auto;padding-right:6px}
-.compose{display:flex;gap:8px;align-items:flex-end;padding-top:14px;
+/* ---------- settings ---------- */
+.switch-grid{display:grid;grid-template-columns:1fr 1fr;column-gap:36px}
+@media(max-width:760px){.switch-grid{grid-template-columns:1fr}}
+.field{padding:10px 6px;border-top:1px solid var(--line)}
+.field:first-of-type{border-top:0}
+.field>label{display:block;font-weight:600;font-size:13.5px;
+ margin-bottom:6px}
+.field .sub{margin:-2px 0 8px}
+.inline-form{display:flex;gap:8px}
+.inline-form .text-input{flex:1}
+.save-bar{padding:12px 6px 0;display:flex;justify-content:flex-end;
  border-top:1px solid var(--line)}
-.compose select{border:1px solid #cbd5e1;border-radius:var(--r-sm);padding:9px 10px;
- font:inherit;font-size:13px;color:var(--ink);background:var(--surface);outline:none;
- max-width:170px}
-.compose select:focus{border-color:var(--blue);
- box-shadow:0 0 0 3px #dbeafe}
-.compose textarea{flex:1;min-width:0;border:1px solid #cbd5e1;
- border-radius:var(--r-sm);padding:9px 12px;font:inherit;color:var(--ink);
- background:var(--surface);outline:none;resize:none;line-height:1.5;
- max-height:120px;overflow-y:auto}
-.compose textarea:focus{border-color:var(--blue);
- box-shadow:0 0 0 3px #dbeafe}
-.compose .send-hint{color:var(--faint);font-size:12px;
- padding:6px 2px 0;text-align:right}
-/* timeline: filter bar stays while the long list scrolls */
-#page-timeline .sect-head{position:sticky;top:-32px;z-index:5;
- background:var(--bg);padding:10px 0 8px;flex-wrap:wrap;gap:8px 12px}
-#page-timeline .seg button{white-space:nowrap}
-.tl-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
- padding:2px 0 10px;border-bottom:1px solid var(--line)}
-.tl-filters label{color:var(--muted);font-size:12px}
-.tl-filters select{border:1px solid #cbd5e1;border-radius:var(--r-sm);
- padding:6px 10px;font:inherit;font-size:13px;color:var(--ink);
- background:var(--surface);outline:none;max-width:220px}
-.tl-filters select:focus{border-color:var(--blue);
- box-shadow:0 0 0 3px #dbeafe}
-#tl-count{color:var(--faint);font-size:12px}
-.ssh-key{border-top:1px solid var(--line);padding:8px 0}
-.ssh-key .fp{font-family:Consolas,monospace;font-size:12px;
- color:var(--muted);word-break:break-all}
-textarea.ssh-input{width:100%;box-sizing:border-box;border:1px solid #cbd5e1;
- border-radius:var(--r-sm);padding:9px 12px;font-family:Consolas,monospace;
- font-size:12px;color:var(--ink);background:var(--surface);outline:none;resize:vertical}
-textarea.ssh-input:focus{border-color:var(--blue);
- box-shadow:0 0 0 3px #dbeafe}
-.tl,.mail,.ev{border-radius:8px}
-.tl:hover,.mail:hover,.ev:hover{background:var(--blue-soft)}
-.btn:focus-visible,.seg button:focus-visible{outline:2px solid #93c5fd;
- outline-offset:1px}
-/* logs: fill the window, buttons stay in reach */
+/* ---------- logs ---------- */
 #page-logs.active{display:flex;flex-direction:column;
- height:calc(100vh - 68px)}
-#page-logs h1{margin-bottom:16px}
-#page-logs div.log{flex:1;min-height:0;height:auto}
-#page-logs .btns{margin-top:14px}
-/* settings: save sits right under the fields it saves */
-.save-bar{padding:14px 0 2px;display:flex;justify-content:flex-end;
- border-top:1px solid var(--line)}
-/* logs: same blue-white surface as the rest of the panel */
-.logbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
-.logbar input,.logbar select{border:1px solid #cbd5e1;border-radius:var(--r-sm);
- padding:8px 12px;font-size:13px;color:var(--ink);background:var(--surface);outline:none}
-.logbar input{flex:1;min-width:160px}
-.logbar input:focus,.logbar select:focus{border-color:var(--blue);
- box-shadow:0 0 0 3px #dbeafe}
-.logcount{color:var(--muted);font-size:12px}
-div.log{background:var(--surface);border:1px solid var(--line);border-radius:12px;
- padding:10px 14px;font-family:Consolas,monospace;font-size:12px;
- line-height:1.7;height:380px;overflow:auto;color:var(--body)}
-div.log .ln{white-space:pre-wrap;word-break:break-all;padding:1px 6px;
- border-radius:4px}
-div.log .ln:hover{background:var(--blue-soft)}
+ height:calc(100vh - 48px)}
+#page-logs h1{margin-bottom:12px}
+.logbar{display:flex;gap:8px;align-items:center;margin-bottom:10px;
+ flex-wrap:wrap}
+.logbar input{flex:1;min-width:150px;font-weight:400}
+.logcount{color:var(--muted);font-size:12px;white-space:nowrap;
+ font-variant-numeric:tabular-nums}
+div.log{flex:1;min-height:0;background:var(--surface);
+ border:1px solid var(--line);border-radius:10px;padding:8px 10px;
+ font-family:Consolas,monospace;font-size:12px;line-height:1.6;
+ overflow:auto;color:var(--body)}
+div.log .ln{white-space:pre-wrap;word-break:break-all;
+ padding:1px 6px;border-radius:4px}
+div.log .ln:hover{background:var(--ice)}
 div.log .lv-ERROR,div.log .lv-CRITICAL{color:var(--red)}
 div.log .lv-WARNING{color:var(--amber)}
 div.log .lv-DEBUG{color:#94a3b8}
-div.log .empty{color:var(--faint);padding:8px 6px}
-.layer{display:flex;gap:16px;padding:10px 2px;border-top:1px solid var(--line);
- font-size:13px;line-height:1.6}
+div.log .empty{color:var(--muted);padding:8px 6px}
+/* ---------- about / dialogs ---------- */
+.about-ver{color:var(--muted);font-weight:500}
+.about-p{color:var(--body);line-height:1.7;font-size:13px;
+ margin:8px 0}
+.about-p b{color:var(--ink)}
+.link-row{display:flex;gap:8px;padding:10px 6px 0;flex-wrap:wrap}
+.layer{display:flex;gap:16px;padding:8px 6px;
+ border-top:1px solid var(--line);font-size:13px;line-height:1.6}
 .layer:first-of-type{border-top:0}
 .layer b{flex-shrink:0;width:52px}
 .layer span{color:var(--muted)}
-.link{display:flex;align-items:center;gap:8px;color:var(--blue);cursor:pointer;
- padding:6px 0;width:fit-content;background:none;border:0;font:inherit}
-.link svg{width:15px;height:15px}
-.link:hover{text-decoration:underline}
 #toast{position:fixed;bottom:24px;left:50%;
- transform:translateX(-50%) translateY(6px);
- background:var(--ink);color:#fff;padding:11px 20px;border-radius:var(--r-lg);
- box-shadow:none;
- opacity:0;pointer-events:none;transition:.22s;font-size:13px;z-index:50;
+ transform:translateX(-50%) translateY(6px);background:var(--ink);
+ color:#fff;padding:10px 18px;border-radius:10px;opacity:0;
+ pointer-events:none;transition:.22s;font-size:13px;z-index:50;
  max-width:80vw;text-align:center}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 #toast.error{background:#b91c1c}
-#modal,.modal-wrap{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;
- align-items:center;justify-content:center;z-index:60}
+#modal,.modal-wrap{position:fixed;inset:0;
+ background:rgba(15,23,42,.45);display:none;align-items:center;
+ justify-content:center;z-index:60}
 #modal.show{display:flex}
-.modal-wrap{align-items:center;justify-content:center;z-index:60}
-.dialog{background:var(--surface);border-radius:var(--r-lg);padding:24px;width:380px;
- max-width:92vw;box-shadow:0 4px 16px rgba(15,23,42,.12)}
-.dialog h2{font-size:16px;margin-bottom:10px}
-.dialog p{color:var(--body);line-height:1.6;margin-bottom:20px}
-.dialog .btns{justify-content:flex-end;margin-top:0}
+.dialog{background:var(--surface);border-radius:12px;padding:20px;
+ width:380px;max-width:92vw;
+ box-shadow:0 8px 28px rgba(15,23,42,.18)}
+.dialog.wide{max-width:560px;width:92%}
+.dialog h2{font-size:16px;margin-bottom:8px}
+.dialog p{color:var(--body);line-height:1.6;margin-bottom:18px}
+.dialog .btns{justify-content:flex-end}
+.dialog .btns.spread{justify-content:flex-start;margin-top:14px}
+@media(prefers-reduced-motion:reduce){
+ *,*:before,*:after{animation:none!important;
+  transition:none!important}}
+.sect>.agent-line2{padding:0 6px}
+.stack{margin-top:10px}
+.tl-main details{display:contents}
+.tl-main .detail{grid-column:2/-1}
+.tl details.folded{margin:2px 0 2px 26px}
 </style></head><body>
 <aside>
  <div class="logo">FastMesh</div>
@@ -1702,10 +1787,10 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div class="t">__ICON_download__<span id="upd-title">有新版本</span></div>
    <div id="upd-notes"></div>
    <div id="upd-actions">
-    <button class="btn primary small" id="upd-download"
+    <button class="btn primary" id="upd-download"
      onclick="downloadUpdate()">下载并安装</button>
-    <button class="btn ghost small" onclick="skipUpdate()">跳过此版本</button>
-    <button class="btn ghost small" onclick="dismissUpdate()">关闭</button>
+    <button class="btn ghost" onclick="skipUpdate()">跳过此版本</button>
+    <button class="btn ghost" onclick="dismissUpdate()">关闭</button>
    </div>
    <div id="upd-progress"><span id="upd-progress-text">正在下载…</span>
     <div id="upd-bar"><i></i></div></div>
@@ -1716,10 +1801,8 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div class="meta">
     <span><span class="k">地址</span><span class="v mono" id="m-listen">—</span></span>
     <span><span class="k">运行时长</span><span class="v" id="m-uptime">—</span></span>
-    <span><span class="k">版本</span><span class="v" id="m-version">—</span><span
-     class="upd-link" id="upd-state" tabindex="0" role="button"
-     onclick="checkUpdate(true)"
-     onkeydown="if(event.key==='Enter'||event.key===' ')checkUpdate(true)"></span></span>
+    <span><span class="k">版本</span><span class="v" id="m-version">—</span><button class="upd-link" id="upd-state"
+     onclick="checkUpdate(true)"></button></span>
    </div>
    <div class="btns">
     <button class="btn primary" id="btn-start" onclick="act('start_service')">__ICON_play__<span>启动</span><span class="spinner"></span></button>
@@ -1733,12 +1816,12 @@ div.log .empty{color:var(--faint);padding:8px 6px}
   </div>
   <div class="sect">
    <div class="sect-head"><h2>谁在做什么</h2>
-    <button class="btn ghost small" onclick="goPage('timeline')">看时间线</button></div>
+    <button class="btn ghost" onclick="goPage('timeline')">看时间线</button></div>
    <div id="home-doing"><div class="empty">加载中…</div></div>
   </div>
   <div class="sect">
    <div class="sect-head"><h2>最近事件</h2>
-    <button class="btn ghost small" onclick="goPage('listeners')">查看全部</button></div>
+    <button class="btn ghost" onclick="goPage('listeners')">查看全部</button></div>
    <div id="home-events"><div class="empty">加载中…</div></div>
   </div>
  </section>
@@ -1746,58 +1829,60 @@ div.log .empty{color:var(--faint);padding:8px 6px}
   <h1>接入 Agent</h1>
   <div class="sect" id="device-sect" hidden>
    <div class="sect-head"><h2>设备绑定申请</h2>
-    <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
+    <button class="btn ghost" onclick="loadAgents()">刷新</button></div>
    <div id="device-list"></div>
   </div>
   <div class="sect">
    <div class="sect-head"><h2>接入新 Agent</h2>
-    <button class="btn ghost small" onclick="exportKit()">__ICON_folder__导出接入包到交换文件夹</button></div>
+    <button class="btn ghost" onclick="exportKit()">__ICON_folder__导出接入包</button></div>
    <div class="agent-line2">新 Agent 先进同一个内网、主动申请绑定，你在这里批准。</div>
   </div>
   <div class="sect">
    <div class="sect-head"><h2>已登记 Agent</h2>
-    <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
+    <button class="btn ghost" onclick="loadAgents()">刷新</button></div>
    <div id="agent-list"><div class="empty">加载中…</div></div>
   </div>
  </section>
  <section class="page" id="page-timeline">
   <h1>时间线</h1>
-  <div class="sect">
-   <div class="sect-head">
+  <div class="tl-tools">
+   <div class="toolbar">
     <div class="seg" id="tl-filter">
      <button data-f="all" class="active" onclick="setTlFilter('all')">全部</button>
      <button data-f="failed" onclick="setTlFilter('failed')">失败</button>
      <button data-f="recon" onclick="setTlFilter('recon')">待核对</button>
      <button data-f="approve" onclick="setTlFilter('approve')">待批准</button>
     </div>
-    <span class="row-side">
-     <button class="btn ghost small" onclick="tlSelectAll()">全选</button>
-     <button class="btn ghost small" id="tl-del-sel" disabled
-      onclick="deleteTlSelected()">删除选中</button>
-     <button class="btn ghost small" onclick="clearTimeline()">清空全部</button>
-     <select id="tl-clean-age" aria-label="删除多久以前的记录">
-      <option value="3600">1 小时前</option>
-      <option value="86400" selected>24 小时前</option>
-      <option value="604800">7 天前</option>
-      <option value="2592000">30 天前</option>
-     </select>
-     <button class="btn ghost small" onclick="cleanupTimeline()">删除旧记录</button>
-     <button class="btn ghost small" onclick="loadTimeline()">刷新</button>
-    </span></div>
-   <div class="tl-filters">
-    <label for="tl-agent">Agent</label>
-    <select id="tl-agent" onchange="setTlAgent(this.value)">
+    <select class="ctl" id="tl-agent" aria-label="按 Agent 筛选"
+     onchange="setTlAgent(this.value)">
      <option value="all">全部 Agent</option></select>
-    <label for="tl-kind">操作类型</label>
-    <select id="tl-kind" onchange="setTlKind(this.value)">
+    <select class="ctl" id="tl-kind" aria-label="按操作类型筛选"
+     onchange="setTlKind(this.value)">
      <option value="all">全部类型</option></select>
-    <span id="tl-count"></span>
+    <span class="spacer"></span>
+    <button class="btn ghost" onclick="loadTimeline()">__ICON_refresh__刷新</button>
    </div>
-   <div id="timeline-attention"></div>
-   <div id="task-list"></div>
-   <div id="confirm-list"></div>
-   <div id="timeline-list"><div class="empty">加载中…</div></div>
+   <div class="toolbar">
+    <span class="count" id="tl-count"></span>
+    <span class="spacer"></span>
+    <button class="btn ghost" onclick="tlSelectAll()">全选</button>
+    <button class="btn ghost danger" id="tl-del-sel" disabled
+     onclick="deleteTlSelected()">删除选中</button>
+    <span class="vdiv"></span>
+    <select class="ctl" id="tl-clean-age" aria-label="删除多久以前的记录">
+     <option value="3600">1 小时前</option>
+     <option value="86400" selected>24 小时前</option>
+     <option value="604800">7 天前</option>
+     <option value="2592000">30 天前</option>
+    </select>
+    <button class="btn ghost" onclick="cleanupTimeline()">删除旧记录</button>
+    <button class="btn ghost danger" onclick="clearTimeline()">清空全部</button>
+   </div>
   </div>
+  <div id="timeline-attention"></div>
+  <div id="task-list"></div>
+  <div id="confirm-list"></div>
+  <div id="timeline-list"><div class="empty">加载中…</div></div>
  </section>
  <section class="page" id="page-mailbox">
   <h1>信箱</h1>
@@ -1810,10 +1895,10 @@ div.log .empty{color:var(--faint);padding:8px 6px}
     oninput="renderMailbox(mailCache)">
    <span class="mail-count" id="mail-count"></span>
    <span class="spacer"></span>
-   <button class="btn ghost small" id="mail-del-sel" disabled
+   <button class="btn ghost danger" id="mail-del-sel" disabled
     onclick="deleteMailSelected()">删除选中</button>
-   <button class="btn ghost small" onclick="exportMailboxMd()">导出</button>
-   <button class="btn ghost small" onclick="loadMailbox()">刷新</button>
+   <button class="btn ghost" onclick="exportMailboxMd()">导出</button>
+   <button class="btn ghost" onclick="loadMailbox()">刷新</button>
   </div>
   <div id="mail-list"><div class="empty">加载中…</div></div>
   <div>
@@ -1832,7 +1917,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
   <div class="sect">
    <div class="sect-head"><h2>最近事件</h2>
     <span class="row-side"><span class="state">自动更新</span>
-    <button class="btn ghost small" onclick="clearEvents()">清空</button></span></div>
+    <button class="btn ghost" onclick="clearEvents()">清空</button></span></div>
    <div id="event-list"><div class="empty">还没有事件</div></div>
   </div>
   <div class="sect"><div class="sect-head"><h2>软件</h2></div>
@@ -1841,14 +1926,17 @@ div.log .empty{color:var(--faint);padding:8px 6px}
  <section class="page" id="page-settings">
   <h1>设置</h1>
   <div class="sect"><h2>通用</h2>
+   <div class="switch-grid">
    <div class="row"><div class="row-main"><div class="label">开机自启</div></div>
     <label class="switch"><input type="checkbox" id="autostart"
      onchange="setAutostart(this)"><i></i></label></div>
    <div class="row"><div class="row-main"><div class="label">自动检查更新</div></div>
     <label class="switch"><input type="checkbox" id="auto-update"
      onchange="setAutoUpdate(this)"><i></i></label></div>
+   </div>
   </div>
-  <div class="sect"><h2>气泡与接管 · 开关即时保存</h2>
+  <div class="sect"><h2>气泡与接管</h2>
+   <div class="switch-grid">
    <div class="row"><div class="row-main"><div class="label">控制光晕</div></div>
     <label class="switch"><input type="checkbox" id="ov-glow"
      onchange="setOverlay()"><i></i></label></div>
@@ -1861,13 +1949,14 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div class="row"><div class="row-main"><div class="label">允许申请恢复</div></div>
     <label class="switch"><input type="checkbox" id="ov-resume-req"
      onchange="setOverlay()"><i></i></label></div>
+   </div>
   </div>
   <div class="sect"><h2>共享文件夹</h2>
    <div class="field"><label for="exchange-dir">交换文件放这里</label>
     <div class="sub">日志、留言和 Agent 之间传的文件都放这个文件夹，Agent 能看到这个路径</div>
-    <div style="display:flex;gap:8px">
-     <input id="exchange-dir" class="text-input" spellcheck="false" style="flex:1">
-     <button class="btn ghost" onclick="pickExchange()">选择文件夹</button>
+    <div class="inline-form">
+     <input id="exchange-dir" class="text-input" spellcheck="false">
+     <button class="btn" onclick="pickExchange()">选择文件夹</button>
      <button class="btn primary" onclick="saveExchange()">保存</button>
     </div></div>
   </div>
@@ -1894,39 +1983,40 @@ div.log .empty{color:var(--faint);padding:8px 6px}
     <option value="ERROR">错误</option>
    </select>
    <span class="logcount" id="log-count"></span>
+   <span class="spacer"></span>
+   <button class="btn ghost" onclick="loadLog()">__ICON_refresh__刷新</button>
+   <button class="btn ghost" onclick="api().open_log_dir()">__ICON_folder__打开目录</button>
+   <button class="btn ghost danger" onclick="clearLogs()">清空日志</button>
   </div>
   <div class="log" id="log"><div class="empty">加载中…</div></div>
-  <div class="btns">
-   <button class="btn" onclick="loadLog()">__ICON_refresh__刷新</button>
-   <button class="btn" onclick="api().open_log_dir()">__ICON_folder__打开目录</button>
-   <button class="btn ghost" onclick="clearLogs()">清空日志</button>
-  </div>
  </section>
  <section class="page" id="page-about">
   <h1>关于</h1>
   <div class="sect">
-   <div class="row"><div class="row-main"><div class="label">FastMesh <span id="about-ver" style="color:var(--muted);font-weight:500">版本 —</span></div>
+   <div class="row"><div class="row-main"><div class="label">FastMesh <span id="about-ver" class="about-ver">版本 —</span></div>
     <div class="sub">让 Agent 通过内网使用这台 Windows 电脑</div></div>
     <div class="row-side"><span class="state" id="about-upd-state"></span>
-     <button class="btn small" id="about-check"
+     <button class="btn" id="about-check"
       onclick="checkUpdate(true)">__ICON_refresh__检查更新</button></div></div>
    <div class="row"><div class="row-main"><div class="label">作者</div>
     <div class="sub">wulaxy、Muse Spark</div></div></div>
    <div class="row"><div class="row-main"><div class="label">许可证</div>
     <div class="sub">MIT</div></div></div>
-   <button class="link" onclick="api().open_url('repo')">GitHub 仓库__ICON_external__</button>
-   <button class="link" onclick="api().open_url('docs')">API 文档__ICON_external__</button>
+   <div class="link-row">
+    <button class="btn ghost" onclick="api().open_url('repo')">GitHub 仓库__ICON_external__</button>
+    <button class="btn ghost" onclick="api().open_url('docs')">API 文档__ICON_external__</button>
+   </div>
   </div>
  </section>
 </div></main>
 <div id="mail-detail" class="modal-wrap" style="display:none" onclick="if(event.target===this)closeMailDetail()">
- <div class="dialog" style="max-width:560px;width:92%">
+ <div class="dialog wide">
   <h2 id="md-title"></h2>
   <p class="hint" id="md-meta"></p>
   <div class="mail-detail-body" id="md-body"></div>
-  <div class="btns" style="margin-top:16px">
-   <button class="btn ghost" id="md-delete">删除</button>
-   <span style="flex:1"></span>
+  <div class="btns spread">
+   <button class="btn ghost danger" id="md-delete">删除</button>
+   <span class="spacer"></span>
    <button class="btn" id="md-reply">回复</button>
    <button class="btn primary" onclick="closeMailDetail()">关闭</button>
   </div></div></div>
@@ -1974,7 +2064,7 @@ function evRow(e,deletable){
   (e.count>1?' ×'+e.count:'')+'</span>'+
   '<span class="efolder">'+esc(e.folder||'')+'</span>'+
   (deletable&&ids.length
-   ?'<button class="btn ghost small ev-del" onclick="deleteEvents(['+
+   ?'<button class="btn ghost row-del ev-del" onclick="deleteEvents(['+
      ids.join(',')+'])">删除</button>':'')+'</div>';
 }
 function deleteEvents(ids){
@@ -1995,7 +2085,7 @@ async function loadHomeEvents(){
  try{
   const r=await api().get_recent_events(5);
   document.getElementById('home-events').innerHTML=r.events.length
-   ?r.events.map(evRow).join('')
+   ?r.events.map(e=>evRow(e,false)).join('')
    :'<div class="empty">还没有事件</div>';
  }catch(e){}}
 function renderListeners(r){
@@ -2054,8 +2144,8 @@ function renderOverview(r){
   needs.push('<div class="need">__ICON_alert__<div class="grow">'+
    '<div class="t">待批准：'+esc(c.agent_display_name||'Agent')+' 的高风险操作</div>'+
    '<div class="d">'+esc(c.summary)+' · '+Math.ceil(c.expires_in_seconds)+' 秒内有效</div></div>'+
-   '<div class="row-side"><button class="btn primary small" onclick="decideConfirm(\''+c.id+'\',true)">批准</button>'+
-   '<button class="btn ghost small" onclick="decideConfirm(\''+c.id+'\',false)">拒绝</button></div></div>');});
+   '<div class="row-side"><button class="btn primary" onclick="decideConfirm(\''+c.id+'\',true)">批准</button>'+
+   '<button class="btn ghost" onclick="decideConfirm(\''+c.id+'\',false)">拒绝</button></div></div>');});
  (r.reconcile||[]).forEach(o=>{
   const what=o.intent||o.title||'操作';
   const lines=[];
@@ -2070,19 +2160,19 @@ function renderOverview(r){
    '<div class="t">需要你核对：'+esc(o.agent||'Agent')+' · '+esc(what)+
    ' <span class="state">'+esc(fmtTime(o.started_at))+'</span></div>'+
    '<div class="d">'+lines.join('<br>')+'</div></div>'+
-   '<div class="row-side"><button class="btn small" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'confirm\')">确认生效</button>'+
-   '<button class="btn ghost small" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'void\')">作废</button></div></div>');});
+   '<div class="row-side"><button class="btn" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'confirm\')">确认生效</button>'+
+   '<button class="btn ghost" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'void\')">作废</button></div></div>');});
  (r.device_pending||[]).forEach(d=>{
   needs.push('<div class="need">__ICON_alert__<div class="grow">'+
    '<div class="t">设备绑定申请：'+esc(d.device_name||'未命名设备')+'</div>'+
    '<div class="d">'+esc(d.ip)+(d.claimed_agent_id?' · 自称 '+esc(d.claimed_agent_id):'')+'</div></div>'+
-   '<button class="btn primary small" onclick="goPage(\'agents\')">去批准</button></div>');});
+   '<button class="btn primary" onclick="goPage(\'agents\')">去批准</button></div>');});
  if(r.unread_count)
   needs.push('<div class="need">__ICON_mail__<div class="grow">'+
    '<div class="t">信箱有 '+r.unread_count+' 条未读留言</div>'+
    '<div class="d">'+esc((r.unread[0]||{}).from_display_name||'')+'：'+
    esc(((r.unread[0]||{}).body||'').slice(0,60))+'</div></div>'+
-   '<button class="btn ghost small" onclick="goPage(\'mailbox\')">去看</button></div>');
+   '<button class="btn ghost" onclick="goPage(\'mailbox\')">去看</button></div>');
  document.getElementById('home-needs').innerHTML=needs.length?needs.join('')
   :'<div class="empty">没有需要你处理的事。</div>';
  const doing=(r.doing||[]).filter(a=>a.enabled!==false);
@@ -2115,35 +2205,43 @@ function tlRow(e){
  const [rt,rc]=tlResult(e);
  const what=e.intent||e.title||'操作';
  const recon=e.reconciliation&&e.reconciliation.state==='needed';
- const btns=recon?' <button class="btn small" onclick="reconcileExec(\''+
-  (e.task_id||'')+'\',\''+e.id+'\',\'confirm\')">确认生效</button>'+
-  ' <button class="btn ghost small" onclick="reconcileExec(\''+
-  (e.task_id||'')+'\',\''+e.id+'\',\'void\')">作废</button>':'';
- const reconLine=recon?'<div class="detail" style="margin:4px 0 0 24px">需要你核对：这步没法确认生效没有。'+
-  (e.target?'请看它现在是不是该有的样子：'+esc(e.target)+'。':'请看这步该产生的效果现在有没有。')+
-  '看完：效果对了点「确认生效」，不对或不用管了点「作废」。</div>':'';
+ const meta=[TL_KINDS[tlKindOf(e)]||'',
+  e.duration_ms!=null?(e.duration_ms>=1000
+   ?(e.duration_ms/1000).toFixed(1)+' 秒':e.duration_ms+' 毫秒'):'',
+  e.retries?'重试 '+e.retries+' 次':''].filter(Boolean).join(' · ');
  const detail=[];
  if(e.target)detail.push('目标：'+esc(e.target));
  if(e.summary)detail.push(esc(e.summary));
- if(e.task_title)detail.push(esc(e.task_title));
- if(e.duration_ms!=null)detail.push('耗时 '+(e.duration_ms>=1000
-  ?(e.duration_ms/1000).toFixed(1)+' 秒':e.duration_ms+' 毫秒'));
- if(e.retries)detail.push('重试 '+e.retries+' 次');
+ if(e.task_title)detail.push('任务：'+esc(e.task_title));
  if(e.evidence&&e.evidence.effect_status)
   detail.push('效果：'+esc({confirmed:'已确认',not_confirmed:'未确认',
    violated:'不符',unknown:'未知',not_requested:'未验证',
    insufficient:'未确认'}[e.evidence.effect_status]||
    e.evidence.effect_status));
- return '<div class="tl"><div class="tl-main">'+
-  '<input type="checkbox" class="row-check tl-check" value="'+
-  esc(e.id)+'" onchange="tlSelChanged()" aria-label="选中这条">'+
-  '<time>'+esc(fmtTime(e.started_at))+'</time><span class="who">'+
-  esc(e.owner_display_name||'')+'</span>'+
-  (e.is_subagent?'<span class="chip blue">子代理操作中</span>':'')+
-  '<span class="what">· '+
-  esc(what)+'</span><span class="chip '+rc+'">'+rt+'</span>'+btns+'</div>'+reconLine+
-  (detail.length?'<details><summary>详情</summary><div class="detail">'+
-   detail.join('<br>')+'</div></details>':'')+'</div>';
+ const reconBlock=recon?'<div class="recon"><div class="detail">'
+  +'需要你核对：这步没法确认生效没有。'
+  +(e.target?'请看它现在是不是该有的样子：'+esc(e.target)+'。'
+   :'请看这步该产生的效果现在有没有。')
+  +'看完：效果对了点「确认生效」，不对或不用管了点「作废」。</div>'
+  +'<div class="btns"><button class="btn" onclick="reconcileExec(\''
+  +(e.task_id||'')+'\',\''+e.id+'\',\'confirm\')">确认生效</button>'
+  +'<button class="btn ghost" onclick="reconcileExec(\''
+  +(e.task_id||'')+'\',\''+e.id+'\',\'void\')">作废</button>'
+  +'</div></div>':'';
+ return '<div class="tl"><div class="tl-main">'
+  +'<input type="checkbox" class="row-check tl-check" value="'
+  +esc(e.id)+'" onchange="tlSelChanged()" aria-label="选中这条">'
+  +'<time>'+esc(fmtTime(e.started_at))+'</time><span class="who">'
+  +esc(e.owner_display_name||'')+'</span>'
+  +'<span class="what">'
+  +(e.is_subagent?'<span class="chip blue">子代理</span> ':'')
+  +esc(what)+'</span>'
+  +'<span class="tl-meta">'+esc(meta)+'</span>'
+  +'<span class="chip '+rc+'">'+rt+'</span>'
+  +(detail.length?'<details><summary>详情</summary>'
+   +'<div class="detail">'+detail.join('<br>')+'</div></details>'
+   :'<span></span>')
+  +'</div>'+reconBlock+'</div>';
 }
 const TL_KINDS={gui:'操作桌面',exec:'执行命令',file:'文件',
  process:'进程',config:'设置',intent:'意图',screenshot:'截图',
@@ -2187,16 +2285,16 @@ function renderTimeline(r){
  if(pending.length)attn.push('待批准 '+pending.length);
  if(totals.pending_reconciliation)attn.push('需要你核对 '+totals.pending_reconciliation+' 条（在下面逐条看现状后确认/作废）');
  document.getElementById('timeline-attention').innerHTML=attn.length
-  ?'<p class="hint" style="margin:8px 0 4px;color:var(--amber);font-weight:600">'+attn.join(' · ')+'</p>':'';
+  ?'<p class="attn">'+attn.join(' · ')+'</p>':'';
  const openTasks=(r.tasks||[]).filter(t=>!['completed','cancelled','failed'].includes(t.status)
   &&(tlAgent==='all'||(t.owner_agent_id||t.agent_id)===tlAgent)
   &&tlKind==='all');
  const TL_TASK={registered:'已登记',offered:'待接受',active:'进行中',waiting_user:'等你',stale:'状态过期',needs_reconciliation:'待核对'};
  document.getElementById('task-list').innerHTML=(tlFilter==='all'&&openTasks.length)
   ?'<div class="sect-head"><h2>未收尾</h2></div>'+openTasks.map(t=>
-   '<div class="row"><div class="row-main"><div class="label">'+esc(t.title)+'</div>'+
+   '<div class="row task-row"><div class="row-main"><div class="label">'+esc(t.title)+'</div>'+
    '<div class="sub">'+esc(t.owner_display_name||'')+' · '+esc(TL_TASK[t.status]||t.status)+'</div></div>'+
-   '<div class="row-side"><button class="btn ghost small" onclick="closeTask(\''+esc(t.id)+'\')">关闭</button></div></div>').join('')
+   '<div class="row-side"><button class="btn ghost" onclick="closeTask(\''+esc(t.id)+'\')">关闭</button></div></div>').join('')
   :'';
  const cl=document.getElementById('confirm-list');
  const pendingShown=pending.filter(c=>
@@ -2206,8 +2304,8 @@ function renderTimeline(r){
   '<div class="need">__ICON_alert__<div class="grow">'+
   '<div class="t">待批准：'+esc(c.agent_display_name||'Agent')+' 的高风险操作</div>'+
   '<div class="d">'+esc(c.summary)+' · '+Math.ceil(c.expires_in_seconds)+' 秒内有效</div></div>'+
-  '<div class="row-side"><button class="btn primary small" onclick="decideConfirm(\''+c.id+'\',true)">批准</button>'+
-  '<button class="btn ghost small" onclick="decideConfirm(\''+c.id+'\',false)">拒绝</button></div></div>').join('');
+  '<div class="row-side"><button class="btn primary" onclick="decideConfirm(\''+c.id+'\',true)">批准</button>'+
+  '<button class="btn ghost" onclick="decideConfirm(\''+c.id+'\',false)">拒绝</button></div></div>').join('');
  const el=document.getElementById('timeline-list');
  let rows=r.executions||[];
  if(tlAgent!=='all')rows=rows.filter(e=>tlAgentOf(e)===tlAgent);
@@ -2237,15 +2335,18 @@ function renderTimeline(r){
   if(f.row)return tlRow(f.row);
   const first=f.shots[0];
   if(f.shots.length===1)return tlRow(first);
-  return '<div class="tl"><div class="tl-main">'+
-   '<input type="checkbox" class="row-check tl-check" value="'+
-   f.shots.map(x=>esc(x.id)).join(',')+
-   '" onchange="tlSelChanged()" aria-label="选中这一组">'+
-   '<time>'+esc(fmtTime(first.started_at))+'</time><span class="who">'+
-   esc(first.owner_display_name||'')+'</span><span class="what">· 截图 ×'+
-   f.shots.length+'</span><span class="chip">已折叠</span></div>'+
-   '<details><summary>展开每一次</summary>'+
-   f.shots.map(tlRow).join('')+'</details></div>';
+  return '<div class="tl"><div class="tl-main">'
+   +'<input type="checkbox" class="row-check tl-check" value="'
+   +f.shots.map(x=>esc(x.id)).join(',')
+   +'" onchange="tlSelChanged()" aria-label="选中这一组">'
+   +'<time>'+esc(fmtTime(first.started_at))+'</time>'
+   +'<span class="who">'+esc(first.owner_display_name||'')+'</span>'
+   +'<span class="what">截图</span>'
+   +'<span class="tl-meta">共 '+f.shots.length+' 次</span>'
+   +'<span class="chip">已折叠</span><span></span></div>'
+   +'<details class="folded"><summary>展开每一次</summary>'
+   +'<div class="folded-inner">'+f.shots.map(tlRow).join('')
+   +'</div></details></div>';
  }).join('');
 }
 function tlCheckedIds(){
@@ -2308,7 +2409,7 @@ async function reconcileExec(taskId,execId,action){
   toast(action==='confirm'?'已确认生效':'已作废');}
  else toast('操作失败'+(r.error?'：'+r.error:''),true);}
 /* ---------- agents ---------- */
-const CAP_LABELS={desktop_gui:'操作桌面',exec:'执行命令',file_read:'读文件',file_write:'写文件',clipboard:'剪贴板',intent_l1:'打开与等待',intent_l2:'填表与复制',l3_request:'高风险先问你',agent_admin:'改监听'};
+const CAP_LABELS={desktop_gui:'操作桌面',exec:'执行命令',file_read:'读文件',file_write:'写文件',clipboard:'剪贴板',intent_l1:'打开与等待',intent_l2:'填表与复制',l3_request:'高风险确认',agent_admin:'改监听'};
 const CAP_DEFAULTS={operate:['desktop_gui','exec','file_read','file_write','clipboard','intent_l1','intent_l2','l3_request','agent_admin'],
  readonly:['file_read','intent_l1']};
 function capBoxes(prefix,caps){
@@ -2323,35 +2424,37 @@ function readCaps(prefix){
   caps[k]=document.getElementById(prefix+'-'+k).checked;});
  return caps;}
 function agentRow(a){
- const tierChip=a.enabled?'<span class="chip '+(a.tier==='readonly'?'':'blue')+'">'+
-    (a.tier==='readonly'?'只读':'可操作')+'</span>'
+ const tierChip=a.enabled?'<span class="chip '+(a.tier==='readonly'?'':'blue')+'">'
+    +(a.tier==='readonly'?'只读':'可操作')+'</span>'
   :'<span class="chip bad">已停用</span>';
  const act=a.derived_activity;
  const sub=(act&&act.is_subagent)?'子代理操作中 · ':'';
  const doing=a.current_task?sub+a.current_task.title
   :act&&act.state==='running'?sub+'正在'+(act.intent||act.title||'操作')
   :act&&act.state==='recent'?sub+(act.intent||act.title||'操作'):'';
- const line2=[agoText(a.last_seen_age_seconds),
-  a.holds_gui_lease?'正在用桌面':'',doing].filter(Boolean).join(' · ');
+ const metaR=[a.holds_gui_lease?'正在用桌面':'',
+  agoText(a.last_seen_age_seconds)].filter(Boolean).join(' · ');
  const binds=a.device_bindings||[];
- const bindLine=binds.length?binds.map(b=>'<div class="agent-line2">已绑定设备 '+
-  esc(b.device_name||b.ip)+
-  ' <button class="btn ghost small" onclick="askUnbind(\''+esc(b.ip)+'\')">解除绑定</button></div>').join('')
-  :'<div class="agent-line2"><span class="warn">还没有绑定设备</span></div>';
  const vc=a.virtual_clipboard||{};
- const vcLine=vc.chars?'<div class="agent-line2">剪贴板 '+vc.chars+' 字'+
-  ' <button class="btn ghost small" onclick="clearVClip(\''+a.agent_id+'\')">清空</button></div>':'';
- return '<div class="agent"><div class="agent-line1">'+
-  '<span class="adot" style="background:'+esc(a.color||'#64748b')+'"></span>'+
-  '<span class="name">'+esc(a.display_name)+'</span>'+tierChip+
-  '<span class="spacer"></span></div>'+
-  '<div class="agent-line2">'+esc(line2)+'</div>'+bindLine+vcLine+
-  identityCard(a)+'</div>';}
+ const subParts=binds.length?binds.map(b=>'<span>已绑定设备 '
+   +esc(b.device_name||b.ip)
+   +' <button class="btn ghost row-del" onclick="askUnbind(\''+esc(b.ip)+'\')">解除绑定</button></span>')
+  :['<span class="warn">还没有绑定设备</span>'];
+ if(vc.chars)subParts.push('<span>剪贴板 '+vc.chars+' 字'
+  +' <button class="btn ghost" onclick="clearVClip(\''+a.agent_id+'\')">清空</button></span>');
+ const bindLine='<div class="agent-line2">'+subParts.join('')+'</div>';
+ const vcLine='';
+ return '<div class="agent"><div class="agent-line1">'
+  +'<span class="adot" style="background:'+esc(a.color||'#64748b')+'"></span>'
+  +'<span class="name">'+esc(a.display_name)+'</span>'+tierChip
+  +'<span class="meta-r">'+esc(metaR)+'</span></div>'
+  +(doing?'<div class="agent-line2">'+esc(doing)+'</div>':'')
+  +bindLine+vcLine+identityCard(a)+'</div>';}
 function identityCard(a){
  const caps=a.capabilities||{};
  const expiry=a.expires_at?a.expires_at.slice(0,16):'';
- const field=(label,inner)=>'<div><label class="sub" '+
-  'style="display:block;margin-bottom:5px">'+label+'</label>'+inner+'</div>';
+ const field=(label,inner)=>'<div><label class="field-label">'
+  +label+'</label>'+inner+'</div>';
  return '<details class="fold"><summary>详细设置</summary><div class="ds">'+
   '<div class="ds-group"><div class="ds-title">基本</div>'+
   '<div class="form-grid">'+
@@ -2375,21 +2478,21 @@ function identityCard(a){
   '<div class="sub">导入后这个 Agent 能用自己的私钥 SSH 登录这台电脑。只粘贴公钥（ssh-ed25519 开头那一行），不要私钥。</div>'+
   ((a.ssh_keys||[]).length?(a.ssh_keys||[]).map(k=>
    '<div class="ssh-key"><div>'+esc(k.type)+
-   ' <button class="btn danger small" onclick="askRemoveSshKey(\''+
+   ' <button class="btn danger" onclick="askRemoveSshKey(\''+
    a.agent_id+'\',\''+esc(k.fingerprint)+'\')">移除</button></div>'+
    '<div class="fp">'+esc(k.fingerprint)+'</div></div>').join('')
-   :'<div class="sub" style="padding:6px 0">还没有导入公钥</div>')+
+   :'<div class="sub">还没有导入公钥</div>')+
   '<textarea id="sshkey-'+a.agent_id+'" class="ssh-input" rows="2" '+
   'spellcheck="false" placeholder="ssh-ed25519 AAAA…"></textarea>'+
-  '<div style="margin-top:8px"><button class="btn ghost small" '+
+  '<div class="stack"><button class="btn ghost" '+
   'onclick="askImportSshKey(\''+a.agent_id+'\',\''+
   esc(a.display_name)+'\')">导入公钥</button></div></div>'+
   '<div class="ds-actions">'+
-  '<button class="btn primary small" onclick="saveAgentCard(\''+a.agent_id+'\')">保存</button>'+
-  (a.holds_gui_lease?'<button class="btn ghost small" onclick="forceRelease(\''+a.agent_id+'\')">释放桌面租约</button>':'')+
-  '<span class="spacer" style="flex:1"></span>'+
-  (a.enabled?'<button class="btn danger small" onclick="askRevokeAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">停用</button>':'')+
-  '<button class="btn danger small" onclick="askDeleteAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">删除 Agent</button>'+
+  '<button class="btn primary" onclick="saveAgentCard(\''+a.agent_id+'\')">保存</button>'+
+  (a.holds_gui_lease?'<button class="btn ghost" onclick="forceRelease(\''+a.agent_id+'\')">释放桌面租约</button>':'')+
+  '<span class="spacer"></span>'+
+  (a.enabled?'<button class="btn danger" onclick="askRevokeAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">停用</button>':'')+
+  '<button class="btn danger" onclick="askDeleteAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">删除 Agent</button>'+
   '</div></div></details>';}
 let devicePending=[];
 function deviceRow(d,i,agents){
@@ -2400,32 +2503,32 @@ function deviceRow(d,i,agents){
  return '<div class="agent"><div class="agent-line1">'+
   '<span class="name">'+esc(d.device_name||'未命名设备')+'</span>'+
   '<span class="chip warn">待批准</span><span class="spacer"></span>'+
-  '<button class="btn ghost small" onclick="rejectDevice('+i+')">拒绝</button></div>'+
+  '<button class="btn ghost danger" onclick="rejectDevice('+i+')">拒绝</button></div>'+
   '<div class="agent-line2">'+esc(d.ip)+
   (d.claimed_agent_id?' · 自称 '+esc(d.claimed_agent_id):'')+
   ' · 申请 '+d.count+' 次</div>'+
-  '<div class="agent-line2" style="margin-top:8px">这台设备想接入。选一种方式批准：</div>'+
+  '<div class="agent-line2">这台设备想接入。选一种方式批准：</div>'+
   '<div class="approve-grid">'+
   '<div class="approve-opt"><h3>新建 Agent</h3>'+
   '<div class="sub">第一次接入选这个。填名字、勾好能做什么，点新建并绑定。</div>'+
-  '<div class="form-grid" style="margin-top:10px">'+
-  '<div><label class="sub" style="display:block;margin-bottom:5px">ID</label>'+
+  '<div class="form-grid stack">'+
+  '<div><label class="field-label">ID</label>'+
   '<input id="dev-new-id-'+i+'" class="text-input" spellcheck="false" value="'+esc(d.claimed_agent_id||'')+'"></div>'+
-  '<div><label class="sub" style="display:block;margin-bottom:5px">显示名</label>'+
+  '<div><label class="field-label">显示名</label>'+
   '<input id="dev-new-name-'+i+'" class="text-input" value="'+esc(d.device_name||'')+'"></div></div>'+
-  '<div style="margin-top:12px"><label class="sub" style="display:block;margin-bottom:5px">档位</label>'+
+  '<div class="stack"><label class="field-label">档位</label>'+
   '<select id="dev-new-tier-'+i+'" class="text-input" onchange="deviceTier('+i+')">'+
   '<option value="operate">可操作</option>'+
   '<option value="readonly">只读</option></select></div>'+
-  '<div class="caps" id="dev-caps-'+i+'" style="margin-top:10px">'+
+  '<div class="caps" id="dev-caps-'+i+'">'+
   capBoxes('devcap'+i,Object.fromEntries(Object.keys(CAP_LABELS).map(k=>[k,true])))+'</div>'+
-  '<div style="margin-top:12px"><button class="btn primary" onclick="approveDeviceNew('+i+')">新建并绑定</button></div></div>'+
+  '<div class="stack"><button class="btn primary" onclick="approveDeviceNew('+i+')">新建并绑定</button></div></div>'+
   '<div class="approve-opt"><h3>绑定已有 Agent</h3>'+
   '<div class="sub">这台设备本来就是下面某个 Agent（换了设备、重新申请）选这个。</div>'+
-  (opts?'<div style="margin-top:10px"><label class="sub" style="display:block;margin-bottom:5px">绑定到</label>'+
+  (opts?'<div class="stack"><label class="field-label">绑定到</label>'+
    '<select id="dev-agent-'+i+'" class="text-input">'+opts+'</select></div>'+
-   '<div style="margin-top:12px"><button class="btn primary" onclick="approveDevice('+i+')">绑定到这个 Agent</button></div>'
-   :'<div class="sub" style="margin-top:10px">还没有已有 Agent，用左边新建。</div>')+
+   '<div class="stack"><button class="btn primary" onclick="approveDevice('+i+')">绑定到这个 Agent</button></div>'
+   :'<div class="sub stack">还没有已有 Agent，用左边新建。</div>')+
   '</div></div></div>';}
 function deviceTier(i){
  const tier=document.getElementById('dev-new-tier-'+i).value;
@@ -2443,7 +2546,7 @@ function renderDevices(r){
   +rej.map(d=>'<div class="agent"><div class="agent-line1">'+
    '<span class="name">'+esc(d.device_name||d.ip)+'</span>'+
    '<span class="chip bad">已拒绝</span><span class="spacer"></span>'+
-   '<button class="btn ghost small" onclick="clearRejection(\''+esc(d.ip)+'\')">允许重新申请</button></div>'+
+   '<button class="btn ghost" onclick="clearRejection(\''+esc(d.ip)+'\')">允许重新申请</button></div>'+
    '<div class="agent-line2">'+esc(d.ip)+'</div></div>').join('');}
 async function approveDevice(i){
  const d=devicePending[i];if(!d)return;
@@ -2579,25 +2682,28 @@ function renderMailbox(r,scrollBottom){
  el.innerHTML=msgs.length?msgs.map(m=>{
   const unread=isUnread(m);
   const deleg=m.delegation?(DELEG_STATE[m.delegation.state]||'委派'):'';
-  const acts=(m.from_agent_id!=='owner'
-   ?'<button class="btn ghost small" onclick="event.stopPropagation();replyMail(\''+
-     esc(m.from_agent_id)+'\',\''+esc(m.from_display_name)+'\')">回复</button>':'')
+  const acts='<span class="acts">'
+   +(m.from_agent_id!=='owner'
+    ?'<button class="btn ghost" onclick="event.stopPropagation();replyMail(\''
+     +esc(m.from_agent_id)+'\',\''+esc(m.from_display_name)+'\')">回复</button>':'')
    +(m.status!=='resolved'
-   ?'<button class="btn ghost small" onclick="event.stopPropagation();resolveMail(\''+m.id+'\')">标已解决</button>':'')
-   +'<button class="btn ghost small" onclick="event.stopPropagation();deleteMail([\''+m.id+'\'])">删除</button>';
-  return '<div class="mail" onclick="openMailDetail(\''+m.id+'\')">'+
-   '<input type="checkbox" class="row-check mail-check" value="'+esc(m.id)+
-   '" onclick="event.stopPropagation()" onchange="mailSelChanged()" aria-label="选中这条">'+
-   (unread?'<span class="unread-dot"></span>':'')+
-   '<div class="grow">'+
-   '<div class="head">'+esc(m.from_display_name)+' → '+esc(m.to_display_name)+
-   '<span class="chip">'+esc(MAIL_TYPE[m.type]||'留言')+'</span>'+
-   '<span class="chip '+(unread?'blue':m.status==='resolved'?'ok':'')+'">'+
-   esc(MAIL_STATUS[m.status]||m.status)+'</span>'+
-   '<time>'+esc(fmtTime(m.created_at))+'</time></div>'+
-   '<div class="body">'+esc(m.body)+'</div>'+
-   '<div class="foot">'+(m.redacted?'含疑似密钥，已打码 · ':'')+
-   esc(deleg)+acts+'</div></div></div>';
+    ?'<button class="btn ghost" onclick="event.stopPropagation();resolveMail(\''+m.id+'\')">标已解决</button>':'')
+   +'<button class="btn ghost row-del" onclick="event.stopPropagation();deleteMail([\''+m.id+'\'])">删除</button></span>';
+  const foot=[m.redacted?'含疑似密钥，已打码':'',deleg]
+   .filter(Boolean).join(' · ');
+  return '<div class="mail" onclick="openMailDetail(\''+m.id+'\')">'
+   +'<input type="checkbox" class="row-check mail-check" value="'+esc(m.id)
+   +'" onclick="event.stopPropagation()" onchange="mailSelChanged()" aria-label="选中这条">'
+   +(unread?'<span class="unread-dot"></span>':'')
+   +'<div class="grow">'
+   +'<div class="head">'+esc(m.from_display_name)+' → '+esc(m.to_display_name)
+   +'<span class="chip">'+esc(MAIL_TYPE[m.type]||'留言')+'</span>'
+   +'<span class="chip '+(unread?'blue':m.status==='resolved'?'ok':'')+'">'
+   +esc(MAIL_STATUS[m.status]||m.status)+'</span>'
+   +'<time>'+esc(fmtTime(m.created_at))+'</time>'+acts+'</div>'
+   +'<div class="body">'+esc(m.body)+'</div>'
+   +(foot?'<div class="foot">'+esc(foot)+'</div>':'')
+   +'</div></div>';
  }).join(''):'<div class="empty">'+(q?'没找到'
   :mailFilter==='unread'?'没有未读':'还没有留言')+'</div>';
  if(scrollBottom||nearBottom)el.scrollTop=el.scrollHeight;}
