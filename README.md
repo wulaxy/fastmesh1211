@@ -1,10 +1,12 @@
-# FastMesh1211
+# FastMesh
 
 ![FastMesh](assets/icon.png)
 
-让你的 Agent 控制你的 Windows 电脑：跑命令、传文件、截图、点鼠标、打字。
+我做了个小东西，让我的 Agent 能用我的 Windows 电脑：跑命令、传文件、看屏幕、点鼠标、打字。
 
-原理很简单：电脑和 Agent 先用 VPN 组一个私有内网，FastMesh 在内网里开一个 HTTP 接口，Agent 调接口，电脑执行。公网不开任何端口。
+原理很简单：电脑和 Agent 先用 VPN 组一个私有内网，FastMesh 在内网里开一个 HTTP 接口，Agent 调接口，电脑执行。公网不开任何端口，也没有密钥要保管——Agent 的设备在内网里申请绑定，我在面板上点批准，它才能连。
+
+面板里能看到它在干什么：概览、接入 Agent、留言、时间线、监听、设置、关于。多个 Agent 可以同时接进来，身份分开、互相留言，抢鼠标会排队；我抢回鼠标它立刻暂停。顶部气泡写着谁在操作、干了多久，空闲就藏起来。
 
 ## 资源占用
 
@@ -97,8 +99,7 @@ OpenCode，都用各自官方的钩子机制，只合并自己标记的条目，
 里会标明暂不支持。注意：Trae 还要在 Trae 设置 > Hooks 里启用
 「已配置的 Hooks」并把运行方式选为「本地自动运行」，之后新开的
 对话才会触发，只写配置文件不会生效；WorkBuddy 改完要完全退出
-再打开；OpenCode 要重启；Codex 的 notify 是单值配置，已被占用时
-面板会标明冲突、不会覆盖。
+再打开；OpenCode 要重启；Codex 的 notify 已被占用时走链式转发，两个通知一起工作，关掉开关恢复原样。
 
 面板会检查 GitHub 上的新版本（概览页提示，关于页可手动检查），
 点「下载并安装」才会下载安装包，校验通过后启动安装；不想自动
@@ -122,17 +123,3 @@ py -m venv .venv
 
 MIT
 
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://signpath.io),
-certificate by [SignPath Foundation](https://signpath.org).
-
-- **Authors / reviewers:** [@wulaxy](https://github.com/wulaxy) is the
-  sole author and reviewer of this project.
-- **Approvers:** release builds are approved manually by @wulaxy
-  before signing.
-- **Privacy:** this program does not transfer any information to
-  other networked systems unless specifically requested by the user
-  or the person installing or operating it. It binds only to the
-  address configured by the user (loopback by default) and serves
-  only owner-bound devices from the private network.
