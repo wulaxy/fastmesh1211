@@ -1,10 +1,17 @@
 """Agent activity overlay: top bubble with halo + input hooks.
 
 One per-pixel-alpha Win32 layered window (UpdateLayeredWindow from
-PIL RGBA images, so edges are properly antialiased): a small pill at
-top centre, always visible while the service runs, showing the
-current operation (``Agent 等待操作`` when idle).  The canvas has
-padding around the pill for a glow halo:
+PIL RGBA images rendered at 4x and downscaled, so edges are properly
+antialiased): a rounded-rect bubble at top centre (not a capsule),
+hidden when idle.  Body text is only "who · task"; the elapsed time
+sits in a notch cut into the top edge and the current operation in a
+symmetric notch in the bottom edge.  Dot, border and background are
+two independent channels: the left dot is the TASK status (green
+running, blue waiting, red blocked/failed/needs-reconciliation,
+gray stale) and the border/background is the APP status (blue
+normal, green recovered/available, red paused/error/takeover-
+locked).  The canvas has padding around
+the bubble for a glow halo:
 
 * Agent mouse/keyboard takeover — blue halo breathing;
 * user-takeover lock — steady amber halo, and only then is the pill
@@ -48,10 +55,50 @@ RED_SOFT = (252, 165, 165)
 DOT_BLUE = (59, 130, 246)
 WHITE = (255, 255, 255)
 
-# Halo padding around the pill inside the badge canvas.
+# Halo padding around the bubble inside the badge canvas.
 PAD_X = 22
-PAD_Y = 16
-PILL_H = 38
+PAD_Y = 14
+# Bubble geometry: rounded-rect body with a centred notch cut into
+# the top edge (duration) and a symmetric one in the bottom edge
+# (current operation).  Total image height includes the small
+# overhang above/below the body so notch text is never clipped.
+BODY_H = 38
+BODY_Y = 8
+BUBBLE_H = BODY_Y * 2 + BODY_H
+BODY_RADIUS = 13
+NOTCH_DEPTH = 11
+NOTCH_RADIUS = 4
+PILL_H = BUBBLE_H  # legacy name: badge image height
+
+# Two independent colour channels (never conflated):
+#   DOT_COLORS[task_status]     green running | blue waiting |
+#                               red blocked | gray stale
+#   APP_COLORS[app_status]      blue normal | green recovered |
+#                               red paused/error/locked
+# APP_COLORS values: (border, background, notch well, body text,
+# notch text).  Light tinted body, saturated border.
+DOT_COLORS = {
+    "running": (34, 197, 94),
+    "waiting": (59, 130, 246),
+    "blocked": (239, 68, 68),
+    "stale": (148, 163, 184),
+}
+APP_COLORS = {
+    "normal": ((37, 99, 235), (239, 246, 255), (219, 234, 254),
+               (30, 58, 138), (29, 78, 216)),
+    "recovered": ((22, 163, 74), (240, 253, 244), (220, 252, 231),
+                  (20, 83, 45), (21, 128, 61)),
+    "paused": ((220, 38, 38), (254, 242, 242), (254, 226, 226),
+               (127, 29, 29), (185, 28, 28)),
+    "error": ((220, 38, 38), (254, 242, 242), (254, 226, 226),
+              (127, 29, 29), (185, 28, 28)),
+}
+# Legacy single-status names -> (task_status, app_status).
+_LEGACY_STATUS = {"blue": ("running", "normal"),
+                  "orange": ("waiting", "normal"),
+                  "red": ("blocked", "normal"),
+                  "gray": ("stale", "normal"),
+                  "grey": ("stale", "normal")}
 
 _WS_POPUP = 0x80000000
 _WS_EX_LAYERED = 0x00080000
@@ -105,32 +152,144 @@ def _font(size: int):
     return _font_cache[size]
 
 
-def _render_badge(text: str, dot_rgb, *, idle: bool = False,
-                  outline=GLOW):
-    """Pill image sized to the text.  Idle is semi-transparent so an
-    always-visible bubble stays unobtrusive."""
+
+
+def _text_w(draw, text: str, font) -> float:
+    if not text:
+        return 0.0
+    box = draw.textbbox((0, 0), text, font=font)
+    return box[2] - box[0]
+
+
+def _ellipsize(draw, text: str, font, max_w: float) -> str:
+    if _text_w(draw, text, font) <= max_w:
+        return text
+    while text and _text_w(draw, text + "…", font) > max_w:
+        text = text[:-1]
+    return text + "…"
+
+
+def _bubble_geometry(body_w: int, duration: str, operation: str,
+                     draw, notch_font, scale: int = 1):
+    """(top notch (x0,x1), bottom notch (x0,x1)) in final pixels.
+    Notches are centred, sized to their text, and always leave the
+    rounded corners intact."""
+    def notch(text):
+        w = int(max(54, _text_w(draw, text, notch_font) / scale
+                    + 22))
+        w = min(w, max(54, body_w - 64))
+        x0 = (body_w - w) // 2
+        return x0, x0 + w
+
+    return notch(duration), notch(operation)
+
+
+def render_bubble(text: str, *, task_status: str = "running",
+                  app_status: str = "normal",
+                  duration: str = "", operation: str = "",
+                  idle: bool = False):
+    """Notched bubble image sized to the body text, 4x supersampled
+    then downscaled (antialiased edges, no jagged steps)."""
     from PIL import Image, ImageDraw
 
+    border, bg, well, fg, notch_fg = APP_COLORS.get(
+        app_status, APP_COLORS["normal"])
+    dot = DOT_COLORS.get(task_status, DOT_COLORS["running"])
     scale = 4
-    th = PILL_H
-    font = _font(11 * scale)
+    font = _font(12 * scale)
+    notch_font = _font(10 * scale)
     probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
-    text_w = probe.textbbox((0, 0), text, font=font)[2] / scale
-    tw = max(168, int(42 + text_w + 20))
-    pill = Image.new("RGBA", (tw * scale, th * scale), (0, 0, 0, 0))
-    d = ImageDraw.Draw(pill)
-    fill_alpha = 165 if idle else 235
-    outline_alpha = 170 if idle else 255
+    text = _ellipsize(probe, text, font, 300 * scale)
+    text_w = _text_w(probe, text, font) / scale
+    tw = max(184, int(34 + text_w + 18))
+    (tx0, tx1), (bx0, bx1) = _bubble_geometry(
+        tw, duration, operation, probe, notch_font, scale)
+    img = Image.new("RGBA", (tw * scale, BUBBLE_H * scale),
+                    (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    s = scale
+    alpha = 190 if idle else 245
+    y0, y1 = BODY_Y * s, (BODY_Y + BODY_H) * s
+    # Body fill: rounded rect, then notch wells cut into the edges
+    # (filled with the deeper status tint so the recess reads).
+    d.rounded_rectangle([s, y0, tw * s - s, y1],
+                        radius=BODY_RADIUS * s, fill=bg + (alpha,))
+    for (nx0, nx1), top in (((tx0, tx1), True), ((bx0, bx1), False)):
+        if top:
+            d.rounded_rectangle(
+                [nx0 * s, y0, nx1 * s, y0 + NOTCH_DEPTH * s],
+                radius=NOTCH_RADIUS * s, fill=well + (alpha,),
+                corners=(False, False, True, True))
+        else:
+            d.rounded_rectangle(
+                [nx0 * s, y1 - NOTCH_DEPTH * s, nx1 * s, y1],
+                radius=NOTCH_RADIUS * s, fill=well + (alpha,),
+                corners=(True, True, False, False))
+    # Border tracing the outline including both notches.
+    lw = max(2, int(1.6 * s))
+    col = border + (255 if not idle else 200,)
+    r = BODY_RADIUS * s
+    nr = NOTCH_RADIUS * s
+    nd = NOTCH_DEPTH * s
+    # Corners.
+    for box, a0, a1 in (
+            ([s, y0, s + 2 * r, y0 + 2 * r], 180, 270),
+            ([tw * s - s - 2 * r, y0, tw * s - s, y0 + 2 * r],
+             270, 360),
+            ([tw * s - s - 2 * r, y1 - 2 * r, tw * s - s, y1],
+             0, 90),
+            ([s, y1 - 2 * r, s + 2 * r, y1], 90, 180)):
+        d.arc(box, a0, a1, fill=col, width=lw)
+    # Straight edges + notch steps (joint="curve" rounds joins).
+    d.line([s + r, y0, tx0 * s, y0, tx0 * s, y0 + nd - nr],
+           fill=col, width=lw, joint="curve")
+    d.arc([tx0 * s, y0 + nd - 2 * nr, tx0 * s + 2 * nr, y0 + nd],
+          90, 180, fill=col, width=lw)
+    d.line([tx0 * s + nr, y0 + nd, tx1 * s - nr, y0 + nd],
+           fill=col, width=lw)
+    d.arc([tx1 * s - 2 * nr, y0 + nd - 2 * nr, tx1 * s, y0 + nd],
+          0, 90, fill=col, width=lw)
+    d.line([tx1 * s, y0 + nd - nr, tx1 * s, y0, tw * s - s - r, y0],
+           fill=col, width=lw, joint="curve")
+    d.line([tw * s - s, y0 + r, tw * s - s, y1 - r],
+           fill=col, width=lw)
+    d.line([tw * s - s - r, y1, bx1 * s, y1, bx1 * s,
+            y1 - nd + nr], fill=col, width=lw, joint="curve")
+    d.arc([bx1 * s - 2 * nr, y1 - nd, bx1 * s, y1 - nd + 2 * nr],
+          270, 360, fill=col, width=lw)
+    d.line([bx1 * s - nr, y1 - nd, bx0 * s + nr, y1 - nd],
+           fill=col, width=lw)
+    d.arc([bx0 * s, y1 - nd, bx0 * s + 2 * nr, y1 - nd + 2 * nr],
+          180, 270, fill=col, width=lw)
+    d.line([bx0 * s, y1 - nd + nr, bx0 * s, y1, s + r, y1],
+           fill=col, width=lw, joint="curve")
+    d.line([s, y1 - r, s, y0 + r], fill=col, width=lw)
+    # Status dot, body text, notch texts.
+    cy = (BODY_Y + BODY_H // 2) * s
     text_alpha = 225 if idle else 255
-    d.rounded_rectangle(
-        [scale, scale, tw * scale - scale, th * scale - scale],
-        radius=th * scale // 2, fill=(15, 23, 42, fill_alpha),
-        outline=outline + (outline_alpha,), width=scale)
-    d.text((42 * scale, th * scale // 2), text, anchor="lm",
-           fill=(255, 255, 255, text_alpha), font=font)
-    d.ellipse([18 * scale, 13 * scale, 30 * scale, 25 * scale],
-              fill=dot_rgb + (text_alpha,))
-    return pill.resize((tw, th), Image.LANCZOS)
+    d.ellipse([13 * s, cy - 5 * s, 23 * s, cy + 5 * s],
+              fill=dot + (text_alpha,))
+    tx = max(30 * s, (28 + (tw - 38 - text_w) / 2) * s)
+    d.text((tx, cy), text, anchor="lm",
+           fill=fg + (text_alpha,), font=font)
+    if duration:
+        d.text((tw * s // 2, y0 + nd // 2), duration, anchor="mm",
+               fill=notch_fg + (text_alpha,), font=notch_font)
+    if operation:
+        d.text((tw * s // 2, y1 - nd // 2), operation, anchor="mm",
+               fill=notch_fg + (text_alpha,), font=notch_font)
+    return img.resize((tw, BUBBLE_H), Image.LANCZOS)
+
+
+def _render_badge(text: str, dot_rgb=None, *, idle: bool = False,
+                  outline=None, status: str = "blue",
+                  duration: str = "", operation: str = ""):
+    """Compatibility wrapper (selftest/older callers)."""
+    task_status, app_status = _LEGACY_STATUS.get(
+        status, ("running", "normal"))
+    return render_bubble(text, task_status=task_status,
+                         app_status=app_status, duration=duration,
+                         operation=operation, idle=idle)
 
 
 def _render_halo(pill_w: int, pill_h: int, color, soft):
@@ -144,14 +303,16 @@ def _render_halo(pill_w: int, pill_h: int, color, soft):
     layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     d.rounded_rectangle(
-        [PAD_X - 4, PAD_Y - 4, PAD_X + pill_w + 3, PAD_Y + pill_h + 3],
-        radius=pill_h // 2 + 4, outline=soft + (255,), width=11)
+        [PAD_X - 4, PAD_Y + BODY_Y - 4, PAD_X + pill_w + 3,
+         PAD_Y + pill_h - BODY_Y + 3],
+        radius=BODY_RADIUS + 4, outline=soft + (255,), width=11)
     img.alpha_composite(layer.filter(ImageFilter.GaussianBlur(6)))
     core = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(core)
     d.rounded_rectangle(
-        [PAD_X - 2, PAD_Y - 2, PAD_X + pill_w + 1, PAD_Y + pill_h + 1],
-        radius=pill_h // 2 + 2, outline=color + (255,), width=4)
+        [PAD_X - 2, PAD_Y + BODY_Y - 2, PAD_X + pill_w + 1,
+         PAD_Y + pill_h - BODY_Y + 1],
+        radius=BODY_RADIUS + 2, outline=color + (255,), width=4)
     img.alpha_composite(core.filter(ImageFilter.GaussianBlur(2)))
     return img
 
@@ -301,14 +462,20 @@ def _wait_timeout_ms(*, halo: str, dot: str, now: float,
 
 def _point_in_pill(x: int, y: int, rect) -> bool:
     """Rounded-rect hit test in window coordinates; the halo
-    padding around the pill must stay click-through."""
+    padding around the bubble must stay click-through.  The body
+    sits BODY_Y inside the badge image; notch wells count as part
+    of the bubble (clicking anywhere on it resumes)."""
     rx, ry, rw, rh = rect
     if not (rx <= x < rx + rw and ry <= y < ry + rh):
         return False
-    radius = rh // 2
-    cx = min(max(x, rx + radius), rx + rw - radius)
-    cy = ry + radius
-    return (x - cx) ** 2 + (y - cy) ** 2 <= radius * radius
+    by, bh = ry + BODY_Y, rh - 2 * BODY_Y
+    if not (by <= y < by + bh):
+        # Overhang rows: only the centred notch strip is bubble.
+        return rx + rw // 4 <= x < rx + 3 * rw // 4
+    r = BODY_RADIUS
+    cx = min(max(x, rx + r), rx + rw - r)
+    cy = min(max(y, by + r), by + bh - r)
+    return (x - cx) ** 2 + (y - cy) ** 2 <= r * r
 
 
 class _BlendFunction(ctypes.Structure):
@@ -788,10 +955,9 @@ class Overlay:
         pill = None
         halo_img = None
         frame_cache: dict = {}
-        # Pill+halo renders are ~2.7ms (4x supersample + Gaussian
-        # blur) and the white/red dot blink flips the key every
-        # 0.45s during takeover; cache by key so blinking and
-        # repeated states are free.
+        # Bubble+halo renders are a few ms (4x supersample +
+        # Gaussian blur) and the notch duration flips the key every
+        # second; cache by key so repeated states are free.
         render_cache: dict = {}
         last_raise = time.monotonic()
         msg = wintypes.MSG()
@@ -811,30 +977,28 @@ class Overlay:
                 halo_name = display.halo if glow_on else "none"
                 if badge_on and not getattr(display, "hidden",
                                             False):
-                    if display.dot == "white_red":
-                        dot = RED if int(now / 0.45) % 2 else WHITE
-                    elif display.dot == "red":
-                        dot = RED
-                    elif display.dot == "amber":
-                        dot = AMBER
-                    elif display.dot == "grey":
-                        dot = (148, 163, 184)
-                    else:
-                        dot = DOT_BLUE
-                    outline = (AMBER if display.kind in
-                               ("user_takeover", "resuming")
-                               else RED if display.dot == "red" else GLOW)
-                    key = (display.text, dot, display.idle, outline,
-                           halo_name, sw)
+                    task_status = getattr(display, "task_status",
+                                          "running")
+                    app_status = getattr(display, "app_status",
+                                         "normal")
+                    duration = getattr(display, "duration_text", "")
+                    operation = getattr(display, "operation", "")
+                    key = (display.text, task_status, app_status,
+                           duration, operation,
+                           display.idle, halo_name, sw)
                     if key != badge_key:
                         badge_key = key
                         cached = render_cache.get(key)
                         if cached is None:
                             if len(render_cache) > 32:
                                 render_cache = {}
-                            pill = _render_badge(
-                                display.text, dot, idle=display.idle,
-                                outline=outline)
+                            pill = render_bubble(
+                                display.text,
+                                task_status=task_status,
+                                app_status=app_status,
+                                duration=duration,
+                                operation=operation,
+                                idle=display.idle)
                             halo_img = None
                             if halo_name in _HALO_COLORS:
                                 color, soft = _HALO_COLORS[halo_name]

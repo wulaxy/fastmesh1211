@@ -1529,8 +1529,8 @@ class ProtocolStore:
             }
 
     def bubble_candidates(self) -> list[dict]:
-        """Bubble candidates: responsible agent + short task +
-        state label + runtime.  Rank: 2 waiting owner,
+        """Bubble candidates: body who·task, top-notch runtime,
+        bottom-notch operation, status colour.  Rank: 2 waiting owner,
         3 anomaly/reconciliation, 4 subagent, 5 normal, 6 stale.
         (Rank 1 controlling-desktop and L3 come from activity /
         intent.)  Task is sanitized short label only."""
@@ -1538,7 +1538,7 @@ class ProtocolStore:
         out: list[dict] = []
 
         def add(rank, agent_id, label, dot, started, kind,
-                task=""):
+                task="", operation="", marker=""):
             from .activity import sanitize_bubble_task
             out.append({
                 "rank": rank, "kind": kind,
@@ -1547,6 +1547,9 @@ class ProtocolStore:
                     agent_id or HISTORY_ID),
                 "label": label, "dot": dot,
                 "task": sanitize_bubble_task(task),
+                "operation": sanitize_bubble_task(
+                    operation or label)[:12],
+                "marker": sanitize_bubble_task(marker),
                 "started_at": started or now,
             })
 
@@ -1567,7 +1570,8 @@ class ProtocolStore:
                     add(2, task_owner(task), "等你", "amber",
                         task.get("updated_at")
                         or task.get("created_at"), "waiting",
-                        task=task.get("title") or "")
+                        task=task.get("title") or "",
+                        operation="等你批准")
             # Anomaly: pending reconciliation first, then latest
             # failed/rejected operation (until a newer op lands).
             pending = [o for o in ops
@@ -1610,7 +1614,8 @@ class ProtocolStore:
                     task=max(children, key=lambda t:
                              t.get("last_activity_at")
                              or t.get("created_at") or 0)
-                    .get("title") or "")
+                    .get("title") or "",
+                    operation="处理任务", marker=label)
             # Normal: running operation, else active main task.
             running = [o for o in ops
                        if o.get("status") == "running"
@@ -1633,7 +1638,8 @@ class ProtocolStore:
                         continue
                     add(5, task_owner(task), "操作", "blue",
                         task.get("created_at"), "normal",
-                        task=task.get("title") or "")
+                        task=task.get("title") or "",
+                        operation="处理任务")
             # Stale: was active, no fresh signal.
             stale_tasks = [t for t in tasks
                            if t.get("status") == "stale"

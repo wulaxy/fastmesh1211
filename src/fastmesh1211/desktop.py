@@ -1950,6 +1950,7 @@ div.log .empty{color:var(--muted);padding:8px 6px}
     <label class="switch"><input type="checkbox" id="ov-resume-req"
      onchange="setOverlay()"><i></i></label></div>
    </div>
+   <div class="sub" title="气泡颜色图例">气泡圆点看任务：<span style="color:#22c55e">●</span>运行中 <span style="color:#3b82f6">●</span>等待 <span style="color:#ef4444">●</span>受阻/待核对 <span style="color:#94a3b8">●</span>过期；边框看应用：<span style="color:#2563eb">■</span>正常 <span style="color:#16a34a">■</span>已恢复 <span style="color:#dc2626">■</span>已暂停/锁定。上凹口是时长，下凹口是当前操作。</div>
   </div>
   <div class="sect"><h2>共享文件夹</h2>
    <div class="field"><label for="exchange-dir">交换文件放这里</label>

@@ -81,6 +81,7 @@ def test_bubble_phrases():
     assert mgr.display().label == "操作"
     store.update_task(t["id"], status="waiting_user")
     disp = mgr.display()
-    assert disp.label == "等你" and disp.dot == "amber"
+    assert disp.label == "等你" and disp.dot == "blue"
+    assert disp.task_status == "waiting"
     store.update_task(t["id"], status="completed")
     assert mgr.display().hidden

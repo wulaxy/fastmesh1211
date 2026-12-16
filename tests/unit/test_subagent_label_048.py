@@ -64,4 +64,7 @@ def test_bubble_text_subagent(tmp_path, monkeypatch):
     assert disp.label == "子代理"
     assert disp.task == "子任务"
     assert "子代理操作中" not in disp.text
-    assert disp.text.count("·") == 3
+    assert disp.text == "agent-a · 子代理·子任务" or \
+        disp.text.endswith("· 子代理·子任务")
+    assert disp.operation == "处理任务"
+    assert disp.duration_text

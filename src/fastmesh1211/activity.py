@@ -210,6 +210,7 @@ def sanitize_bubble_task(text: object) -> str:
     out = _PATH_RE.sub("", out)
     out = _SECRET_RE.sub("", out)
     out = _LONG_TOKEN_RE.sub("", out)
+    out = re.sub(r"\d+(?:\.\d+)?\s*%", "", out)
     out = " ".join(out.split()).strip(" ·-|:：,，;；")
     if len(out) > _BUBBLE_TASK_MAX:
         out = out[:_BUBBLE_TASK_MAX - 1].rstrip() + "…"
@@ -241,16 +242,32 @@ class DisplayState:
     clickable: bool = False
     idle: bool = False
     hidden: bool = False
-    # Bubble: responsible agent / short task / state label /
-    # runtime, e.g. Muse · 面板优化 · 子代理 · 12:34.
+    # Bubble body is only "who · task" (subagent marker folded
+    # into the task side); elapsed time sits in the top notch and
+    # the current operation in the bottom notch, never in the body.
+    # ``label`` stays the internal state phrase (panel/tests).
+    # Two independent colour channels, never conflated:
+    #   dot (task status): green running | blue waiting |
+    #     red blocked/failed/needs-reconciliation | gray stale
+    #   border+background (app status): blue normal |
+    #     green recovered/available | red paused/error/locked
     agent: str = ""
     task: str = ""
     label: str = ""
     duration_seconds: float | None = None
+    task_status: str = "running"  # running|waiting|blocked|stale
+    app_status: str = "normal"    # normal|recovered|paused|error
+    operation: str = ""
+
+    @property
+    def duration_text(self) -> str:
+        if self.duration_seconds is None:
+            return ""
+        return format_duration(self.duration_seconds)
 
 
-IDLE_DISPLAY = DisplayState(IDLE, "", dot="blue", idle=True,
-                            hidden=True)
+IDLE_DISPLAY = DisplayState(IDLE, "", dot="grey", idle=True,
+                            hidden=True, task_status="stale")
 
 _KIND_LABELS = {
     VIEW: "查看屏幕", DESKTOP: "操作桌面", FILE: "操作文件",
@@ -267,20 +284,36 @@ def format_duration(seconds: float) -> str:
     return f"{total // 60:02d}:{total % 60:02d}"
 
 
+# Legacy dot classes -> task status.  App status is separate and
+# defaults to normal; only takeover/resume change it.
+_TASK_BY_DOT = {"amber": "waiting", "red": "blocked",
+                "grey": "stale", "gray": "stale"}
+_DOT_BY_TASK = {"running": "green", "waiting": "blue",
+                "blocked": "red", "stale": "grey"}
+
+
 def _bubble(kind: str, agent: str, label: str,
             duration: float | None, *, dot: str = "blue",
             halo: str = "none", clickable: bool = False,
-            idle: bool = False, task: str = "") -> DisplayState:
+            idle: bool = False, task: str = "",
+            operation: str = "", marker: str = "",
+            app_status: str = "normal") -> DisplayState:
+    """Compose one bubble: body who·task, duration/operation are
+    notch-only, dot=task status, border=app status."""
     task = sanitize_bubble_task(task)
     if task == label:
         task = ""
-    parts = [p for p in (agent, task, label) if p]
-    if duration is not None:
-        parts.append(format_duration(duration))
+    marker = sanitize_bubble_task(marker)
+    task_side = "·".join(p for p in (marker, task) if p)
+    parts = [p for p in (agent, task_side) if p] or ["Agent"]
+    op = sanitize_bubble_task(operation or label)[:12]
+    task_status = _TASK_BY_DOT.get(dot, "running")
     return DisplayState(
-        kind, " · ".join(parts), dot=dot, halo=halo,
-        clickable=clickable, idle=idle, agent=agent, task=task,
-        label=label, duration_seconds=duration)
+        kind, " · ".join(parts), dot=_DOT_BY_TASK[task_status],
+        halo=halo, clickable=clickable, idle=idle, agent=agent,
+        task=task, label=label, duration_seconds=duration,
+        task_status=task_status, app_status=app_status,
+        operation=op)
 
 
 def should_trigger_takeover(event: str, *, injected: bool,
@@ -459,11 +492,15 @@ class ActivityManager:
         dur = now - op.started_at
         if op.spec.kind == AGENT_TAKEOVER:
             return 1, _bubble(AGENT_TAKEOVER, op.agent_name,
-                              "操作桌面", dur, dot="white_red",
-                              halo="blue", task=op.task_label)
+                              "操作桌面", dur, halo="blue",
+                              task=op.task_label,
+                              marker="子代理" if op.is_subagent else "")
         if op.is_subagent:
             return 4, _bubble("subagent", op.agent_name,
-                              "子代理", dur, task=op.task_label)
+                              "子代理", dur, task=op.task_label,
+                              operation=_KIND_LABELS.get(
+                                  op.spec.kind, "操作"),
+                              marker="子代理")
         return 5, _bubble(op.spec.kind, op.agent_name,
                           _KIND_LABELS.get(op.spec.kind, "操作"),
                           dur, task=op.task_label)
@@ -475,12 +512,17 @@ class ActivityManager:
         with self._lock:
             if self._state == "user_takeover":
                 return DisplayState(
-                    USER_TAKEOVER, "用户接管中 · 点击让 Agent 继续",
-                    dot="amber", halo="amber", clickable=True,
-                    label="用户接管中")
+                    USER_TAKEOVER, "Agent", dot="blue",
+                    halo="amber", clickable=True,
+                    label="用户接管中", task_status="waiting",
+                    app_status="paused",
+                    operation="点击继续",
+                    duration_seconds=(time.time()
+                                      - self._lock_since_wall)
+                    if self._lock_since_wall else None)
             if self._state == "resuming":
                 return _bubble(RESUMING, "", "即将继续", None,
-                               halo="amber")
+                               app_status="recovered")
             candidates: list[tuple[int, int, float, DisplayState]] = []
             for op in self._ops.values():
                 if op.spec.kind == FILE and now - max(
@@ -517,7 +559,10 @@ class ActivityManager:
             if self._state == "resuming":
                 return self._resume_deadline
             if self._state == "user_takeover":
-                return self._rr_deadline
+                # Top-notch duration ticks every second.
+                tick = now + 1.0
+                return min(tick, self._rr_deadline) \
+                    if self._rr_deadline else tick
             recent_live = self._recent is not None \
                 and now < self._recent[1]
             alert_live = self._alert is not None \
@@ -1091,8 +1136,7 @@ def _external_candidates() -> list[tuple[int, float, DisplayState]]:
             started = item.get("created_at") or wall
             out.append((2, started, _bubble(
                 "waiting", item.get("agent_display_name") or "",
-                "等你批准", wall - started, dot="amber",
-                halo="amber")))
+                "等你批准", wall - started, dot="amber")))
     except Exception:
         pass
     try:
@@ -1103,6 +1147,8 @@ def _external_candidates() -> list[tuple[int, float, DisplayState]]:
                 cand["kind"], cand.get("display_name") or "",
                 cand["label"], wall - started,
                 task=cand.get("task") or "",
+                operation=cand.get("operation") or "",
+                marker=cand.get("marker") or "",
                 dot=cand.get("dot") or "blue",
                 halo="red" if cand.get("dot") == "red" else "none",
                 idle=cand["kind"] == "stale")))

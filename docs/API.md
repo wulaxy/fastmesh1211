@@ -539,13 +539,17 @@ minimise it or ask the user to click the target window first.
 
 ### User takeover lock
 
-The top bubble shows responsible agent, a short sanitized
-task/intent label, state, and runtime as numbers only (e.g.
-`Muse · 面板优化 · 子代理 · 12:34`); hidden when idle. Paths,
-URLs and secret-looking values never enter the bubble. Priority:
+The top bubble body shows only responsible agent and a short
+sanitized task/intent label (e.g. `Muse · 子代理·面板优化`); elapsed
+time sits in a notch in the top edge and the current operation in a
+symmetric bottom notch; hidden when idle. Paths, URLs, percentages
+and secret-looking values never enter the bubble. Priority:
 controlling desktop > waiting owner/L3 > anomaly/reconciliation
-> subagent > normal > stale (grey). Blue normal, amber waiting
-owner, red anomaly. A blue halo breathes around the bubble only during
+> subagent > normal > stale. Two independent colour channels: the
+left dot is task status (green running, blue waiting, red
+blocked/failed/needs-reconciliation, gray stale); the border and
+background tint are app status (blue normal, green
+recovered/available, red paused/error/takeover-locked). A blue halo breathes around the bubble only during
 mouse/keyboard takeover (steady amber while the user has taken
 over). If the user grabs the mouse/keyboard during
 an Agent GUI session, the service locks GUI mutation: move/click/

@@ -221,7 +221,10 @@ def test_physical_input_only_during_gui_session():
     assert mgr.note_physical_input("move", x=120, y=100, now=clock.now)
     assert mgr.is_locked()
     display = mgr.display()
-    assert display.text == "用户接管中 · 点击让 Agent 继续"
+    assert display.text == "Agent"
+    assert display.operation == "点击继续"
+    assert display.task_status == "waiting"
+    assert display.app_status == "paused"
     assert display.halo == "amber" and display.clickable
 
 
@@ -407,7 +410,7 @@ def test_badge_render_idle_semi_transparent_and_sized():
     from fastmesh1211.overlay import DOT_BLUE, _render_badge
 
     idle = _render_badge("Agent 等待操作", DOT_BLUE, idle=True)
-    assert idle.size[0] >= 168 and idle.size[1] == 38
+    assert idle.size[0] >= 184 and idle.size[1] == 54
     assert idle.getchannel("A").getextrema()[1] < 255
     wide = _render_badge(
         "Agent 操作文件 · 上传 " + "x" * 120 + ".zip 68%",
@@ -490,8 +493,8 @@ def test_badge_halo_canvas_small_and_alpha_scales():
 def test_point_in_pill_halo_padding_click_through():
     from fastmesh1211.overlay import PAD_X, PAD_Y, _point_in_pill
 
-    rect = (PAD_X, PAD_Y, 200, 38)
-    assert _point_in_pill(PAD_X + 100, PAD_Y + 19, rect)
+    rect = (PAD_X, PAD_Y, 200, 54)
+    assert _point_in_pill(PAD_X + 100, PAD_Y + 27, rect)
     assert not _point_in_pill(2, 2, rect)              # halo padding
     assert not _point_in_pill(PAD_X + 1, PAD_Y + 1, rect)  # round corner
     assert not _point_in_pill(PAD_X + 200, PAD_Y + 19, rect)
@@ -684,12 +687,12 @@ def test_stalled_file_op_leaves_bubble():
     mgr = ActivityManager(clock=clock, file_stall_seconds=120)
     op = mgr.begin_request("POST", "/files/upload-raw",
                            {"path": "a.apk"}, agent_name="A")
-    assert "操作文件" in mgr.display().text
+    assert mgr.display().operation == "操作文件"
     clock.now += 60
     mgr.update_label(op, "Agent 操作文件 · 上传 a.apk 50%")
     clock.now += 119
-    assert "操作文件" in mgr.display().text
+    assert mgr.display().operation == "操作文件"
     clock.now += 2  # >120s without chunk progress: dead request
     assert mgr.display().hidden
     mgr.update_label(op, "Agent 操作文件 · 上传 a.apk 51%")
-    assert "操作文件" in mgr.display().text  # progress revives it
+    assert mgr.display().operation == "操作文件"  # progress revives it

@@ -50,7 +50,7 @@ def _check_overlay() -> str:
     )
 
     img = _render_badge("Agent 等待操作", DOT_BLUE, idle=True)
-    if img.size[0] < 100 or img.size[1] != 38:
+    if img.size[0] < 100 or img.size[1] != 54:
         raise RuntimeError(f"badge render wrong size: {img.size}")
     halo = _render_halo(img.size[0], img.size[1], GLOW, GLOW_SOFT)
     frame = _compose_badge(img, halo, 200)
