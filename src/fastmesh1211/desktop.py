@@ -88,6 +88,41 @@ def dedupe_events(rows: list[dict]) -> list[dict]:
         else:
             out.append({**row, "count": 1})
     return out
+def reconcile_reason_human(op: dict) -> str:
+    """Why this operation needs a human look, in owner words."""
+    reason = str((op.get("reconciliation") or {}).get("reason")
+                 or "")
+    effect = str((op.get("evidence") or {}).get("effect_status")
+                 or "")
+    if "interrupted" in reason or op.get("outcome") == \
+            "interrupted":
+        return "这步被打断了，没跑完，结果未知"
+    if "unknown" in reason and "verification" not in reason:
+        return "服务当时中断或重启，这步结果没记下来"
+    if effect == "violated" or "violated" in reason:
+        return "做完检查发现，效果和预期对不上"
+    if effect == "not_confirmed" or "not_confirmed" in reason:
+        return "做完检查没确认到预期效果"
+    return "没法确认这步到底生效没有"
+
+
+def reconcile_row(op: dict) -> dict:
+    """One pending-reconciliation item as the owner reads it:
+    who did what to what, when, and why it is uncertain.
+    Old records without a stored target say so honestly."""
+    return {
+        "id": op.get("id"),
+        "task_id": op.get("task_id") or "",
+        "agent": op.get("owner_display_name") or "Agent",
+        "title": op.get("title") or "操作",
+        "target": op.get("target") or "",
+        "intent": op.get("intent") or "",
+        "task_title": op.get("task_title") or "",
+        "started_at": op.get("started_at"),
+        "reason": reconcile_reason_human(op),
+    }
+
+
 API_DOC_URL = REPO_URL + "/blob/main/docs/API.md"
 
 _gui_mutex = None
@@ -150,7 +185,8 @@ class PanelApi:
             "takeover_pause": settings.takeover_pause,
             "resume_request": settings.resume_request,
             "auto_update_check": settings.auto_update_check,
-            "allowed_ips": sorted(settings.allowed_ips),
+                        "allowed_ips": sorted(settings.allowed_ips),
+            "exchange_dir": str(self._exchange_dir()),
         }
 
     def start_service(self) -> dict:
@@ -257,6 +293,43 @@ class PanelApi:
             return {"ok": False, "error": str(exc)}
         return {**result, **self.get_listeners()}
 
+    def _exchange_dir(self):
+        from .config import current_exchange_dir
+        return current_exchange_dir(settings)
+
+    def pick_exchange_folder(self) -> dict:
+        window = getattr(self._app, "window", None)
+        if window is None:
+            return {"ok": False, "error": "面板窗口不在"}
+        try:
+            import webview
+            picked = window.create_file_dialog(
+                webview.FOLDER_DIALOG,
+                directory=str(self._exchange_dir()))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        path = picked[0] if isinstance(
+            picked, (list, tuple)) else picked
+        return {"ok": True, "path": str(path)}
+
+    def save_exchange_dir(self, path: str) -> dict:
+        raw = str(path or "").strip()
+        if not raw:
+            return {"ok": False, "error": "路径不能为空"}
+        target = Path(raw).expanduser()
+        if not target.is_absolute():
+            return {"ok": False, "error": "请填完整路径"}
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return {"ok": False, "error": f"建不了这个文件夹：{exc}"}
+        settings.exchange_dir = target
+        control.save_config(settings,
+                            {"exchange_dir": str(target)})
+        return {"ok": True, "exchange_dir": str(target)}
+
     def get_overview(self) -> dict:
         """概览一屏 + 导航徽标: who is doing what, what needs the
         owner (approve / reconcile / unread), nothing else."""
@@ -287,10 +360,8 @@ class PanelApi:
             })
         confirmations = ConfirmationStore(
             data_dir=settings.data_dir).list_pending()
-        ops = protocol.list_operations(200)
-        reconcile = [o for o in ops
-                     if (o.get("reconciliation") or {}).get("state")
-                     == "needed"]
+        reconcile = [reconcile_row(o)
+                     for o in protocol.pending_reconciliation()]
         from .device import DevicePendingStore
         device_pending = DevicePendingStore(
             data_dir=settings.data_dir).list_pending()
@@ -302,7 +373,7 @@ class PanelApi:
         return {
             "doing": doing,
             "confirmations": confirmations,
-            "reconcile": reconcile[:5],
+            "reconcile": reconcile,
             "reconcile_count": len(reconcile),
             "unread_count": len(unread),
             "unread": unread[:3],
@@ -686,6 +757,24 @@ class PanelApi:
             return {"ok": False, "error": "任务不存在"}
         return {"ok": True, "task": task,
                 **self.get_timeline(100)}
+
+    def cleanup_timeline(self, older_than_seconds: float) -> dict:
+        """Owner-panel only (no HTTP route): delete timeline
+        records older than the chosen age. Running and
+        pending-reconciliation records are kept."""
+        import time
+
+        from .protocol import ProtocolStore
+        try:
+            age = float(older_than_seconds)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "时间范围不对"}
+        if age < 0:
+            return {"ok": False, "error": "时间范围不对"}
+        store = ProtocolStore(data_dir=settings.data_dir,
+                              restart_honesty=False)
+        result = store.delete_operations_before(time.time() - age)
+        return {"ok": True, **result, **self.get_timeline(100)}
 
     def set_auto_update(self, enabled: bool) -> dict:
         settings.auto_update_check = bool(enabled)
@@ -1151,7 +1240,9 @@ body{font-family:"Microsoft YaHei UI",system-ui,sans-serif;background:#fbfcfe;
 ::-webkit-scrollbar-track{background:transparent}
 aside{width:188px;background:#fff;border-right:1px solid var(--line);
  display:flex;flex-direction:column;padding:22px 12px 16px;flex-shrink:0}
-.logo{font-size:17px;font-weight:700;padding:0 10px 20px;letter-spacing:.01em}
+.logo{font-size:17px;font-weight:700;padding:0 10px 2px;letter-spacing:.01em}
+.logo-ver{font-size:12px;color:var(--faint);padding:0 10px 20px;
+ font-variant-numeric:tabular-nums}
 nav{display:flex;flex-direction:column;gap:2px}
 nav button{display:flex;align-items:center;gap:10px;padding:9px 12px;border:0;
  border-radius:9px;background:transparent;color:var(--body);font:inherit;
@@ -1307,12 +1398,18 @@ button.btn.loading svg{display:none}
 textarea.text-input{height:88px;font-family:Consolas,monospace;font-size:13px;
  resize:vertical}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.check{display:flex;gap:9px;align-items:center;font-size:13px;
- color:var(--body);cursor:pointer;padding:5px 0}
-.check input{width:16px;height:16px;accent-color:var(--blue);cursor:pointer;
- flex-shrink:0}
-.caps{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));
- gap:0 14px}
+.caps{display:grid;grid-template-columns:1fr 1fr;column-gap:28px}
+.cap-row{display:flex;align-items:center;justify-content:space-between;
+ gap:12px;padding:9px 2px;border-top:1px solid var(--line);
+ font-size:13.5px;color:var(--body);cursor:pointer}
+.cap-row .cap-name{flex:1;min-width:0}
+.ds{margin-top:6px}
+.ds-group{margin-top:16px}
+.ds-group:first-of-type{margin-top:10px}
+.ds-title{font-size:12px;font-weight:650;color:var(--faint);
+ letter-spacing:.04em;margin-bottom:4px}
+.ds-actions{display:flex;gap:8px;align-items:center;margin-top:16px;
+ padding-top:14px;border-top:1px solid var(--line)}
 /* agent rows */
 .agent{padding:16px 2px;border-top:1px solid var(--line)}
 .agent:first-of-type{border-top:0}
@@ -1456,14 +1553,16 @@ div.log .empty{color:var(--faint);padding:8px 6px}
 </style></head><body>
 <aside>
  <div class="logo">FastMesh</div>
+ <div class="logo-ver" id="logo-ver">v—</div>
  <nav>
   <button data-page="home" class="active">__ICON_dashboard__概览</button>
-  <button data-page="agents">__ICON_users__Agent 与接入<span class="badge" id="badge-agents"></span></button>
+  <button data-page="agents">__ICON_users__接入 Agent<span class="badge" id="badge-agents"></span></button>
   <button data-page="timeline">__ICON_history__时间线<span class="badge" id="badge-timeline"></span></button>
   <button data-page="mailbox">__ICON_mail__信箱<span class="badge" id="badge-mailbox"></span></button>
   <button data-page="listeners">__ICON_radio__监听</button>
   <button data-page="settings">__ICON_settings__设置</button>
   <button data-page="logs">__ICON_filetext__日志</button>
+  <button data-page="about">__ICON_info__关于</button>
  </nav>
  <button class="exit" onclick="showExit()">__ICON_power__退出程序</button>
 </aside>
@@ -1515,7 +1614,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
   </div>
  </section>
  <section class="page" id="page-agents">
-  <h1>Agent 与接入</h1>
+  <h1>接入 Agent</h1>
   <div class="sect" id="device-sect" hidden>
    <div class="sect-head"><h2>设备绑定申请</h2>
     <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
@@ -1538,10 +1637,20 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div class="sect-head">
     <div class="seg" id="tl-filter">
      <button data-f="all" class="active" onclick="setTlFilter('all')">全部</button>
-     <button data-f="bad" onclick="setTlFilter('bad')">失败与待核对</button>
+     <button data-f="failed" onclick="setTlFilter('failed')">失败</button>
+     <button data-f="recon" onclick="setTlFilter('recon')">待核对</button>
      <button data-f="approve" onclick="setTlFilter('approve')">待批准</button>
     </div>
-    <button class="btn ghost small" onclick="loadTimeline()">刷新</button></div>
+    <span class="row-side">
+     <select id="tl-clean-age" aria-label="删除多久以前的记录">
+      <option value="3600">1 小时前</option>
+      <option value="86400" selected>24 小时前</option>
+      <option value="604800">7 天前</option>
+      <option value="2592000">30 天前</option>
+     </select>
+     <button class="btn ghost small" onclick="cleanupTimeline()">删除旧记录</button>
+     <button class="btn ghost small" onclick="loadTimeline()">刷新</button>
+    </span></div>
    <div id="timeline-attention"></div>
    <div id="task-list"></div>
    <div id="confirm-list"></div>
@@ -1568,20 +1677,21 @@ div.log .empty{color:var(--faint);padding:8px 6px}
     <select id="mail-to" aria-label="发给"></select>
     <textarea id="mail-body" rows="1" placeholder="写点什么…"
      oninput="growCompose(this)"
-     onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();ownerSendMail();}"></textarea>
+     onkeydown="if(event.key==='Enter'&&event.shiftKey&&!event.isComposing){event.preventDefault();ownerSendMail();}"></textarea>
     <button class="btn primary" onclick="ownerSendMail()">发送</button>
    </div>
-   <div class="send-hint">Enter 发送 · Shift+Enter 换行</div>
+   <div class="send-hint">Enter 换行 · Shift+Enter 发送</div>
   </div>
  </section>
  <section class="page" id="page-listeners">
   <h1>监听</h1>
-  <div class="sect" id="adapter-list"><div class="empty">加载中…</div></div>
   <div class="sect">
    <div class="sect-head"><h2>最近事件</h2>
-    <button class="btn ghost small" onclick="loadListeners()">刷新</button></div>
+    <span class="state">自动更新</span></div>
    <div id="event-list"><div class="empty">还没有事件</div></div>
   </div>
+  <div class="sect"><div class="sect-head"><h2>软件</h2></div>
+   <div id="adapter-list"><div class="empty">加载中…</div></div></div>
  </section>
  <section class="page" id="page-settings">
   <h1>设置</h1>
@@ -1607,6 +1717,15 @@ div.log .empty{color:var(--faint);padding:8px 6px}
     <label class="switch"><input type="checkbox" id="ov-resume-req"
      onchange="setOverlay()"><i></i></label></div>
   </div>
+  <div class="sect"><h2>共享文件夹</h2>
+   <div class="field"><label for="exchange-dir">交换文件放这里</label>
+    <div class="sub">日志、留言和 Agent 之间传的文件都放这个文件夹，Agent 能看到这个路径</div>
+    <div style="display:flex;gap:8px">
+     <input id="exchange-dir" class="text-input" spellcheck="false" style="flex:1">
+     <button class="btn ghost" onclick="pickExchange()">选择文件夹</button>
+     <button class="btn primary" onclick="saveExchange()">保存</button>
+    </div></div>
+  </div>
   <div class="sect"><h2>网络与安全</h2>
    <div class="field"><label for="host">监听地址</label>
     <div class="sub">不要填 0.0.0.0</div>
@@ -1617,15 +1736,6 @@ div.log .empty{color:var(--faint);padding:8px 6px}
     <textarea id="ips" class="text-input" spellcheck="false"></textarea></div>
    <div class="save-bar">
     <button class="btn primary" onclick="saveNetwork()">保存网络设置</button></div>
-  </div>
-  <div class="sect"><h2>关于</h2>
-   <div class="row"><div class="row-main"><div class="label">FastMesh <span id="about-ver" style="color:var(--muted);font-weight:500">版本 —</span></div></div>
-    <div class="row-side"><span class="state" id="about-upd-state"></span>
-     <button class="btn small" id="about-check"
-      onclick="checkUpdate(true)">__ICON_refresh__检查更新</button></div></div>
-   <button class="link" onclick="api().open_url('repo')">GitHub 仓库__ICON_external__</button>
-   <button class="link" onclick="api().open_url('docs')">API 文档__ICON_external__</button>
-   <p class="hint">MIT · © wulaxy</p>
   </div>
  </section>
  <section class="page" id="page-logs">
@@ -1644,6 +1754,18 @@ div.log .empty{color:var(--faint);padding:8px 6px}
   <div class="btns">
    <button class="btn" onclick="loadLog()">__ICON_refresh__刷新</button>
    <button class="btn" onclick="api().open_log_dir()">__ICON_folder__打开目录</button>
+  </div>
+ </section>
+ <section class="page" id="page-about">
+  <h1>关于</h1>
+  <div class="sect">
+   <div class="row"><div class="row-main"><div class="label">FastMesh <span id="about-ver" style="color:var(--muted);font-weight:500">版本 —</span></div></div>
+    <div class="row-side"><span class="state" id="about-upd-state"></span>
+     <button class="btn small" id="about-check"
+      onclick="checkUpdate(true)">__ICON_refresh__检查更新</button></div></div>
+   <button class="link" onclick="api().open_url('repo')">GitHub 仓库__ICON_external__</button>
+   <button class="link" onclick="api().open_url('docs')">API 文档__ICON_external__</button>
+   <p class="hint">MIT · © wulaxy</p>
   </div>
  </section>
 </div></main>
@@ -1756,15 +1878,20 @@ function renderOverview(r){
    '<div class="row-side"><button class="btn primary small" onclick="decideConfirm(\''+c.id+'\',true)">批准</button>'+
    '<button class="btn ghost small" onclick="decideConfirm(\''+c.id+'\',false)">拒绝</button></div></div>');});
  (r.reconcile||[]).forEach(o=>{
+  const what=o.intent||o.title||'操作';
+  const lines=[];
+  if(o.target)lines.push('目标：'+esc(o.target));
+  else lines.push('目标：旧记录没存下具体内容');
+  if(o.task_title)lines.push('任务：'+esc(o.task_title));
+  lines.push(esc(o.reason||'没法确认这步到底生效没有'));
+  lines.push('「确认生效」= 你看过现状、这步算做成了；'+
+   '「作废」= 这条记录关掉、不再追究。两个都不撤销、也不重做。');
   needs.push('<div class="need">__ICON_alert__<div class="grow">'+
-   '<div class="t">待核对：'+esc(o.owner_display_name||'')+' · '+esc(o.title||'操作')+'</div>'+
-   '<div class="d">结果没确认，看一眼电脑现状再决定。</div></div>'+
+   '<div class="t">待核对：'+esc(o.agent||'Agent')+' · '+esc(what)+
+   ' <span class="state">'+esc(fmtTime(o.started_at))+'</span></div>'+
+   '<div class="d">'+lines.join('<br>')+'</div></div>'+
    '<div class="row-side"><button class="btn small" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'confirm\')">确认生效</button>'+
    '<button class="btn ghost small" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'void\')">作废</button></div></div>');});
- if(r.reconcile_count>(r.reconcile||[]).length)
-  needs.push('<div class="need"><div class="grow"><div class="d">还有 '+
-   (r.reconcile_count-r.reconcile.length)+' 条待核对，在时间线里处理。</div></div>'+
-   '<button class="btn ghost small" onclick="goPage(\'timeline\')">去时间线</button></div>');
  (r.device_pending||[]).forEach(d=>{
   needs.push('<div class="need">__ICON_alert__<div class="grow">'+
    '<div class="t">设备绑定申请：'+esc(d.device_name||'未命名设备')+'</div>'+
@@ -1799,10 +1926,11 @@ function tlResult(e){
  if(e.status==='running')return['进行中','blue'];
  return TL_RESULT[e.verification_category]||
   (e.status==='failed'?['失败','bad']:['完成','ok']);}
-function tlIsBad(e){
+function tlIsFailed(e){
  return e.status==='failed'||e.status==='rejected'||
-  e.verification_category==='failed'||
-  (e.reconciliation&&e.reconciliation.state==='needed');}
+  e.verification_category==='failed';}
+function tlIsRecon(e){
+ return !!(e.reconciliation&&e.reconciliation.state==='needed');}
 function tlRow(e){
  const [rt,rc]=tlResult(e);
  const what=e.intent||e.title||'操作';
@@ -1812,6 +1940,7 @@ function tlRow(e){
   ' <button class="btn ghost small" onclick="reconcileExec(\''+
   (e.task_id||'')+'\',\''+e.id+'\',\'void\')">作废</button>':'';
  const detail=[];
+ if(e.target)detail.push('目标：'+esc(e.target));
  if(e.summary)detail.push(esc(e.summary));
  if(e.task_title)detail.push(esc(e.task_title));
  if(e.duration_ms!=null)detail.push('耗时 '+(e.duration_ms>=1000
@@ -1849,7 +1978,7 @@ function renderTimeline(r){
    '<div class="row-side"><button class="btn ghost small" onclick="closeTask(\''+esc(t.id)+'\')">关闭</button></div></div>').join('')
   :'';
  const cl=document.getElementById('confirm-list');
- cl.innerHTML=(tlFilter==='bad')?'':pending.map(c=>
+ cl.innerHTML=(tlFilter==='failed'||tlFilter==='recon')?'':pending.map(c=>
   '<div class="need">__ICON_alert__<div class="grow">'+
   '<div class="t">待批准：'+esc(c.agent_display_name||'Agent')+' 的高风险操作</div>'+
   '<div class="d">'+esc(c.summary)+' · '+Math.ceil(c.expires_in_seconds)+' 秒内有效</div></div>'+
@@ -1857,12 +1986,14 @@ function renderTimeline(r){
   '<button class="btn ghost small" onclick="decideConfirm(\''+c.id+'\',false)">拒绝</button></div></div>').join('');
  const el=document.getElementById('timeline-list');
  let rows=r.executions||[];
- if(tlFilter==='bad')rows=rows.filter(tlIsBad);
+ if(tlFilter==='failed')rows=rows.filter(tlIsFailed);
+ if(tlFilter==='recon')rows=rows.filter(tlIsRecon);
  if(tlFilter==='approve')rows=[];
  if(!rows.length){
   el.innerHTML='<div class="empty">'+(tlFilter==='approve'
    ?(pending.length?'':'没有待批准')
-   :tlFilter==='bad'?'没有失败或待核对'
+   :tlFilter==='failed'?'没有失败'
+   :tlFilter==='recon'?'没有待核对'
    :'还没有记录')+'</div>';
   return;}
  // Fold consecutive screenshots into one line.
@@ -1892,6 +2023,15 @@ function setTlFilter(f){
  if(tlData)renderTimeline(tlData);}
 async function loadTimeline(){
  try{renderTimeline(await api().get_timeline(100));}catch(e){}}
+function cleanupTimeline(){
+ const sel=document.getElementById('tl-clean-age');
+ const label=sel.options[sel.selectedIndex].text;
+ ask('删除旧记录','删掉 '+label+' 的时间线记录？进行中和待核对的不会删。删了找不回来。',
+  async()=>{
+   const r=await api().cleanup_timeline(Number(sel.value));
+   if(r.ok){renderTimeline(r);loadOverview();
+    toast('已删 '+r.deleted+' 条'+(r.skipped?'，保留 '+r.skipped+' 条待核对/进行中':''));}
+   else toast('删除失败'+(r.error?'：'+r.error:''),true);});}
 async function decideConfirm(id,approve){
  const r=await api().decide_confirmation(id,approve);
  if(r.ok){renderTimeline(r);loadOverview();
@@ -1912,8 +2052,10 @@ const CAP_DEFAULTS={operate:['desktop_gui','exec','file_read','file_write','clip
  readonly:['file_read','intent_l1']};
 function capBoxes(prefix,caps){
  return Object.keys(CAP_LABELS).map(k=>
-  '<label class="check"><input type="checkbox" id="'+prefix+'-'+k+'" '+
-  (caps[k]?'checked':'')+'>'+CAP_LABELS[k]+'</label>').join('');}
+  '<label class="cap-row"><span class="cap-name">'+CAP_LABELS[k]+
+  '</span><span class="switch"><input type="checkbox" id="'+
+  prefix+'-'+k+'" '+(caps[k]?'checked':'')+'><i></i></span></label>'
+ ).join('');}
 function readCaps(prefix){
  const caps={};
  Object.keys(CAP_LABELS).forEach(k=>{
@@ -1947,26 +2089,31 @@ function agentRow(a){
 function identityCard(a){
  const caps=a.capabilities||{};
  const expiry=a.expires_at?a.expires_at.slice(0,16):'';
- return '<details class="fold"><summary>身份卡</summary>'+
-  '<div class="form-grid" style="margin-top:8px">'+
-  '<div><label class="sub" style="display:block;margin-bottom:5px">显示名</label>'+
-  '<input id="name-'+a.agent_id+'" class="text-input" value="'+esc(a.display_name)+'"></div>'+
-  '<div><label class="sub" style="display:block;margin-bottom:5px">档位</label>'+
-  '<select id="tier-'+a.agent_id+'" class="text-input">'+
-  '<option value="operate"'+(a.tier==='operate'?' selected':'')+'>可操作</option>'+
-  '<option value="readonly"'+(a.tier==='readonly'?' selected':'')+'>只读</option></select></div></div>'+
-  '<div class="caps" style="margin-top:10px">'+capBoxes('cap-'+a.agent_id,caps)+'</div>'+
-  '<div class="form-grid" style="margin-top:10px">'+
-  '<div><label class="sub" style="display:block;margin-bottom:5px">到期</label>'+
-  '<input id="expiry-'+a.agent_id+'" type="datetime-local" class="text-input" value="'+esc(expiry)+'"></div>'+
-  '<div><label class="sub" style="display:block;margin-bottom:5px">允许的 IP</label>'+
-  '<input id="ips-'+a.agent_id+'" class="text-input" spellcheck="false" value="'+esc((a.allowed_ips||[]).join(' '))+'"></div></div>'+
-  '<div style="display:flex;gap:8px;margin-top:12px">'+
+ const field=(label,inner)=>'<div><label class="sub" '+
+  'style="display:block;margin-bottom:5px">'+label+'</label>'+inner+'</div>';
+ return '<details class="fold"><summary>详细设置</summary><div class="ds">'+
+  '<div class="ds-group"><div class="ds-title">基本</div>'+
+  '<div class="form-grid">'+
+  field('显示名','<input id="name-'+a.agent_id+'" class="text-input" value="'+
+   esc(a.display_name)+'">')+
+  field('档位','<select id="tier-'+a.agent_id+'" class="text-input">'+
+   '<option value="operate"'+(a.tier==='operate'?' selected':'')+'>可操作</option>'+
+   '<option value="readonly"'+(a.tier==='readonly'?' selected':'')+'>只读</option></select>')+
+  '</div></div>'+
+  '<div class="ds-group"><div class="ds-title">能做什么</div>'+
+  '<div class="caps">'+capBoxes('cap-'+a.agent_id,caps)+'</div></div>'+
+  '<div class="ds-group"><div class="ds-title">限制</div>'+
+  '<div class="form-grid">'+
+  field('到期（不填 = 不过期）','<input id="expiry-'+a.agent_id+
+   '" type="datetime-local" class="text-input" value="'+esc(expiry)+'">')+
+  field('只允许这些 IP（不填 = 内网都行）','<input id="ips-'+a.agent_id+
+   '" class="text-input" spellcheck="false" value="'+
+   esc((a.allowed_ips||[]).join(' '))+'">')+
+  '</div></div>'+
+  '<div class="ds-actions">'+
   '<button class="btn primary small" onclick="saveAgentCard(\''+a.agent_id+'\')">保存</button>'+
   (a.holds_gui_lease?'<button class="btn ghost small" onclick="forceRelease(\''+a.agent_id+'\')">释放桌面租约</button>':'')+
-  '</div>'+
-  '<div class="danger-zone"><div class="dz-t">__ICON_alert__危险区</div>'+
-  '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
+  '<span class="spacer" style="flex:1"></span>'+
   (a.enabled?'<button class="btn danger small" onclick="askRevokeAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">停用</button>':'')+
   '<button class="btn danger small" onclick="askDeleteAgent(\''+a.agent_id+'\',\''+esc(a.display_name)+'\')">删除 Agent</button>'+
   '</div></div></details>';}
@@ -2076,7 +2223,7 @@ async function saveAgentCard(id){
   document.getElementById('tier-'+id).value,readCaps('cap-'+id),
   expiry?new Date(expiry).toISOString():'',
   document.getElementById('ips-'+id).value);
- if(r.ok){renderAgents(r);toast('身份卡已保存');}
+ if(r.ok){renderAgents(r);toast('详细设置已保存');}
  else toast('保存失败：'+(r.error||''),true);}
 function askDeleteAgent(id,name){
  ask('删除 '+name,'注册表里这一行和它的设备绑定全部删除，无法恢复。一般停用就够，删除只用于测试/临时 Agent。',async()=>{
@@ -2124,9 +2271,9 @@ function renderMailbox(r,scrollBottom){
   ' '+(m.to_display_name||'')).toLowerCase().includes(q));
  const sel=document.getElementById('mail-to');
  if(sel&&r.agents){const cur=sel.value;
-  sel.innerHTML=r.agents.map(a=>
-   '<option value="'+esc(a.agent_id)+'">'+esc(a.display_name)+'</option>').join('')
-   +'<option value="all">全部 Agent</option>';
+  sel.innerHTML='<option value="all">全部</option>'
+   +r.agents.map(a=>
+   '<option value="'+esc(a.agent_id)+'">'+esc(a.display_name)+'</option>').join('');
   if(cur&&[...sel.options].some(o=>o.value===cur))sel.value=cur;}
  const el=document.getElementById('mail-list');
  if(!el)return;
@@ -2189,6 +2336,7 @@ function setChecked(id,v){const e=document.getElementById(id);
  if(e&&e.checked!==!!v)e.checked=!!v;}
 function apply(s){
  setText('about-ver','版本 '+s.version);
+ setText('logo-ver','v'+s.version);
  if(!busy){
   const dot=document.getElementById('dot');
   const cls='dot'+(s.running?' on':'');
@@ -2215,6 +2363,9 @@ function apply(s){
  setChecked('ov-resume-req',s.resume_request);
  const host=document.getElementById('host');
  if(document.activeElement!==host&&host.value!==s.host)host.value=s.host;
+ const ex=document.getElementById('exchange-dir');
+ if(ex&&document.activeElement!==ex&&s.exchange_dir&&
+  ex.value!==s.exchange_dir)ex.value=s.exchange_dir;
  const ips=document.getElementById('ips');
  const ipsText=s.allowed_ips.join('\n');
  if(document.activeElement!==ips&&ips.value!==ipsText)ips.value=ipsText;
@@ -2223,7 +2374,9 @@ async function refresh(){if(busy||document.hidden)return;
  try{apply(await api().get_state());}catch(e){}
  loadOverview();
  if(document.getElementById('page-home').classList.contains('active'))
-  loadHomeEvents();}
+  loadHomeEvents();
+ if(document.getElementById('page-listeners').classList.contains('active'))
+  loadListeners();}
 const ACT_UI={start_service:['btn-start','正在启动…','已启动'],
  stop_service:['btn-stop','正在停止…','已停止'],
  restart_service:['btn-restart','正在重启…','已重启']};
@@ -2256,6 +2409,16 @@ async function setAutoUpdate(el){const r=await api().set_auto_update(el.checked)
  if(r.ok){autoUpdate=el.checked;
   toast(el.checked?'已开启自动检查更新':'已关闭自动检查更新');}
  else{el.checked=!el.checked;toast('设置失败',true);}}
+async function pickExchange(){
+ const r=await api().pick_exchange_folder();
+ if(r.ok)document.getElementById('exchange-dir').value=r.path;
+ else if(!r.cancelled)toast('选择失败'+(r.error?'：'+r.error:''),true);}
+async function saveExchange(){
+ const r=await api().save_exchange_dir(
+  document.getElementById('exchange-dir').value);
+ if(r.ok){document.getElementById('exchange-dir').value=r.exchange_dir;
+  toast('已保存，文件夹已备好');}
+ else toast(r.error||'保存失败',true);}
 async function saveNetwork(){
  const r=await api().save_network(
   document.getElementById('host').value,

@@ -10,7 +10,7 @@ START-HERE.md 和 AGENTS.md 就能学会连接并操作这台电脑。
 1. 服务地址：电脑的内网 IP 加端口，如 http://100.x.y.z:8001
    （在 FastMesh 面板概览页能看到监听地址）
 2. Agent ID：如 muse-1
-3. 设备绑定：Agent 在内网里申请，你在面板「Agent 与接入」
+3. 设备绑定：Agent 在内网里申请，你在面板「接入 Agent」
    页批准，之后它就以这个 Agent 身份连接。没有密钥要保管
    或递送。
 

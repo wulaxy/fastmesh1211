@@ -67,6 +67,10 @@ class Settings:
     data_dir: Path = field(default_factory=_default_data_dir)
     log_dir: Path | None = None
     tasks_dir: Path | None = None
+    # Shared exchange folder: logs/mailbox/agent interaction
+    # files agents and owner pass around. Owner-configurable in
+    # the panel; exposed in snapshot/agents-me.
+    exchange_dir: Path | None = None
     config_path: Path | None = None
     overlay_glow: bool = True
     overlay_badge: bool = True
@@ -86,11 +90,16 @@ class Settings:
         self.data_dir = Path(self.data_dir).expanduser()
         self.log_dir = Path(self.log_dir).expanduser() if self.log_dir else self.data_dir / "logs"
         self.tasks_dir = Path(self.tasks_dir).expanduser() if self.tasks_dir else self.data_dir / "tasks"
+        self.exchange_dir = Path(self.exchange_dir).expanduser() if self.exchange_dir else self.data_dir / "exchange"
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.exchange_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
 
 
 def _resolve_path(value: str | None, base: Path) -> Path | None:
@@ -128,6 +137,7 @@ def load_settings(
         data_dir=_resolve_path(_env(env, "DATA_DIR") or raw.get("data_dir"), base) or base,
         log_dir=_resolve_path(_env(env, "LOG_DIR") or raw.get("log_dir"), base),
         tasks_dir=_resolve_path(_env(env, "TASKS_DIR") or raw.get("tasks_dir"), base),
+        exchange_dir=_resolve_path(_env(env, "EXCHANGE_DIR") or raw.get("exchange_dir"), base),
         config_path=path,
         overlay_glow=bool(raw.get('overlay_glow', True)),
         overlay_badge=bool(raw.get('overlay_badge', True)),
@@ -136,3 +146,29 @@ def load_settings(
         auto_update_check=bool(raw.get('auto_update_check', True)),
     )
     return settings
+
+
+def current_exchange_dir(settings: Settings) -> Path:
+    """Exchange folder as currently configured. The panel (a
+    separate process) may have changed it since the service
+    started, so re-read the config file; create if missing."""
+    path = settings.exchange_dir
+    try:
+        cfg = settings.config_path or find_config_path()
+        if cfg is not None and Path(cfg).is_file():
+            raw = json.loads(
+                Path(cfg).read_text(encoding="utf-8-sig"))
+            value = raw.get("exchange_dir") if isinstance(
+                raw, dict) else None
+            if value:
+                resolved = _resolve_path(
+                    str(value), Path(cfg).parent)
+                if resolved is not None:
+                    path = resolved
+    except Exception:
+        pass
+    try:
+        Path(path).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return Path(path)

@@ -1145,7 +1145,8 @@ def act_sequence(req: ActSequenceRequest, request: Request):
                     agent_id=agent_id,
                     request_id=(f"{req.request_id}:{i}"
                                 if req.request_id else None),
-                    path="/act/sequence", recon=False)
+                    path="/act/sequence", recon=False,
+                    target=f"第 {i + 1} 步 {step.action}")
                 out = {"ok": False,
                        "code": (detail.get("code")
                                 if isinstance(detail, dict)
@@ -1166,6 +1167,7 @@ def act_sequence(req: ActSequenceRequest, request: Request):
                 request_id=(f"{req.request_id}:{i}"
                             if req.request_id else None),
                 path="/act/sequence",
+                target=f"第 {i + 1} 步 {step.action}",
                 evidence={"effect_status":
                           "confirmed" if effect == "confirmed"
                           else "insufficient",

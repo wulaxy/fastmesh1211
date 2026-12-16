@@ -476,7 +476,7 @@ def _delegate(identity, *, parent_task_id: str, to_agent_id: str,
                 "ok": False, "code": "DELEGATION_CAPABILITY",
                 "message": "recipient has no desktop_gui capability",
                 "do_not_retry": True,
-                "instruction": "对方身份卡没勾桌面 GUI，不能把"
+                "instruction": "对方详细设置里没勾桌面 GUI，不能把"
                                "需要 GUI 的活委派给它。"})
     child = protocol_store.create_task(
         title or "委派子任务", parent_task_id=parent_task_id,

@@ -1129,7 +1129,8 @@ def _record(task_id, cap_id, lane, outcome, started, evidence=None,
         recon=recon, agent_id=agent_id,
         instance_id=_instance_ctx.get(),
         intent=_intent_text_ctx.get(),
-        fingerprint=params_hash(cap_id, params or {}))
+        fingerprint=params_hash(cap_id, params or {}),
+        target=_summary(cap_id, params or {}))
     return ex["id"], ex
 
 
@@ -1146,6 +1147,7 @@ def _begin(task_id, cap_id, lane, started, implicit, request_id,
         fingerprint=params_hash(cap_id, params or {}),
         started_at=started,
         operation=_op_meta(cap_id, lane, implicit),
+        target=_summary(cap_id, params or {}),
         title=f"意图 · {cap_id}")
 
 
@@ -1255,7 +1257,7 @@ def create_confirmation(req: ConfirmationCreate,
             "message": "agent cannot request L3",
             "capability": "l3_request",
             "do_not_retry": True,
-            "instruction": "你的身份卡没有勾选「请求 L3 确认」，"
+            "instruction": "你的详细设置里没有勾选「请求 L3 确认」，"
                            "不能请求 L3。需要请主人在面板勾选。"})
     task_id = _task_id(request)
     # Task optional (0.10.38); an explicit wrong id is rejected,
@@ -1349,7 +1351,7 @@ def run_intent(req: IntentRequest, request: Request):
             "message": f"capability not granted: {missing[0]}",
             "capability": missing[0],
             "do_not_retry": True,
-            "instruction": "你的身份卡没有勾选这项能力（"
+            "instruction": "你的详细设置里没有勾选这项能力（"
                            f"{missing[0]}），已在执行前拒绝。"
                            "需要请主人在面板 Agent 页勾选。"})
     # Pending-reconciliation replay block (this operation only).

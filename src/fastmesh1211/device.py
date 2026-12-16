@@ -239,7 +239,7 @@ def device_register(request: Request, body: DeviceRegister):
                 "ok": False, "code": "DEVICE_REJECTED",
                 "message": "device binding rejected by owner",
                 "instruction": "主人已拒绝这台设备的绑定申请。"
-                               "请主人到面板「Agent 与接入」页"
+                               "请主人到面板「接入 Agent」页"
                                "解除拒绝后再申请，不要反复重试。"})
         # Cooldown over: fall through and let it ask again.
     now = time.monotonic()
@@ -264,7 +264,7 @@ def device_register(request: Request, body: DeviceRegister):
     presence_store.audit("device_pending",
                          row["claimed_agent_id"], f"ip={ip}")
     return {"ok": True, "status": "pending", **row,
-            "instruction": "申请已提交。等主人在面板「Agent 与接入」"
+            "instruction": "申请已提交。等主人在面板「接入 Agent」"
                            "页批准绑定后直接连接。"
                            "批准前没有任何访问权限。"}
 

@@ -109,7 +109,7 @@ pre-binding history stays in the `legacy` bucket, never guessed.
 
 **Identity card.** Each agent has an editable display name and
 capability checkboxes, edited **only in the owner panel** (Agent
-page → 身份卡） — there is no HTTP route for it, so an agent
+page → 详细设置） — there is no HTTP route for it, so an agent
 cannot widen its own scope. Capabilities: `desktop_gui`, `exec`,
 `file_read`, `file_write`, `clipboard`, `intent_l1`, `intent_l2`,
 `l3_request`, `agent_admin` (non-identity admin such as listener
@@ -210,7 +210,7 @@ at every exploratory step; no extra ceremony.
   control state (epoch), `desktop_state`, cursor, compact
   system summary (no disks/top_processes), compact
   `capabilities` (snapshot_include + intent lanes/capabilities),
-  `agent`, `gui_lease`, derived `activity`, `mailbox_unread`,
+  `agent`, `gui_lease`, derived `activity`, `mailbox_unread`, `exchange_dir` (shared folder for logs/mailbox/agent files, owner-configurable in panel 设置),
   version. On demand: `include=elements,screenshot` (one-call
   observe; embedded screenshot is standard tier 960px q60,
   `detail=high` or explicit `max_width`/`quality` upgrades),

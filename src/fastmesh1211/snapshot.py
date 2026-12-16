@@ -29,7 +29,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from . import __version__
 from .activity import manager as activity
 from .agents import gui_lease
-from .core import logger, psutil
+from .config import current_exchange_dir
+from .core import logger, psutil, settings
 from .events import bus
 from .gui import desktop_state, fresh_state
 from .screenshot import _monitors
@@ -226,6 +227,7 @@ def snapshot(request: Request,
         "activity": _derived_activity(),
         "mailbox_unread": _mailbox_unread(
             identity.agent_id if identity else None),
+        "exchange_dir": str(current_exchange_dir(settings)),
         # Long-operation progress piggyback (0.10.48): running
         # exec tasks with elapsed/last-activity/stuck, so one
         # snapshot answers "is it stuck?" without a second call.

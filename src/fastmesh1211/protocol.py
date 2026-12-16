@@ -213,6 +213,8 @@ def timeline_summary_row(row: dict) -> dict:
         out["task_id"] = row["task_id"]
         if row.get("task_title"):
             out["task_title"] = row["task_title"]
+    if row.get("target"):
+        out["target"] = row["target"]
     if row.get("intent"):
         out["intent"] = row["intent"]
     if row.get("is_subagent"):
@@ -284,6 +286,107 @@ def operation_title(kind: str, path: str = "",
             "file": "文件操作", "process": "进程操作",
             "config": "配置操作", "intent": "意图操作",
             "screenshot": "截图"}.get(kind, "操作")
+
+
+_TARGET_SECRET_RES = [
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9_\-\.]{8,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{12,}"),
+    re.compile(r"(?i)\b(token|secret|password|passwd|api[_-]?key|"
+               r"credential|authorization)\b(\s*[:=]\s*|\s+)\S+"),
+    re.compile(r"(://[^/\s:@]+:)[^@\s/]+(@)"),
+    re.compile(r"\b[A-Za-z0-9_\-+/=]{40,}\b"),
+]
+
+
+def redact_target_text(text: object, cap: int = 180) -> str:
+    """Human target line for panel/timeline: what was acted on,
+    secret-looking spans masked, single line, capped."""
+    out = sanitize_text(text, 600)
+    for pattern in _TARGET_SECRET_RES:
+        out = pattern.sub(
+            lambda m: (m.group(1) + "[已打码]" + m.group(2))
+            if m.lastindex and m.lastindex >= 2
+            and m.group(1).endswith(":")
+            else "[已打码]", out)
+    return out[:cap] + ("…" if len(out) > cap else "")
+
+
+def operation_target(path: str, body: dict | None,
+                     query: dict | None = None) -> str:
+    """Safe 'what/where' for an operation record (0.11.0).
+
+    Whitelist per route: command line, file path, app/window/
+    element name, recipient. Typed text and clipboard content are
+    never stored — only their length. Without this the panel can
+    only say 执行命令 and the owner cannot tell what to verify."""
+    b = body if isinstance(body, dict) else {}
+    q = query or {}
+
+    def pick(*keys):
+        for key in keys:
+            value = b.get(key)
+            if value in (None, ""):
+                value = q.get(key)
+            if value not in (None, ""):
+                return value
+        return None
+
+    def text_len(*keys):
+        value = pick(*keys)
+        return len(str(value)) if value is not None else None
+
+    if path in ("/exec", "/exec/stream"):
+        cmd = pick("command", "cmd", "script")
+        if isinstance(cmd, list):
+            cmd = " ".join(str(c) for c in cmd)
+        return redact_target_text(cmd) if cmd else ""
+    if path.startswith("/files/"):
+        target = pick("path", "dest", "destination", "target",
+                      "file_path", "filename", "name")
+        return redact_target_text(target) if target else ""
+    if path in ("/gui/type", "/gui/clipboard",
+                "/clipboard/virtual", "/clipboard/virtual/paste"):
+        n = text_len("text", "content", "value")
+        where = pick("window_title", "title", "app")
+        base = f"{n} 个字" if n is not None else ""
+        return redact_target_text(
+            " · ".join(x for x in (base, str(where or "")) if x))
+    if path == "/gui/key":
+        keys = pick("keys", "key", "hotkey")
+        if isinstance(keys, list):
+            keys = "+".join(str(k) for k in keys)
+        return redact_target_text(keys) if keys else ""
+    if path == "/gui/sequence":
+        steps = b.get("steps") if isinstance(
+            b.get("steps"), list) else []
+        actions = [str(s.get("action") or s.get("type") or "")
+                   for s in steps if isinstance(s, dict)]
+        actions = [a for a in actions if a]
+        return redact_target_text(
+            f"{len(steps)} 步" + (
+                "：" + "、".join(actions[:6]) if actions else ""))
+    if path == "/intent":
+        cap = pick("capability", "cap_id", "intent", "action")
+        params = b.get("params") if isinstance(
+            b.get("params"), dict) else {}
+        detail = params.get("app") or params.get("title") \
+            or params.get("window_title") or params.get("path") \
+            or params.get("url") or params.get("name")
+        return redact_target_text(
+            " · ".join(str(x) for x in (cap, detail) if x))
+    if path.startswith("/mailbox"):
+        to = pick("to_agent_id", "to")
+        return redact_target_text(f"发给 {to}") if to else ""
+    generic = pick("app", "program", "window_title", "title",
+                   "element_name", "name", "text_label", "label",
+                   "path", "url", "process_name", "pid", "hwnd",
+                   "adapter_id", "to_agent_id")
+    if generic is not None:
+        return redact_target_text(generic)
+    x, y = pick("x"), pick("y")
+    if x is not None and y is not None:
+        return f"坐标 ({x}, {y})"
+    return ""
 
 
 def _claimed_mismatch(claimed: str, owner_agent_id: str,
@@ -954,7 +1057,7 @@ class ProtocolStore:
                         fingerprint: str = "",
                         started_at: float | None = None,
                         operation: dict | None = None,
-                        title: str = "") -> dict:
+                        title: str = "", target: str = "") -> dict:
         """Create+persist the Operation BEFORE execution. Raises
         on persistence failure — caller must not execute."""
         with self._lock:
@@ -972,6 +1075,7 @@ class ProtocolStore:
                     title or operation_title(kind, path, summary),
                     80),
                 "summary": sanitize_text(summary),
+                "target": redact_target_text(target) if target else "",
                 "method": sanitize_text(method, 10),
                 "path": sanitize_text(path, 200),
                 "status": "running", "outcome": "running",
@@ -1077,7 +1181,7 @@ class ProtocolStore:
             return
         entry = {k: op.get(k) for k in (
             "id", "operation_id", "task_id", "kind", "title",
-            "summary", "method", "path", "status", "outcome",
+            "summary", "target", "method", "path", "status", "outcome",
             "started_at", "finished_at", "duration_ms",
             "request_id", "retries", "evidence",
             "verification_category", "goal_status", "agent_id",
@@ -1175,7 +1279,7 @@ class ProtocolStore:
                          agent_id: str | None = None,
                          instance_id: str = "",
                          intent: str = "", method: str = "",
-                         path: str = "",
+                         path: str = "", target: str = "",
                          fingerprint: str = "") -> dict:
         """Compat one-shot record = begin+finish Operation. No
         temp task is auto-created (0.10.38)."""
@@ -1184,7 +1288,7 @@ class ProtocolStore:
             path=path, agent_id=agent_id, instance_id=instance_id,
             intent=intent, request_id=request_id,
             fingerprint=fingerprint, started_at=started_at,
-            operation=operation)
+            operation=operation, target=target)
         return self.finish_operation(
             op["id"], outcome=outcome, evidence=evidence,
             transport=transport, finished_at=finished_at,
@@ -1228,6 +1332,58 @@ class ProtocolStore:
                 if len(out) >= max(1, min(500, limit)):
                     break
             return out
+
+    def pending_reconciliation(self) -> list[dict]:
+        """Every operation waiting on owner/agent verification,
+        newest first — no recent-N window, old ones must not
+        hide behind newer records."""
+        with self._lock:
+            self._ensure_loaded()
+            ops = [o for o in self._operations.values()
+                   if (o.get("reconciliation") or {}).get("state")
+                   == "needed"]
+            ops.sort(key=lambda o: o.get("started_at") or 0,
+                     reverse=True)
+            return [self._public_operation(o) for o in ops]
+
+    def delete_operations_before(self, cutoff: float) -> dict:
+        """Owner-panel cleanup: drop timeline records older than
+        cutoff. Running and pending-reconciliation operations are
+        never deleted (they still block replay/completion);
+        they are counted as skipped so the panel can say so."""
+        with self._lock:
+            self._ensure_loaded()
+            deleted = skipped = 0
+            for oid, op in list(self._operations.items()):
+                ts = op.get("finished_at") or op.get("started_at") \
+                    or 0
+                if ts >= cutoff:
+                    continue
+                if op.get("status") == "running" or (
+                        op.get("reconciliation") or {}).get(
+                        "state") == "needed":
+                    skipped += 1
+                    continue
+                del self._operations[oid]
+                deleted += 1
+            for task in self._tasks.values():
+                executions = task.get("executions") or []
+                kept = []
+                for ex in executions:
+                    ts = ex.get("finished_at") or \
+                        ex.get("started_at") or 0
+                    if ts < cutoff and ex.get("outcome") != \
+                            "running" and (
+                            ex.get("reconciliation") or {}).get(
+                            "state") != "needed":
+                        if ex.get("id") not in self._operations:
+                            deleted += 1
+                        continue
+                    kept.append(ex)
+                task["executions"] = kept
+            if deleted:
+                self._save_locked()
+            return {"deleted": deleted, "skipped": skipped}
 
     def get_operation(self, operation_id: str) -> dict | None:
         with self._lock:
@@ -2051,7 +2207,9 @@ def protocol_tree(limit: int = 100):
 def agent_me(request: Request):
     """Who this bound device is (server-derived identity)."""
     identity = _identity(request)
+    from .config import current_exchange_dir
     return {"ok": True, "agent": identity.public(),
+            "exchange_dir": str(current_exchange_dir(settings)),
             "gui_lease": gui_lease.current()}
 
 
@@ -2348,7 +2506,7 @@ class ProtocolMiddleware:
                         "capability": cap,
                         "agent_id": ident0.agent_id,
                         "do_not_retry": True,
-                        "instruction": "你的身份卡没有勾选这项"
+                        "instruction": "你的详细设置里没有勾选这项"
                             f"能力（{cap}），服务端已在执行前"
                             "拒绝。需要开通请主人在面板 Agent "
                             "页勾选，不要换接口绕过。",
@@ -2421,6 +2579,10 @@ class ProtocolMiddleware:
             or sanitize_text((body_json or {}).get("intent") or "",
                              200)
         instance_id = _instance_from_headers(headers0)
+        op_target = operation_target(
+            path, body_json,
+            {k: _query_param(scope, k)
+             for k in ("path", "name", "title")})
         if buffered and body_bytes:
             fingerprint = hashlib.sha256(
                 f"{method} {path}\n".encode()
@@ -2443,7 +2605,7 @@ class ProtocolMiddleware:
                     method=method, path=path,
                     agent_id=identity.agent_id,
                     instance_id=instance_id, intent=intent,
-                    request_id=request_id,
+                    request_id=request_id, target=op_target,
                     fingerprint=fingerprint)
                 return store.finish_operation(
                     op["id"], outcome="rejected",
@@ -2464,7 +2626,7 @@ class ProtocolMiddleware:
                 "capability": cap, "agent_id": identity.agent_id,
                 "operation_id": ex["id"] if ex else None,
                 "do_not_retry": True,
-                "instruction": "你的身份卡没有勾选这项能力"
+                "instruction": "你的详细设置里没有勾选这项能力"
                     f"（{cap}），服务端已在执行前拒绝。需要"
                     "开通请主人在面板 Agent 页勾选，不要换"
                     "接口绕过。",
@@ -2538,7 +2700,8 @@ class ProtocolMiddleware:
                 method=method, path=path,
                 agent_id=identity.agent_id,
                 instance_id=instance_id, intent=intent,
-                request_id=request_id, fingerprint=fingerprint)
+                request_id=request_id, target=op_target,
+                fingerprint=fingerprint)
         except Exception:
             logger.exception("protocol: operation begin failed")
             await _send_json(send, 500, {

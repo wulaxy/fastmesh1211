@@ -33,7 +33,7 @@ implies health. `/health` is only for connectivity diagnosis;
 
 `GET /snapshot` = lean windows/focus/control(epoch)/
 desktop_state/lease/activity/agent/version + compact
-system/capabilities + `mailbox_unread`, one round trip.
+system/capabilities + `mailbox_unread`, `exchange_dir` (shared folder for logs/mailbox/agent files, owner-configurable in panel 设置), one round trip.
 GUI observe: `?include=elements,screenshot` (SDK `observe()`)
 adds UIA tree + standard-tier screenshot atomically.
 Screenshot tiers: **standard default 960px q60**;

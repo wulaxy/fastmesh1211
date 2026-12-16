@@ -442,7 +442,7 @@ class AgentStore:
         if agent_id == OWNER_ID:
             return "主人"
         if agent_id == "all":
-            return "全部 Agent"
+            return "全部"
         if not agent_id or agent_id in (HISTORY_ID,
                                         "token-holder"):
             return HISTORY_DISPLAY

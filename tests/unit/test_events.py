@@ -375,28 +375,57 @@ def test_codex_install_and_uninstall_preserves_config(home_env):
     assert adapters.codex_installed() is False
 
 
-def test_codex_notify_conflict_never_overwrites(home_env):
+def test_codex_foreign_notify_is_chained_not_conflict(home_env):
+    # Codex desktop itself occupies notify (computer-use); our
+    # forwarder chains it instead of reporting a conflict.
     (home_env / ".codex").mkdir()
     path = home_env / ".codex" / "config.toml"
     original = 'notify = ["my-notifier", "turn-ended"]\nmodel = "x"\n'
     path.write_text(original, encoding="utf-8")
-    assert adapters.codex_conflict() is True
+    assert adapters.codex_conflict() is False
     assert adapters.codex_installed() is False
+    adapters.codex_install()
+    assert adapters.codex_installed() is True
+    script = adapters._hook_script_path("codex").read_text(
+        encoding="utf-8")
+    assert "my-notifier" in script and "turn-ended" in script
+    assert "@args" in script  # original gets the same JSON arg
+    adapters.codex_install()  # idempotent, chain preserved
+    script = adapters._hook_script_path("codex").read_text(
+        encoding="utf-8")
+    assert "my-notifier" in script
+    adapters.codex_uninstall()
+    assert adapters.codex_installed() is False
+    import tomllib
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert data["notify"] == ["my-notifier", "turn-ended"]
+    assert data["model"] == "x"
+
+
+def test_codex_non_argv_notify_is_conflict(home_env):
+    (home_env / ".codex").mkdir()
+    path = home_env / ".codex" / "config.toml"
+    original = 'notify = "just-a-string"\n'
+    path.write_text(original, encoding="utf-8")
+    assert adapters.codex_conflict() is True
     with pytest.raises(ValueError):
         adapters.codex_install()
     assert path.read_text(encoding="utf-8") == original
-    # Uninstall must not remove the user's notify either.
     adapters.codex_uninstall()
     assert path.read_text(encoding="utf-8") == original
 
 
-def test_codex_multiline_notify_conflict(home_env):
+def test_codex_multiline_notify_chained(home_env):
     (home_env / ".codex").mkdir()
     path = home_env / ".codex" / "config.toml"
     path.write_text('notify = [\n  "a",\n  "b",\n]\n', encoding="utf-8")
-    assert adapters.codex_conflict() is True
-    with pytest.raises(ValueError):
-        adapters.codex_install()
+    assert adapters.codex_conflict() is False
+    adapters.codex_install()
+    assert adapters.codex_installed() is True
+    adapters.codex_uninstall()
+    import tomllib
+    assert tomllib.loads(path.read_text(
+        encoding="utf-8"))["notify"] == ["a", "b"]
 
 
 def test_codex_notify_under_table_is_not_top_level(home_env):
@@ -485,9 +514,10 @@ def test_list_adapters_reports_all(home_env):
     assert listed["claude-code"]["detected"] is False
     assert listed["cursor"]["detected"] is False
     assert listed["codex"]["detected"] is True
-    assert listed["codex"]["conflict"] is True
+    # Foreign argv notify is chained (0.11.0), not a conflict.
+    assert listed["codex"]["conflict"] is False
     assert listed["codex"]["enabled"] is False
-    assert "notify" in listed["codex"]["note"]
+    assert "一起工作" in listed["codex"]["note"]
 
 
 # -- WorkBuddy / MiniMax / OpenCode / 豆包 adapters --------------------
