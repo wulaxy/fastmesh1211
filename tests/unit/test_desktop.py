@@ -257,7 +257,9 @@ def test_stop_service_detailed_kills_fastmesh_exe(tmp_path, monkeypatch):
     monkeypatch.setattr(control, "_pid_matches_state",
                         lambda pid, started: True)
     result = control.stop_service_detailed(settings, timeout=2)
-    assert result["ok"] is True and result["was_running"] is True
+    assert result["ok"] is True
+    assert result["path"] == str(tmp_path / "exchange"
+                                 / "FastMesh-AgentKit.zip") and result["was_running"] is True
     assert terminated == [4242]
     assert control.read_state(settings) is None
 
@@ -392,11 +394,13 @@ def test_export_agentkit_is_secret_free(tmp_path, monkeypatch):
 
     from fastmesh1211 import desktop
 
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    (tmp_path / "Desktop").mkdir()
     api = desktop.PanelApi.__new__(desktop.PanelApi)
+    monkeypatch.setattr(api, "_exchange_dir",
+                        lambda: tmp_path / "exchange", raising=False)
     result = api.export_agentkit()
     assert result["ok"] is True
+    assert result["path"] == str(tmp_path / "exchange"
+                                 / "FastMesh-AgentKit.zip")
     with zipfile.ZipFile(result["path"]) as z:
         names = z.namelist()
         blob = b"".join(z.read(n) for n in names)

@@ -660,8 +660,9 @@ class PanelApi:
         return {"ok": True}
 
     def export_agentkit(self) -> dict:
-        """Write FastMesh-AgentKit.zip to the Desktop for drag-and-drop
-        into another agent: skills/docs/install only, no secrets,
+        """Write FastMesh-AgentKit.zip into the exchange folder
+        (设置里可自定义) for another agent: skills/docs/install
+        only, no secrets,
         no connection config, no real IP. The agent then requests
         device binding and the owner approves it in this panel."""
         import zipfile
@@ -682,8 +683,9 @@ class PanelApi:
             "CONNECT.md": "agentkit/CONNECT.md",
             "install.py": "agentkit/install.py",
                     }
-        desktop = Path.home() / "Desktop"
-        out = desktop / "FastMesh-AgentKit.zip"
+        out_dir = self._exchange_dir()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / "FastMesh-AgentKit.zip"
         try:
             with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
                 # Manifest version always matches this service build;
@@ -1622,7 +1624,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
   </div>
   <div class="sect">
    <div class="sect-head"><h2>接入新 Agent</h2>
-    <button class="btn ghost small" onclick="exportKit()">__ICON_folder__导出接入包到桌面</button></div>
+    <button class="btn ghost small" onclick="exportKit()">__ICON_folder__导出接入包到交换文件夹</button></div>
    <div class="agent-line2">新 Agent 先进同一个内网、主动申请绑定，你在这里批准。</div>
   </div>
   <div class="sect">
