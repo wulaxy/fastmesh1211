@@ -151,7 +151,7 @@ def test_validate_agent_id_rejects_unsafe(agent_id):
 
 
 def test_validate_agent_id_accepts_slug():
-    assert sshkeys.validate_agent_id("muse-xueqing") == "muse-xueqing"
+    assert sshkeys.validate_agent_id("muse-agent-a") == "muse-agent-a"
     assert sshkeys.validate_agent_id("Agent_1") == "Agent_1"
 
 
