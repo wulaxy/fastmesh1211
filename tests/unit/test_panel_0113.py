@@ -83,7 +83,7 @@ def test_panel_delete_ui_and_about():
                  "openMailDetail", "mail-detail", "deleteMailSelected",
                  "clearEvents", "deleteEvents", "清空日志",
                  "clearLogs", "-webkit-line-clamp:2",
-                 "laxy、Muse（Muse）", "许可证", "MIT"):
+                 "wulaxy、Muse Agent（Muse，模型 Muse Spark）", "许可证", "MIT"):
         assert text in PANEL_HTML, text
     # Time-range cleanup stays as an option, not the only way.
     assert "cleanupTimeline" in PANEL_HTML

@@ -1827,7 +1827,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
      <button class="btn small" id="about-check"
       onclick="checkUpdate(true)">__ICON_refresh__检查更新</button></div></div>
    <div class="row"><div class="row-main"><div class="label">作者</div>
-    <div class="sub">laxy、Muse（Muse）</div></div></div>
+    <div class="sub">wulaxy、Muse Agent（Muse，模型 Muse Spark）</div></div></div>
    <div class="row"><div class="row-main"><div class="label">许可证</div>
     <div class="sub">MIT</div></div></div>
    <button class="link" onclick="api().open_url('repo')">GitHub 仓库__ICON_external__</button>
