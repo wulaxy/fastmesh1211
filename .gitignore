@@ -13,3 +13,17 @@ tasks/
 *.bak
 *.bak-*
 shots/
+# Build/deploy/test output belongs in exchange/agent-a/{build,deploy,tmp}, not repo root
+/.pytest-tmp*/
+/.ruff_cache/
+/build*/
+/dist*/
+/backups/
+/*.zip
+/*.exe
+/selftest*.json
+/selftest*.log
+/deploy*.cmd
+/deploy*.done
+/*.done
+/--json
