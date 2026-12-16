@@ -23,11 +23,14 @@ fastmesh1211/
 │   ├── AGENTS.md           Agent 侧接入指南（中文）
 │   ├── STRUCTURE.md       本文件
 │   ├── CHANGELOG.md       每版改了什么
+│   ├── agent-details.md    Agent 细节（按需读）
+│   ├── THIRD_PARTY_NOTICES.md 第三方声明
 │   └── config.example.json 配置示例（真实 config 不进仓库）
+├── agentkit/              接入包源文件（CONNECT/START-HERE/install.py）
 ├── examples/              Python / curl / MCP / 工具 JSON 接入示例
 ├── installer/
 │   ├── entry.py           PyInstaller 入口
-│   ├── fastmesh1211.spec  PyInstaller 打包配置（单文件 exe）
+│   ├── fastmesh1211.spec  PyInstaller 打包配置（onedir）
 │   ├── fastmesh1211.iss   Inno Setup 安装包脚本
 │   └── install-task.ps1 / uninstall-task.ps1   计划任务注册/注销
 ├── scripts/               app.py/launcher.py/run.bat 薄入口 + requirements.txt
@@ -47,11 +50,11 @@ fastmesh1211/
 |---|---|
 | `__main__.py` | 进程入口：按参数分发窗口 / 托盘 / 纯服务三种模式 |
 | `desktop.py` | 主窗口（pywebview，蓝白中文）：状态、启停、监听页（适配器开关+最近事件）、自启/气泡/光晕/接管暂停开关、Agent 身份与设备绑定、允许 IP、日志、接入包导出；关窗最小化到托盘 |
-| `tray.py` | 原生 Win32 系统托盘图标（ctypes Shell_NotifyIcon，零新依赖）：右键菜单、气泡通知 |
+| `tray.py` | 原生 Win32 系统托盘图标（ctypes Shell_NotifyIcon，零新依赖）：右键菜单、气泡通知、服务看门狗（挂死自动复活） |
 | `control.py` | 桌面外壳的无头逻辑：服务状态文件、健康探活、启停子进程、配置编辑（IP 等）、计划任务命令；可单测 |
 | `service.py` | 后台服务模式（`--service`）：单实例互斥、状态文件、起 uvicorn，并拉起 activity 运行时（气泡/光晕/钩子、设置热加载、托盘恢复标记） |
 | `app.py` | FastAPI 工厂：中间件（IP 白名单、审计日志、选择性 gzip）、统一错误格式、挂载各路由 |
-| `config.py` | 配置加载：环境变量 > 配置文件 > 安全默认值 |
+| `config.py` | 配置加载：环境变量 > 配置文件 > 安全默认值；运行数据在安装目录 `data/`（旧根目录文件首次启动自动迁移），`exchange/` 留根目录且可在面板自定义 |
 | `core.py` | 全局 settings、审计日志（轮转 2MB×3）、psutil 可选导入 |
 | `security.py` | 设备绑定鉴权→Agent 身份、日志脱敏（参数/查询串打码） |
 | `agents.py` | 多 Agent 注册表（身份/能力/设备绑定，旧凭据字段迁移剥除）、详细设置（显示名/能力勾选，面板改、服务端执行前拦截）、在场事实、GUI 租约仲裁 |
@@ -70,7 +73,7 @@ fastmesh1211/
 | `uia.py` | UI Automation 元素枚举与按名点击/聚焦；管理员窗口返回 403 |
 | `system.py` | `/system`：CPU、内存、磁盘、进程 |
 | `events.py` | 软件事件总线：环形缓冲 + `events.jsonl` 落盘、摄入（仅本机来源、限速、文件投递兜底）、`GET /events` 查询与 `/events/wait` 长轮询 |
-| `adapters.py` | 钩子适配器注册表（声明式、内置，不加载任意插件代码）：检测/安装/卸载/冲突报告/事件映射；Trae CN、Claude Code、Codex、Cursor 四个适配器，只合并自己标记的条目，Codex notify 单值冲突不覆盖 |
+| `adapters.py` | 钩子适配器注册表（声明式、内置，不加载任意插件代码）：检测/安装/卸载/冲突报告/事件映射；Trae CN、Claude Code、Codex、Cursor、WorkBuddy、MiniMax Code、OpenCode 适配器，只合并自己标记的条目；Codex notify 被占用时链式转发、关闭恢复 |
 | `client.py` | Python 客户端库：长连接复用、gzip、幂等重试、断点续传 |
 | `cli.py` | `fastmesh1211-client` 命令行 |
 | `mcp_server.py` | MCP 适配器（可选依赖）：核心/高级工具分组，默认只暴露核心集省上下文，stdio |
@@ -114,7 +117,7 @@ clipboard）不依赖 FastAPI，可以单独测。Windows 专属代码只在调�
   `fastmesh1211` 命令。计划任务登录自启走 `--tray`、普通权限
   运行（不要提权：UAC 安全桌面和管理员窗口本来就该由人确认）。
 - **便携 exe**：PyInstaller onedir 文件夹（`FastMesh.exe` + `_internal/`，单文件每次启动解压太慢已弃用），无控制台
-  窗口，首次运行在 exe 旁或数据目录生成 config。
+  窗口，运行数据（config/身份/信箱/日志/任务/钩子）全在 `data/`，`exchange/` 与 exe 同级；旧版根目录数据首次启动自动迁入 `data/`。
 - **安装包**：Inno Setup 编译的 per-user 安装包（免管理员），
   桌面/开始菜单快捷方式、可选开机自启；卸载停服务、删计划
   任务，并询问是否保留配置/身份绑定/日志。产物未做代码签名，

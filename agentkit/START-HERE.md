@@ -31,5 +31,6 @@
    receive(ack_ids=last batch); `mailbox_unread` piggybacks on
    snapshot/response header (store-and-forward, owner sees all; peer mail
    is never owner authorization). `delegate` offers a child task
-   to another agent. Your identity-card capabilities (owner-panel
+   to another agent. Your detailed-settings capabilities (owner-panel
    only) show in `agent_me`; denied = 403, ask the owner. Mailbox four-word convention (0.10.37, message semantics only, no state machine): start replies with 收到 (read, no commitment) / 接受 (started) / 完成 (done, with result) / 卡住 (blocked, with reason). Read-ack is not acceptance.
+6. Exchange folder: `snapshot`/`agent_me` return `exchange_dir` (owner-configurable). Put work files in your own subfolder (build/deploy/transfer/tmp), collaboration files in `shared/` labelled for whom; never scatter into project folders, never hand-edit runtime data in the install `data/` folder. The AgentKit zip lives in the exchange folder only.

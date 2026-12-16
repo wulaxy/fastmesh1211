@@ -65,7 +65,7 @@ or read content off screenshots.
 - Processes: list, kill by pid+create_time only (never name).
 - Destructive/irreversible: ask owner first, prefer reversible.
 
-## Mailbox, delegation, identity card
+## Mailbox, delegation, detailed settings
 
 Two daily actions: `mailbox_send(to, body)` /
 `mailbox_receive(ack_ids=[last batch ids])` (confirm read +
@@ -79,7 +79,7 @@ Four-word replies: 收到 read/no commitment, 接受 started,
 Delegation offers a child task owned by the recipient
 (`offered` until accepted; decline needs reason; parent
 blocks until child finishes; GUI delegation needs the
-recipient's desktop_gui capability). Identity card (display
+recipient's desktop_gui capability). Detailed settings (display
 name, capability checkboxes) is owner panel-only; device
 binding is the only auth; `agent_me` shows yours.
 

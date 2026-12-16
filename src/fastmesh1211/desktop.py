@@ -2234,7 +2234,7 @@ function askDeleteAgent(id,name){
   else toast('删除失败',true);});
  document.getElementById('m-ok').className='btn danger-solid';}
 async function exportKit(){const r=await api().export_agentkit();
- toast(r.ok?'已导出到桌面':'导出失败',!r.ok);}
+ toast(r.ok?'已导出到交换文件夹':'导出失败',!r.ok);}
 /* ---------- mailbox ---------- */
 const MAIL_TYPE={note:'留言',request:'请求',handover:'交接',blocked:'阻塞',done:'完成'};
 const MAIL_STATUS={open:'未读',acked:'已读',resolved:'已解决'};

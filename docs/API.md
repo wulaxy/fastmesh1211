@@ -56,7 +56,7 @@ expiring), the owner approves in the panel (bind to an existing
 agent, or create the identity with capability checkboxes in the
 same action), rejects (24h re-register cooldown, panel can
 clear), or unbinds later. After approval, requests from that
-source IP authenticate as the agent under the identity-card
+source IP authenticate as the agent under the detailed-settings
 capability / L3 / GUI lease / Operation rules
 (`auth_method: "device"`); a mismatched `X-FastMesh-Agent-Id`
 gets 403. Nothing is auto-bound. `GET /device/status` reports
@@ -105,9 +105,9 @@ screenshots/intent lanes/lease acquisitions+seconds/GUI_BUSY
 conflicts/takeover rejections) — server-derived, no scoring;
 pre-binding history stays in the `legacy` bucket, never guessed.
 
-## Identity card, mailbox, delegation (0.10.35)
+## Detailed settings, mailbox, delegation (0.10.35)
 
-**Identity card.** Each agent has an editable display name and
+**Detailed settings.** Each agent has an editable display name and
 capability checkboxes, edited **only in the owner panel** (Agent
 page → 详细设置） — there is no HTTP route for it, so an agent
 cannot widen its own scope. Capabilities: `desktop_gui`, `exec`,
@@ -235,7 +235,7 @@ Ceremony reduction (design §15): **Operation automation, Task
 on-demand explicit, completion needs evidence.** No Session, no
 heartbeat: state shown is only what the host can prove.
 
-**Admission.** Identity + identity-card capability. Every
+**Admission.** Identity + detailed-settings capability. Every
 controlled write auto-creates a first-class **Operation** record
 (own id/status/reconciliation entry) persisted **before**
 execution — if recording fails the write is refused (500

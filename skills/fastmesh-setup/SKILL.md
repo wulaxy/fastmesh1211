@@ -28,7 +28,7 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
   registers once and waits for panel approval, rejected
   device stops — tell the owner, never retry-loop.
 - Locked/secure desktop: stop and ask; never bypass UAC/lock.
-- Identity card: display name + capability checkboxes —
+- Detailed settings: display name + capability checkboxes —
   owner-panel only, no HTTP edit. `agent_me` shows your
   capabilities; 403 CAPABILITY_DENIED means the owner hasn't
   granted it — ask, don't bypass. Revoked = disabled +
