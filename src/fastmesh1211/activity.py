@@ -20,6 +20,7 @@ events into / read display state out of this module.
 from __future__ import annotations
 
 import itertools
+import re
 import threading
 import time
 import urllib.parse
@@ -190,6 +191,31 @@ def _classify_file(method: str, path: str,
     return _spec(FILE, detail)
 
 
+_BUBBLE_TASK_MAX = 18
+_SECRET_RE = re.compile(
+    r"(?i)(token|secret|password|passwd|api[_-]?key|authorization|"
+    r"bearer|cookie|验证码|密码|密钥|口令)\s*[:=]?\s*\S+")
+_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:\\[^\s]+|\\\\[^\s]+|/(?:[\w.\-]+/)+[\w.\-]*)")
+_URL_RE = re.compile(r"(?i)\b(?:https?|ftp)://\S+|\b[\w.\-]+@[\w.\-]+\.[A-Za-z]{2,}\b")
+_LONG_TOKEN_RE = re.compile(r"\b[A-Za-z0-9_\-]{24,}\b")
+
+
+def sanitize_bubble_task(text: object) -> str:
+    """Short owner-facing task/intent for bubble: one line, capped,
+    paths/URLs/emails/secret-looking values removed."""
+    out = " ".join(str(text or "").split())
+    out = "".join(ch for ch in out if ch.isprintable())
+    out = _URL_RE.sub("", out)
+    out = _PATH_RE.sub("", out)
+    out = _SECRET_RE.sub("", out)
+    out = _LONG_TOKEN_RE.sub("", out)
+    out = " ".join(out.split()).strip(" ·-|:：,，;；")
+    if len(out) > _BUBBLE_TASK_MAX:
+        out = out[:_BUBBLE_TASK_MAX - 1].rstrip() + "…"
+    return out
+
+
 @dataclass
 class Operation:
     id: int
@@ -198,6 +224,7 @@ class Operation:
     label: str = ""
     agent_name: str = ""
     is_subagent: bool = False
+    task_label: str = ""
     updated_at: float = 0.0  # last progress signal (file chunks)
 
     def __post_init__(self) -> None:
@@ -214,9 +241,10 @@ class DisplayState:
     clickable: bool = False
     idle: bool = False
     hidden: bool = False
-    # Three layers (0.10.49): responsible agent / one label /
-    # runtime numbers only, e.g. Muse · 子代理 · 12:34.
+    # Bubble: responsible agent / short task / state label /
+    # runtime, e.g. Muse · 面板优化 · 子代理 · 12:34.
     agent: str = ""
+    task: str = ""
     label: str = ""
     duration_seconds: float | None = None
 
@@ -242,14 +270,17 @@ def format_duration(seconds: float) -> str:
 def _bubble(kind: str, agent: str, label: str,
             duration: float | None, *, dot: str = "blue",
             halo: str = "none", clickable: bool = False,
-            idle: bool = False) -> DisplayState:
-    parts = [p for p in (agent, label) if p]
+            idle: bool = False, task: str = "") -> DisplayState:
+    task = sanitize_bubble_task(task)
+    if task == label:
+        task = ""
+    parts = [p for p in (agent, task, label) if p]
     if duration is not None:
         parts.append(format_duration(duration))
     return DisplayState(
         kind, " · ".join(parts), dot=dot, halo=halo,
-        clickable=clickable, idle=idle, agent=agent, label=label,
-        duration_seconds=duration)
+        clickable=clickable, idle=idle, agent=agent, task=task,
+        label=label, duration_seconds=duration)
 
 
 def should_trigger_takeover(event: str, *, injected: bool,
@@ -354,13 +385,15 @@ class ActivityManager:
     # ------------------------------------------------------------ operations
     def begin(self, spec: OperationSpec | None,
               agent_name: str = "",
-              is_subagent: bool = False) -> Operation | None:
+              is_subagent: bool = False,
+              task_label: str = "") -> Operation | None:
         if spec is None:
             return None
         with self._lock:
             op = Operation(next(self._ids), spec, self._clock(),
                            agent_name=agent_name,
                            is_subagent=is_subagent,
+                           task_label=sanitize_bubble_task(task_label),
                            updated_at=self._clock())
             self._ops[op.id] = op
             if spec.gui_input:
@@ -373,10 +406,12 @@ class ActivityManager:
                       query: Mapping[str, str] | None = None,
                       agent_name: str = "",
                       is_subagent: bool = False,
+                      task_label: str = "",
                       ) -> Operation | None:
         return self.begin(classify(method, path, query),
                           agent_name=agent_name,
-                          is_subagent=is_subagent)
+                          is_subagent=is_subagent,
+                          task_label=task_label)
 
     def begin_background(self, kind: str, label: str = "") -> Operation:
         return self.begin(OperationSpec(kind, label or _LABELS[kind]))
@@ -404,11 +439,12 @@ class ActivityManager:
             if status in (401, 429) or (
                     status == 403 and not path.startswith("/gui/element")):
                 self._alert = ((UNAUTHORIZED, op.agent_name,
-                                "未授权", op.started_at),
+                                "未授权", op.started_at,
+                                op.task_label),
                                now + self.alert_hold_seconds)
             elif status is not None and status >= 400 and status != 423:
                 self._alert = ((FAILED, op.agent_name, "操作失败",
-                                op.started_at),
+                                op.started_at, op.task_label),
                                now + self.alert_hold_seconds)
             else:
                 hold = self.hold_seconds
@@ -424,13 +460,13 @@ class ActivityManager:
         if op.spec.kind == AGENT_TAKEOVER:
             return 1, _bubble(AGENT_TAKEOVER, op.agent_name,
                               "操作桌面", dur, dot="white_red",
-                              halo="blue")
+                              halo="blue", task=op.task_label)
         if op.is_subagent:
             return 4, _bubble("subagent", op.agent_name,
-                              "子代理", dur)
+                              "子代理", dur, task=op.task_label)
         return 5, _bubble(op.spec.kind, op.agent_name,
                           _KIND_LABELS.get(op.spec.kind, "操作"),
-                          dur)
+                          dur, task=op.task_label)
 
     # ------------------------------------------------------------ display
     def display(self, now: float | None = None) -> DisplayState:
@@ -461,10 +497,10 @@ class ActivityManager:
                 # actually in flight outranks it.
                 candidates.append((5, 0, op.started_at, disp))
             if self._alert is not None and now < self._alert[1]:
-                kind, agent, label, started = self._alert[0]
+                kind, agent, label, started, task = self._alert[0]
                 candidates.append((3, 0, started, _bubble(
                     kind, agent, label, now - started,
-                    dot="red", halo="red")))
+                    dot="red", halo="red", task=task)))
             for rank, started, disp in _external_candidates():
                 candidates.append((rank, 0, started, disp))
             if not candidates:
@@ -973,6 +1009,7 @@ class ActivityMiddleware:
         }
         agent_name = ""
         is_subagent = False
+        task_label = ""
         try:
             from .security import identity_from_headers
             hdrs = {k.decode("latin-1").lower(): v.decode("latin-1")
@@ -983,18 +1020,24 @@ class ActivityMiddleware:
                 hdrs, client_ip=_client or None)
             if identity is not None:
                 agent_name = identity.display_name
+                task_label = urllib.parse.unquote(
+                    hdrs.get("x-fastmesh-intent") or "")
                 _tid = hdrs.get("x-fastmesh-task") or ""
                 if _tid:
                     from .protocol import store as _pstore
                     _task = _pstore.get_task(_tid)
-                    if _task and (_task.get("parent_task_id")
-                                  or _task.get("claimed_actor_id")):
-                        is_subagent = True
+                    if _task:
+                        if not task_label:
+                            task_label = _task.get("title") or ""
+                        if (_task.get("parent_task_id")
+                                or _task.get("claimed_actor_id")):
+                            is_subagent = True
         except Exception:
             agent_name = ""
         op = self.manager.begin_request(
             scope.get("method", ""), path, query,
-            agent_name=agent_name, is_subagent=is_subagent)
+            agent_name=agent_name, is_subagent=is_subagent,
+            task_label=task_label)
         if op is not None:
             scope["fastmesh_activity_op"] = op
             scope.setdefault("state", {})["fastmesh_activity_op"] = op
@@ -1059,6 +1102,7 @@ def _external_candidates() -> list[tuple[int, float, DisplayState]]:
             out.append((cand["rank"], started, _bubble(
                 cand["kind"], cand.get("display_name") or "",
                 cand["label"], wall - started,
+                task=cand.get("task") or "",
                 dot=cand.get("dot") or "blue",
                 halo="red" if cand.get("dot") == "red" else "none",
                 idle=cand["kind"] == "stale")))

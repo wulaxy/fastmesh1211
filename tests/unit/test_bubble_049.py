@@ -1,4 +1,4 @@
-"""Bubble three layers (0.10.49): agent · label · runtime."""
+"""Bubble: agent · short task · label · runtime."""
 import time
 
 import pytest
@@ -82,8 +82,9 @@ def test_subagent_count_and_no_task_intent_flags():
     mgr = ActivityManager(clock=FakeClock())
     display = mgr.display()
     assert display.label == "2个子代理"
-    assert display.text.startswith("单元测试 · 2个子代理 · 12:3")
-    assert "秘密任务名" not in display.text
+    assert display.task == "秘密任务名"
+    assert display.text.startswith(
+        "单元测试 · 秘密任务名 · 2个子代理 · 12:3")
     assert "需要桌面" not in display.text
 
 
@@ -136,3 +137,18 @@ def test_old_stale_task_hidden():
         store._tasks["old1"]["updated_at"] = old
         store._save_locked()
     assert mgr.display().hidden
+
+
+def test_bubble_task_label_and_privacy():
+    from fastmesh1211.activity import sanitize_bubble_task
+    clock = FakeClock()
+    mgr = ActivityManager(clock=clock)
+    mgr.begin_request(
+        "POST", "/files/upload-raw", agent_name="Muse",
+        task_label="上传输入法 D:\\secret\\a.apk token=abc123456")
+    text = mgr.display().text
+    assert "上传输入法" in text and "操作文件" in text
+    assert "secret" not in text and "abc123456" not in text
+    assert sanitize_bubble_task(
+        "整理 https://example.com/x a@b.com 密码 hunter2") == "整理"
+    assert len(sanitize_bubble_task("任" * 40)) <= 18

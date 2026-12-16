@@ -129,9 +129,9 @@ MiniMax Code `minimax.task_stop` / `minimax.notification`
 
 ## 主人抢鼠标键盘时（USER_TAKEOVER）
 
-顶部气泡三层：谁负责 · 最重要的一件事 · 运行时长数字
-（如「Muse · 子代理 · 12:34」），空闲隐藏，任务/intent 等细节
-只在面板；只有鼠标键盘接管时气泡周围闪蓝光。主人
+顶部气泡：谁负责 · 任务短名 · 状态 · 运行时长数字
+（如「Muse · 面板优化 · 子代理 · 12:34」），空闲隐藏；任务名只取
+短标签，路径、链接、密钥类内容不进气泡，细节在面板；只有鼠标键盘接管时气泡周围闪蓝光。主人
 在 Agent 接管期间动鼠标键盘，FastMesh 会立刻暂停 Agent：鼠标、
 键盘、切窗、启动、写剪贴板等接口返回 HTTP 423，
 `code: "USER_TAKEOVER"`，并带明确 `instruction`。

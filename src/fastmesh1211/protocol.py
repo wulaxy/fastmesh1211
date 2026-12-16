@@ -1529,23 +1529,31 @@ class ProtocolStore:
             }
 
     def bubble_candidates(self) -> list[dict]:
-        """Three-layer bubble candidates (0.10.49): responsible
-        agent + one label + runtime.  Rank: 2 waiting owner,
+        """Bubble candidates: responsible agent + short task +
+        state label + runtime.  Rank: 2 waiting owner,
         3 anomaly/reconciliation, 4 subagent, 5 normal, 6 stale.
         (Rank 1 controlling-desktop and L3 come from activity /
-        intent.)  Task/intent/flags stay in the panel."""
+        intent.)  Task is sanitized short label only."""
         now = _now()
         out: list[dict] = []
 
-        def add(rank, agent_id, label, dot, started, kind):
+        def add(rank, agent_id, label, dot, started, kind,
+                task=""):
+            from .activity import sanitize_bubble_task
             out.append({
                 "rank": rank, "kind": kind,
                 "agent_id": agent_id or "",
                 "display_name": self.agent_store.display_name(
                     agent_id or HISTORY_ID),
                 "label": label, "dot": dot,
+                "task": sanitize_bubble_task(task),
                 "started_at": started or now,
             })
+
+        def task_of(op):
+            t = self._tasks.get(op.get("task_id") or "")
+            return (op.get("intent") or
+                    (t.get("title") if t else "") or "")
 
         with self._lock:
             self._ensure_loaded()
@@ -1558,7 +1566,8 @@ class ProtocolStore:
                 if task.get("status") == "waiting_user":
                     add(2, task_owner(task), "等你", "amber",
                         task.get("updated_at")
-                        or task.get("created_at"), "waiting")
+                        or task.get("created_at"), "waiting",
+                        task=task.get("title") or "")
             # Anomaly: pending reconciliation first, then latest
             # failed/rejected operation (until a newer op lands).
             pending = [o for o in ops
@@ -1566,7 +1575,8 @@ class ProtocolStore:
                            "state") == "needed"]
             for op in pending:
                 add(3, op.get("agent_id"), "待核对", "red",
-                    op.get("started_at"), "reconciliation")
+                    op.get("started_at"), "reconciliation",
+                    task=task_of(op))
             if ops:
                 latest = max(ops, key=lambda o: o.get(
                     "started_at") or 0)
@@ -1575,7 +1585,8 @@ class ProtocolStore:
                                    or latest.get("started_at")
                                    or now) <= SESSION_IDLE_SECONDS:
                     add(3, latest.get("agent_id"), "操作失败",
-                        "red", latest.get("started_at"), "failed")
+                        "red", latest.get("started_at"), "failed",
+                        task=task_of(latest))
             # Subagents: active child tasks grouped by responsible
             # agent; count only, names/detail in panel.
             groups: dict[str, list[dict]] = {}
@@ -1595,7 +1606,11 @@ class ProtocolStore:
                     f"{len(children)}个子代理"
                 add(4, owner, label, "blue",
                     min(t.get("created_at") or now
-                        for t in children), "subagent")
+                        for t in children), "subagent",
+                    task=max(children, key=lambda t:
+                             t.get("last_activity_at")
+                             or t.get("created_at") or 0)
+                    .get("title") or "")
             # Normal: running operation, else active main task.
             running = [o for o in ops
                        if o.get("status") == "running"
@@ -1608,7 +1623,8 @@ class ProtocolStore:
                     continue  # subagent rank covers it
                 add(5, op.get("agent_id"),
                     (op.get("title") or "操作")[:12], "blue",
-                    op.get("started_at"), "normal")
+                    op.get("started_at"), "normal",
+                    task=task_of(op))
             for task in tasks:
                 if task.get("status") in (
                         "registered", "active", "offered"):
@@ -1616,7 +1632,8 @@ class ProtocolStore:
                             task.get("claimed_actor_id"):
                         continue
                     add(5, task_owner(task), "操作", "blue",
-                        task.get("created_at"), "normal")
+                        task.get("created_at"), "normal",
+                        task=task.get("title") or "")
             # Stale: was active, no fresh signal.
             stale_tasks = [t for t in tasks
                            if t.get("status") == "stale"
@@ -1626,7 +1643,8 @@ class ProtocolStore:
                                       or now) <= 3600]
             for task in stale_tasks:
                 add(6, task_owner(task), "状态过期", "grey",
-                    task.get("created_at"), "stale")
+                    task.get("created_at"), "stale",
+                    task=task.get("title") or "")
             if ops and not running:
                 latest = max(ops, key=lambda o: o.get(
                     "started_at") or 0)
@@ -1638,7 +1656,8 @@ class ProtocolStore:
                             "failed", "rejected"):
                         add(6, latest.get("agent_id"),
                             "状态过期", "grey",
-                            latest.get("started_at"), "stale")
+                            latest.get("started_at"), "stale",
+                            task=task_of(latest))
         return sorted(out, key=lambda c: (c["rank"],
                                           c["started_at"]))
 

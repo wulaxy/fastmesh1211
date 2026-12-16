@@ -61,7 +61,7 @@ def test_bubble_text_subagent(tmp_path, monkeypatch):
     _op(store, child["id"])
     monkeypatch.setattr(proto, "store", store)
     disp = activity.ActivityManager().display()
-    # 0.10.49 bubble: agent · 子代理 · runtime numbers only.
     assert disp.label == "子代理"
+    assert disp.task == "子任务"
     assert "子代理操作中" not in disp.text
-    assert disp.text.count("·") == 2
+    assert disp.text.count("·") == 3

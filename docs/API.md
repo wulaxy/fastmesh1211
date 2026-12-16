@@ -539,9 +539,10 @@ minimise it or ask the user to click the target window first.
 
 ### User takeover lock
 
-The top bubble has three layers — responsible agent, the one
-most important thing, runtime as numbers only (e.g.
-`Muse · 子代理 · 12:34`); hidden when idle. Priority:
+The top bubble shows responsible agent, a short sanitized
+task/intent label, state, and runtime as numbers only (e.g.
+`Muse · 面板优化 · 子代理 · 12:34`); hidden when idle. Paths,
+URLs and secret-looking values never enter the bubble. Priority:
 controlling desktop > waiting owner/L3 > anomaly/reconciliation
 > subagent > normal > stale (grey). Blue normal, amber waiting
 owner, red anomaly. A blue halo breathes around the bubble only during
