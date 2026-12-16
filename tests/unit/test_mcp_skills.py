@@ -30,6 +30,8 @@ def test_skill_referenced_tools_exist():
     from fastmesh1211.mcp_server import TOOL_DESCRIPTIONS
     text = ""
     for f in (ROOT / "skills").rglob("*.md"):
+        if f.parent == ROOT / "skills":
+            continue  # top SKILL.md is the mandatory core, not a sub-skill
         text += f.read_text(encoding="utf-8")
     text += (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     for name in re.findall(r"`([a-z_]+)`", text):
