@@ -677,3 +677,19 @@ def test_api_request_resume_endpoint(tmp_path):
     manager.resolve_resume_request("deny")
     waited = client.get("/gui/wait-resume?timeout=1", headers=AUTH).json()
     assert waited["outcome"] == "denied" and waited["resumed"] is False
+
+
+def test_stalled_file_op_leaves_bubble():
+    clock = FakeClock()
+    mgr = ActivityManager(clock=clock, file_stall_seconds=120)
+    op = mgr.begin_request("POST", "/files/upload-raw",
+                           {"path": "a.apk"}, agent_name="A")
+    assert "操作文件" in mgr.display().text
+    clock.now += 60
+    mgr.update_label(op, "Agent 操作文件 · 上传 a.apk 50%")
+    clock.now += 119
+    assert "操作文件" in mgr.display().text
+    clock.now += 2  # >120s without chunk progress: dead request
+    assert mgr.display().hidden
+    mgr.update_label(op, "Agent 操作文件 · 上传 a.apk 51%")
+    assert "操作文件" in mgr.display().text  # progress revives it

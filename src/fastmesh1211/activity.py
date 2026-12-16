@@ -198,6 +198,7 @@ class Operation:
     label: str = ""
     agent_name: str = ""
     is_subagent: bool = False
+    updated_at: float = 0.0  # last progress signal (file chunks)
 
     def __post_init__(self) -> None:
         if not self.label:
@@ -284,7 +285,8 @@ class ActivityManager:
                  hold_seconds: float = 1.5, alert_hold_seconds: float = 2.5,
                  breath_seconds: float = 1.2, session_window: float = 60.0,
                  move_threshold: float = 12.0,
-                 resume_grace: float = 1.0) -> None:
+                 resume_grace: float = 1.0,
+                 file_stall_seconds: float = 120.0) -> None:
         self._clock = clock
         self.hold_seconds = hold_seconds
         self.alert_hold_seconds = alert_hold_seconds
@@ -292,6 +294,11 @@ class ActivityManager:
         self.session_window = session_window
         self.move_threshold = move_threshold
         self.resume_grace = resume_grace
+        # A file transfer with no chunk progress this long is a
+        # dead/abandoned request (client gone, handler waiting on
+        # body): stop showing it on the bubble. The op stays
+        # tracked; fresh progress shows it again.
+        self.file_stall_seconds = file_stall_seconds
 
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
@@ -353,7 +360,8 @@ class ActivityManager:
         with self._lock:
             op = Operation(next(self._ids), spec, self._clock(),
                            agent_name=agent_name,
-                           is_subagent=is_subagent)
+                           is_subagent=is_subagent,
+                           updated_at=self._clock())
             self._ops[op.id] = op
             if spec.gui_input:
                 self._last_gui_input_at = op.started_at
@@ -379,6 +387,7 @@ class ActivityManager:
         with self._lock:
             if op.id in self._ops:
                 op.label = label
+                op.updated_at = self._clock()
         self._notify()
 
     def finish(self, op: Operation | None, status: int | None = None,
@@ -438,6 +447,10 @@ class ActivityManager:
                                halo="amber")
             candidates: list[tuple[int, int, float, DisplayState]] = []
             for op in self._ops.values():
+                if op.spec.kind == FILE and now - max(
+                        op.updated_at, op.started_at) \
+                        > self.file_stall_seconds:
+                    continue  # stalled transfer, not live work
                 rank, disp = self._op_candidate(op, now)
                 candidates.append((rank, -_PRIORITY.get(op.spec.kind, 0),
                                    op.started_at, disp))
@@ -478,6 +491,12 @@ class ActivityManager:
                     and not _external_candidates():
                 return None
             deadlines = [now + 1.0]
+            for op in self._ops.values():
+                if op.spec.kind == FILE:
+                    stall_at = max(op.updated_at, op.started_at) \
+                        + self.file_stall_seconds
+                    if stall_at > now:
+                        deadlines.append(stall_at)
             if self._alert is not None and now < self._alert[1]:
                 deadlines.append(self._alert[1])
             if self._recent is not None and now < self._recent[1]:
