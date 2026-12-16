@@ -3,9 +3,11 @@
 One per-pixel-alpha Win32 layered window (UpdateLayeredWindow from
 PIL RGBA images rendered at 4x and downscaled, so edges are properly
 antialiased): a rounded-rect bubble at top centre (not a capsule),
-hidden when idle.  Body text is only "who · task"; the elapsed time
-sits in a notch cut into the top edge and the current operation in a
-symmetric notch in the bottom edge.  Dot, border and background are
+hidden when idle.  Body text is only "who · task"; following the
+notched-outline / readout-pill pattern (Material floating label,
+fieldset legend), the border line itself is broken at top centre
+where the elapsed time sits astride the line, and broken again at
+bottom centre for the current operation -- no recessed well.  Dot, border and background are
 two independent channels: the left dot is the TASK status (green
 running, blue waiting, red blocked/failed/needs-reconciliation,
 gray stale) and the border/background is the APP status (blue
@@ -58,16 +60,16 @@ WHITE = (255, 255, 255)
 # Halo padding around the bubble inside the badge canvas.
 PAD_X = 22
 PAD_Y = 14
-# Bubble geometry: rounded-rect body with a centred notch cut into
-# the top edge (duration) and a symmetric one in the bottom edge
-# (current operation).  Total image height includes the small
-# overhang above/below the body so notch text is never clipped.
-BODY_H = 38
-BODY_Y = 8
+# Bubble geometry: pill body whose border is broken at top centre
+# (duration astride the line) and bottom centre (current operation),
+# the notched-outline pattern.  BODY_Y is the overhang above/below
+# the body so the astride labels are never clipped.
+BODY_H = 36
+BODY_Y = 9
 BUBBLE_H = BODY_Y * 2 + BODY_H
-BODY_RADIUS = 13
-NOTCH_DEPTH = 11
-NOTCH_RADIUS = 4
+BODY_RADIUS = 18
+GAP_PAD = 7       # clear space each side of an astride label
+LABEL_H = 15      # backing patch height behind an astride label
 PILL_H = BUBBLE_H  # legacy name: badge image height
 
 # Two independent colour channels (never conflated):
@@ -75,8 +77,8 @@ PILL_H = BUBBLE_H  # legacy name: badge image height
 #                               red blocked | gray stale
 #   APP_COLORS[app_status]      blue normal | green recovered |
 #                               red paused/error/locked
-# APP_COLORS values: (border, background, notch well, body text,
-# notch text).  Light tinted body, saturated border.
+# APP_COLORS values: (border, background, label tint, body text,
+# label text).  Light tinted body, saturated border.
 DOT_COLORS = {
     "running": (34, 197, 94),
     "waiting": (59, 130, 246),
@@ -170,68 +172,62 @@ def _ellipsize(draw, text: str, font, max_w: float) -> str:
 
 
 def _bubble_geometry(body_w: int, duration: str, operation: str,
-                     draw, notch_font, scale: int = 1):
-    """(top notch (x0,x1), bottom notch (x0,x1)) in final pixels.
-    Notches are centred, sized to their text, and always leave the
-    rounded corners intact."""
-    def notch(text):
-        w = int(max(54, _text_w(draw, text, notch_font) / scale
-                    + 22))
-        w = min(w, max(54, body_w - 64))
+                     draw, label_font, scale: int = 1):
+    """(top gap (x0,x1), bottom gap (x0,x1)) in final pixels: the
+    stretches where the border line is broken for the astride
+    label.  Empty label = no break (None).  Gaps are centred, sized
+    to their text, and always leave the rounded ends intact."""
+    def gap(text):
+        if not text:
+            return None
+        w = int(_text_w(draw, text, label_font) / scale
+                + 2 * GAP_PAD)
+        w = min(w, max(40, body_w - 72))
         x0 = (body_w - w) // 2
         return x0, x0 + w
 
-    return notch(duration), notch(operation)
+    return gap(duration), gap(operation)
 
 
 def render_bubble(text: str, *, task_status: str = "running",
                   app_status: str = "normal",
                   duration: str = "", operation: str = "",
                   idle: bool = False):
-    """Notched bubble image sized to the body text, 4x supersampled
-    then downscaled (antialiased edges, no jagged steps)."""
+    """Broken-border bubble image sized to the body text, 4x
+    supersampled then downscaled (antialiased edges).  The border
+    is drawn as segments that stop either side of the top/bottom
+    labels, which sit astride the line in the transparent break
+    with a soft same-tint halo so they stay readable over any
+    desktop (the readout-pill / notched-outline treatment)."""
     from PIL import Image, ImageDraw
 
-    border, bg, well, fg, notch_fg = APP_COLORS.get(
+    border, bg, _tint, fg, label_fg = APP_COLORS.get(
         app_status, APP_COLORS["normal"])
     dot = DOT_COLORS.get(task_status, DOT_COLORS["running"])
     scale = 4
     font = _font(12 * scale)
-    notch_font = _font(10 * scale)
+    label_font = _font(10 * scale)
     probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
     text = _ellipsize(probe, text, font, 300 * scale)
     text_w = _text_w(probe, text, font) / scale
-    tw = max(184, int(34 + text_w + 18))
-    (tx0, tx1), (bx0, bx1) = _bubble_geometry(
-        tw, duration, operation, probe, notch_font, scale)
+    tw = max(172, int(34 + text_w + 20))
+    top_gap, bottom_gap = _bubble_geometry(
+        tw, duration, operation, probe, label_font, scale)
     img = Image.new("RGBA", (tw * scale, BUBBLE_H * scale),
                     (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     s = scale
     alpha = 190 if idle else 245
     y0, y1 = BODY_Y * s, (BODY_Y + BODY_H) * s
-    # Body fill: rounded rect, then notch wells cut into the edges
-    # (filled with the deeper status tint so the recess reads).
+    # Body fill only: the breaks stay transparent, desktop shows
+    # through around the astride labels.
     d.rounded_rectangle([s, y0, tw * s - s, y1],
                         radius=BODY_RADIUS * s, fill=bg + (alpha,))
-    for (nx0, nx1), top in (((tx0, tx1), True), ((bx0, bx1), False)):
-        if top:
-            d.rounded_rectangle(
-                [nx0 * s, y0, nx1 * s, y0 + NOTCH_DEPTH * s],
-                radius=NOTCH_RADIUS * s, fill=well + (alpha,),
-                corners=(False, False, True, True))
-        else:
-            d.rounded_rectangle(
-                [nx0 * s, y1 - NOTCH_DEPTH * s, nx1 * s, y1],
-                radius=NOTCH_RADIUS * s, fill=well + (alpha,),
-                corners=(True, True, False, False))
-    # Border tracing the outline including both notches.
+    # Border segments: rounded ends plus top/bottom lines that stop
+    # at the gaps, with round caps on the broken ends.
     lw = max(2, int(1.6 * s))
     col = border + (255 if not idle else 200,)
     r = BODY_RADIUS * s
-    nr = NOTCH_RADIUS * s
-    nd = NOTCH_DEPTH * s
-    # Corners.
     for box, a0, a1 in (
             ([s, y0, s + 2 * r, y0 + 2 * r], 180, 270),
             ([tw * s - s - 2 * r, y0, tw * s - s, y0 + 2 * r],
@@ -240,31 +236,22 @@ def render_bubble(text: str, *, task_status: str = "running",
              0, 90),
             ([s, y1 - 2 * r, s + 2 * r, y1], 90, 180)):
         d.arc(box, a0, a1, fill=col, width=lw)
-    # Straight edges + notch steps (joint="curve" rounds joins).
-    d.line([s + r, y0, tx0 * s, y0, tx0 * s, y0 + nd - nr],
-           fill=col, width=lw, joint="curve")
-    d.arc([tx0 * s, y0 + nd - 2 * nr, tx0 * s + 2 * nr, y0 + nd],
-          90, 180, fill=col, width=lw)
-    d.line([tx0 * s + nr, y0 + nd, tx1 * s - nr, y0 + nd],
-           fill=col, width=lw)
-    d.arc([tx1 * s - 2 * nr, y0 + nd - 2 * nr, tx1 * s, y0 + nd],
-          0, 90, fill=col, width=lw)
-    d.line([tx1 * s, y0 + nd - nr, tx1 * s, y0, tw * s - s - r, y0],
-           fill=col, width=lw, joint="curve")
+    d.line([s, y0 + r, s, y1 - r], fill=col, width=lw)
     d.line([tw * s - s, y0 + r, tw * s - s, y1 - r],
            fill=col, width=lw)
-    d.line([tw * s - s - r, y1, bx1 * s, y1, bx1 * s,
-            y1 - nd + nr], fill=col, width=lw, joint="curve")
-    d.arc([bx1 * s - 2 * nr, y1 - nd, bx1 * s, y1 - nd + 2 * nr],
-          270, 360, fill=col, width=lw)
-    d.line([bx1 * s - nr, y1 - nd, bx0 * s + nr, y1 - nd],
-           fill=col, width=lw)
-    d.arc([bx0 * s, y1 - nd, bx0 * s + 2 * nr, y1 - nd + 2 * nr],
-          180, 270, fill=col, width=lw)
-    d.line([bx0 * s, y1 - nd + nr, bx0 * s, y1, s + r, y1],
-           fill=col, width=lw, joint="curve")
-    d.line([s, y1 - r, s, y0 + r], fill=col, width=lw)
-    # Status dot, body text, notch texts.
+    for gap, gy in ((top_gap, y0), (bottom_gap, y1)):
+        if gap is None:
+            d.line([s + r, gy, tw * s - s - r, gy],
+                   fill=col, width=lw)
+        else:
+            d.line([s + r, gy, gap[0] * s, gy], fill=col, width=lw)
+            d.line([gap[1] * s, gy, tw * s - s - r, gy],
+                   fill=col, width=lw)
+            cap = lw // 2
+            for gx in gap:
+                d.ellipse([gx * s - cap, gy - cap,
+                           gx * s + cap, gy + cap], fill=col)
+    # Status dot, body text, astride labels.
     cy = (BODY_Y + BODY_H // 2) * s
     text_alpha = 225 if idle else 255
     d.ellipse([13 * s, cy - 5 * s, 23 * s, cy + 5 * s],
@@ -273,11 +260,13 @@ def render_bubble(text: str, *, task_status: str = "running",
     d.text((tx, cy), text, anchor="lm",
            fill=fg + (text_alpha,), font=font)
     if duration:
-        d.text((tw * s // 2, y0 + nd // 2), duration, anchor="mm",
-               fill=notch_fg + (text_alpha,), font=notch_font)
+        d.text((tw * s // 2, y0), duration, anchor="mm",
+               fill=label_fg + (text_alpha,), font=label_font,
+               stroke_width=max(2, s * 3 // 4), stroke_fill=bg + (alpha,))
     if operation:
-        d.text((tw * s // 2, y1 - nd // 2), operation, anchor="mm",
-               fill=notch_fg + (text_alpha,), font=notch_font)
+        d.text((tw * s // 2, y1), operation, anchor="mm",
+               fill=label_fg + (text_alpha,), font=label_font,
+               stroke_width=max(2, s * 3 // 4), stroke_fill=bg + (alpha,))
     return img.resize((tw, BUBBLE_H), Image.LANCZOS)
 
 
@@ -463,14 +452,14 @@ def _wait_timeout_ms(*, halo: str, dot: str, now: float,
 def _point_in_pill(x: int, y: int, rect) -> bool:
     """Rounded-rect hit test in window coordinates; the halo
     padding around the bubble must stay click-through.  The body
-    sits BODY_Y inside the badge image; notch wells count as part
+    sits BODY_Y inside the badge image; astride labels count as part
     of the bubble (clicking anywhere on it resumes)."""
     rx, ry, rw, rh = rect
     if not (rx <= x < rx + rw and ry <= y < ry + rh):
         return False
     by, bh = ry + BODY_Y, rh - 2 * BODY_Y
     if not (by <= y < by + bh):
-        # Overhang rows: only the centred notch strip is bubble.
+        # Overhang rows: only the centred label strip is bubble.
         return rx + rw // 4 <= x < rx + 3 * rw // 4
     r = BODY_RADIUS
     cx = min(max(x, rx + r), rx + rw - r)
@@ -956,7 +945,7 @@ class Overlay:
         halo_img = None
         frame_cache: dict = {}
         # Bubble+halo renders are a few ms (4x supersample +
-        # Gaussian blur) and the notch duration flips the key every
+        # Gaussian blur) and the astride duration flips the key every
         # second; cache by key so repeated states are free.
         render_cache: dict = {}
         last_raise = time.monotonic()

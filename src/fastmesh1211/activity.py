@@ -243,8 +243,8 @@ class DisplayState:
     idle: bool = False
     hidden: bool = False
     # Bubble body is only "who · task" (subagent marker folded
-    # into the task side); elapsed time sits in the top notch and
-    # the current operation in the bottom notch, never in the body.
+    # into the task side); elapsed time sits astride the broken top border and
+    # the current operation astride the bottom, never in the body.
     # ``label`` stays the internal state phrase (panel/tests).
     # Two independent colour channels, never conflated:
     #   dot (task status): green running | blue waiting |
@@ -299,7 +299,7 @@ def _bubble(kind: str, agent: str, label: str,
             operation: str = "", marker: str = "",
             app_status: str = "normal") -> DisplayState:
     """Compose one bubble: body who·task, duration/operation are
-    notch-only, dot=task status, border=app status."""
+    border-break-only, dot=task status, border=app status."""
     task = sanitize_bubble_task(task)
     if task == label:
         task = ""
@@ -559,7 +559,7 @@ class ActivityManager:
             if self._state == "resuming":
                 return self._resume_deadline
             if self._state == "user_takeover":
-                # Top-notch duration ticks every second.
+                # Astride duration ticks every second.
                 tick = now + 1.0
                 return min(tick, self._rr_deadline) \
                     if self._rr_deadline else tick

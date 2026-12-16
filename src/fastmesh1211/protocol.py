@@ -1529,8 +1529,8 @@ class ProtocolStore:
             }
 
     def bubble_candidates(self) -> list[dict]:
-        """Bubble candidates: body who·task, top-notch runtime,
-        bottom-notch operation, status colour.  Rank: 2 waiting owner,
+        """Bubble candidates: body who·task, top border-break runtime,
+        bottom border-break operation, status colour.  Rank: 2 waiting owner,
         3 anomaly/reconciliation, 4 subagent, 5 normal, 6 stale.
         (Rank 1 controlling-desktop and L3 come from activity /
         intent.)  Task is sanitized short label only."""

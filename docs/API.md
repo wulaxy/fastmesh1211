@@ -541,8 +541,8 @@ minimise it or ask the user to click the target window first.
 
 The top bubble body shows only responsible agent and a short
 sanitized task/intent label (e.g. `Muse · 子代理·面板优化`); elapsed
-time sits in a notch in the top edge and the current operation in a
-symmetric bottom notch; hidden when idle. Paths, URLs, percentages
+time sits astride a break in the top border line and the current
+operation astride a symmetric break in the bottom line; hidden when idle. Paths, URLs, percentages
 and secret-looking values never enter the bubble. Priority:
 controlling desktop > waiting owner/L3 > anomaly/reconciliation
 > subagent > normal > stale. Two independent colour channels: the

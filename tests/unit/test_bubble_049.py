@@ -1,5 +1,5 @@
-"""Bubble: body who·task, top notch duration, bottom notch
-operation; dot=task status, border=app status (independent)."""
+"""Bubble: body who·task, duration/operation astride breaks
+in the top/bottom border; dot=task status, border=app status (independent)."""
 import time
 
 import pytest
@@ -69,7 +69,7 @@ def test_subagent_bubble_exact_example():
                       is_subagent=True)
     clock.now += 754
     display = mgr.display()
-    # Body is who·task only; duration/operation live in notches.
+    # Body is who·task only; duration/operation astride the border.
     assert display.text == "Muse · 子代理"
     assert display.duration_text == "12:34"
     assert display.operation == "执行命令"
@@ -199,28 +199,31 @@ def test_two_colour_channels_independent():
         assert disp.clickable
 
 
-def test_render_bubble_notches_and_channels():
+def test_render_bubble_border_breaks_and_channels():
     from fastmesh1211.overlay import (
         APP_COLORS, BODY_Y, BUBBLE_H, DOT_COLORS, render_bubble)
     img = render_bubble("Muse · 子代理·气泡改版",
                         task_status="running", app_status="normal",
                         duration="12:34", operation="执行命令")
-    assert img.size[1] == BUBBLE_H and img.size[0] >= 184
+    assert img.size[1] == BUBBLE_H and img.size[0] >= 172
     # Dot pixel (left, body centre) is task green, not border blue.
-    dot = img.getpixel((18, BODY_Y + 19))[:3]
+    dot = img.getpixel((18, BODY_Y + 18))[:3]
     assert dot == DOT_COLORS["running"]
-    # Top edge left of the notch is app-normal blue border
+    # Top edge left of the break is app-normal blue border
     # (antialiased, so allow blending tolerance).
     edge = img.getpixel((40, BODY_Y))[:3]
     want = APP_COLORS["normal"][0]
     assert all(abs(a - b) < 40 for a, b in zip(edge, want))
-    # Notch well (top centre, above body text) is the tinted well,
-    # and the overhang corner stays transparent (not a capsule).
+    # The border really breaks at top centre: inside the break,
+    # above the line and beside the label, pixels stay transparent
+    # (desktop shows through), unlike the border segments.
+    cx = img.size[0] // 2
+    assert img.getpixel((cx - 18, BODY_Y - 4))[3] < 40
     assert img.getpixel((2, 2))[3] == 0
     paused = render_bubble("Agent", task_status="waiting",
                            app_status="paused", duration="00:05",
                            operation="点击继续")
-    assert paused.getpixel((18, BODY_Y + 19))[:3] == \
+    assert paused.getpixel((18, BODY_Y + 18))[:3] == \
         DOT_COLORS["waiting"]
     edge = paused.getpixel((40, BODY_Y))[:3]
     want = APP_COLORS["paused"][0]
