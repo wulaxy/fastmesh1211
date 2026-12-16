@@ -18,6 +18,18 @@ def _env(env, name: str) -> str | None:
     return env.get(f"FASTMESH1211_{name}")
 
 
+_LEGACY_DATA_FILES = (
+    "config.json", "agents.json", "adapters.json",
+    "confirmations.json", "device_pending.json", "events.jsonl",
+    "events-inbox.jsonl", "gui-ops.json", "lease-control.json",
+    "mailbox.json", "presence.json", "protocol.json",
+    "service.json", "update-state.json", "virtual-clipboards.json",
+    ".agent-active", ".control-state.json", ".ensure-service",
+    ".show-window", ".resume-agent",
+)
+_LEGACY_DATA_DIRS = ("logs", "tasks", "hooks", "upload-sessions")
+
+
 def _default_data_dir() -> Path:
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
@@ -31,12 +43,17 @@ def _candidate_config_paths() -> list[Path]:
     env = _env(os.environ, "CONFIG")
     if env:
         paths.append(Path(env).expanduser())
+    paths.append(Path.cwd() / "data" / "config.json")
     paths.append(Path.cwd() / "config.json")
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
-        paths.append(exe_dir / "config.json")
+        # Install layout: exe + _internal + data/ + exchange/.
+        paths.append(exe_dir / "data" / "config.json")
+        paths.append(exe_dir / "config.json")  # legacy, migrated
         # Portable layout: exe in dist/, config one level up.
+        paths.append(exe_dir.parent / "data" / "config.json")
         paths.append(exe_dir.parent / "config.json")
+    paths.append(Path(__file__).resolve().parents[2] / "data" / "config.json")
     paths.append(Path(__file__).resolve().parents[2] / "config.json")
     paths.append(_default_data_dir() / "config.json")
     # De-duplicate while preserving order.
@@ -94,12 +111,77 @@ class Settings:
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._migrate_legacy_layout()
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
         try:
             self.exchange_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
+
+    def _migrate_legacy_layout(self) -> None:
+        """0.11.2: runtime state used to sit loose in the install
+        root; it now lives in data/. Move known legacy files/dirs
+        from the parent of data/ once (destination wins, never
+        overwrite). Exchange stays in the install root."""
+        if self.data_dir.name != "data":
+            return
+        root = self.data_dir.parent
+        if root == self.data_dir:
+            return
+        import shutil
+        for name in _LEGACY_DATA_FILES:
+            src, dst = root / name, self.data_dir / name
+            if src.is_file() and not dst.exists():
+                try:
+                    shutil.move(str(src), str(dst))
+                except OSError:
+                    pass
+        for name in _LEGACY_DATA_DIRS:
+            src, dst = root / name, self.data_dir / name
+            if src.is_dir() and not dst.exists():
+                try:
+                    shutil.move(str(src), str(dst))
+                except OSError:
+                    pass
+            elif src.is_dir() and dst.is_dir():
+                # Merge leftovers (e.g. logs created before move).
+                for item in list(src.iterdir()):
+                    target = dst / item.name
+                    if not target.exists():
+                        try:
+                            shutil.move(str(item), str(target))
+                        except OSError:
+                            pass
+                try:
+                    src.rmdir()
+                except OSError:
+                    pass
+        # Config moved into data/: point at it and rewrite the
+        # legacy root paths so they cannot resurrect the old layout.
+        cfg = self.data_dir / "config.json"
+        if cfg.is_file():
+            if self.config_path is None or \
+                    Path(self.config_path).parent == root:
+                self.config_path = cfg
+            try:
+                raw = json.loads(cfg.read_text(encoding="utf-8-sig"))
+                if isinstance(raw, dict):
+                    changed = False
+                    for key, value in (
+                            ("data_dir", str(self.data_dir)),
+                            ("log_dir", str(self.log_dir)),
+                            ("exchange_dir", str(self.exchange_dir))):
+                        if raw.get(key) != value:
+                            raw[key] = value
+                            changed = True
+                    if changed:
+                        cfg.write_text(
+                            json.dumps(raw, ensure_ascii=False,
+                                       indent=2) + "\n",
+                            encoding="utf-8")
+            except Exception:
+                pass
 
 
 def _resolve_path(value: str | None, base: Path) -> Path | None:
@@ -130,14 +212,39 @@ def load_settings(
     else:
         allowed = set(raw.get("allowed_ips") or [])
 
+    # Install root = folder holding config (or its parent when the
+    # config already lives in data/). Runtime state goes in data/;
+    # exchange stays beside the exe. A legacy data_dir pointing at
+    # the install root itself is remapped, env override respected.
+    root = base.parent if base.name == "data" else base
+    env_data = _resolve_path(_env(env, "DATA_DIR"), base)
+    raw_data = _resolve_path(raw.get("data_dir"), base)
+    if env_data is not None:
+        data_dir = env_data
+    elif raw_data is not None and raw_data != root:
+        data_dir = raw_data
+    else:
+        data_dir = root / "data"
+    log_dir = _resolve_path(_env(env, "LOG_DIR") or raw.get("log_dir"), base)
+    if log_dir == root / "logs":
+        log_dir = data_dir / "logs"
+    tasks_dir = _resolve_path(
+        _env(env, "TASKS_DIR") or raw.get("tasks_dir"), base)
+    if tasks_dir == root / "tasks":
+        tasks_dir = data_dir / "tasks"
+    exchange_dir = _resolve_path(
+        _env(env, "EXCHANGE_DIR") or raw.get("exchange_dir"), base)
+    if exchange_dir is None:
+        exchange_dir = root / "exchange"
+
     settings = Settings(
         host=_env(env, "HOST") or raw.get("host") or "127.0.0.1",
         port=int(_env(env, "PORT") or raw.get("port") or 8001),
         allowed_ips=allowed,
-        data_dir=_resolve_path(_env(env, "DATA_DIR") or raw.get("data_dir"), base) or base,
-        log_dir=_resolve_path(_env(env, "LOG_DIR") or raw.get("log_dir"), base),
-        tasks_dir=_resolve_path(_env(env, "TASKS_DIR") or raw.get("tasks_dir"), base),
-        exchange_dir=_resolve_path(_env(env, "EXCHANGE_DIR") or raw.get("exchange_dir"), base),
+        data_dir=data_dir,
+        log_dir=log_dir,
+        tasks_dir=tasks_dir,
+        exchange_dir=exchange_dir,
         config_path=path,
         overlay_glow=bool(raw.get('overlay_glow', True)),
         overlay_badge=bool(raw.get('overlay_badge', True)),

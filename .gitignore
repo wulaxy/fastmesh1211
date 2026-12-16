@@ -27,3 +27,4 @@ shots/
 /deploy*.done
 /*.done
 /--json
+/data/

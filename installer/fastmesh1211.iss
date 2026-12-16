@@ -3,7 +3,7 @@
 ; Installs per-user (no admin) as a normal desktop app: shortcuts,
 ; optional logon autostart (tray mode), clean uninstall.
 #define MyAppName "FastMesh"
-#define MyAppVersion "0.11.1"
+#define MyAppVersion "0.11.2"
 #define MyAppExeName "FastMesh.exe"
 
 [Setup]
@@ -35,27 +35,40 @@ Name: "autostart"; Description: "开机自启（登录后进入托盘并启动�
 ; path; uninstall removes both (config/data kept unless the user
 ; answers yes to the data-deletion prompt).
 Source: "..\dist\FastMesh\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\docs\config.example.json"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "install-task.ps1"; DestDir: "{app}"; Flags: ignoreversion
-Source: "uninstall-task.ps1"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
-; Keep an existing config on upgrade; only create config on first install.
-Source: "..\docs\config.example.json"; DestDir: "{app}"; DestName: "config.json"; Flags: onlyifdoesntexist
+; Root stays clean: exe + _internal/ + data/ + exchange/ +
+; docs/ + assets/ + scripts/ (+ uninstaller). Runtime state
+; lives in data/, exchange beside the exe.
+Source: "..\docs\config.example.json"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "install-task.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "uninstall-task.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\assets\icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+; Keep an existing config on upgrade; only create on first install.
+; Legacy root config.json is migrated into data/ on first start.
+Source: "..\docs\config.example.json"; DestDir: "{app}\data"; DestName: "config.json"; Flags: onlyifdoesntexist createallsubdirs
+
+[InstallDelete]
+; Pre-0.11.2 loose root copies, now tucked into subfolders.
+Type: files; Name: "{app}\README.md"
+Type: files; Name: "{app}\LICENSE"
+Type: files; Name: "{app}\icon.ico"
+Type: files; Name: "{app}\config.example.json"
+Type: files; Name: "{app}\install-task.ps1"
+Type: files; Name: "{app}\uninstall-task.ps1"
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icon.ico"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\icon.ico"
 Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\icon.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-ExecutionPolicy Bypass -File ""{app}\install-task.ps1"" -InstallDir ""{app}"""; Flags: runhidden waituntilterminated; Tasks: autostart
+Filename: "powershell.exe"; Parameters: "-ExecutionPolicy Bypass -File ""{app}\scripts\install-task.ps1"" -InstallDir ""{app}"""; Flags: runhidden waituntilterminated; Tasks: autostart
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--tray"; Description: "启动 {#MyAppName}（托盘运行）"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; Stops the service + shell, removes the scheduled task.
-Filename: "powershell.exe"; Parameters: "-ExecutionPolicy Bypass -File ""{app}\uninstall-task.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveTask"
+Filename: "powershell.exe"; Parameters: "-ExecutionPolicy Bypass -File ""{app}\scripts\uninstall-task.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveTask"
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

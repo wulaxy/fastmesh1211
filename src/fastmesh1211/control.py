@@ -666,7 +666,9 @@ def icon_path() -> Path | None:
         candidates.append(Path(meipass) / "assets" / "icon.ico")
     candidates.append(Path(__file__).resolve().parents[2] / "assets" / "icon.ico")
     if getattr(sys, "frozen", False):
-        candidates.append(Path(sys.executable).resolve().parent / "icon.ico")
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "assets" / "icon.ico")
+        candidates.append(exe_dir / "icon.ico")  # pre-0.11.2
     for candidate in candidates:
         if candidate.is_file():
             return candidate

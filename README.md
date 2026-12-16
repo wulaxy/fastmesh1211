@@ -53,7 +53,7 @@ IP 变了，把新地址给对应 Agent 就行；设备换了就让它重新申�
 
 ## 配置
 
-配置文件 `config.json`，在安装目录里：
+配置文件在安装目录的 `data\config.json`（运行数据都在 `data\` 里，根目录只留程序和 `exchange\`）：
 
 ```json
 {
