@@ -466,6 +466,17 @@ class PanelApi:
         # Device binding (0.10.46): pending requests (service-
         # written file, read-only here), bindings, rejections.
         from .device import DevicePendingStore
+        # Imported SSH public keys per agent (panel-only; the
+        # authorized_keys file is never exposed over HTTP).
+        try:
+            from .sshkeys import list_keys
+            by_agent: dict[str, list] = {}
+            for key in list_keys():
+                by_agent.setdefault(key["agent_id"], []).append(key)
+        except Exception:
+            by_agent = {}
+        for row in summary["agents"]:
+            row["ssh_keys"] = by_agent.get(row["agent_id"], [])
         summary["device_pending"] = DevicePendingStore(
             data_dir=settings.data_dir).list_pending()
         summary["device_bindings"] = store.list_device_bindings()
@@ -530,6 +541,30 @@ class PanelApi:
         store = AgentStore(data_dir=settings.data_dir)
         if not store.clear_device_rejection(str(ip)):
             return {"ok": False, "error": "rejection not found"}
+        return {"ok": True, **self.get_agents()}
+
+    def import_ssh_key(self, agent_id: str,
+                       pubkey: str) -> dict:
+        """Owner-panel only (no HTTP route): import an agent's
+        SSH public key into administrators_authorized_keys."""
+        from .sshkeys import import_key
+        try:
+            key = import_key(str(agent_id), str(pubkey or ""))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "key": key, **self.get_agents()}
+
+    def remove_ssh_key(self, agent_id: str,
+                       fingerprint: str) -> dict:
+        """Owner-panel only: remove one imported SSH key."""
+        from .sshkeys import remove_key
+        try:
+            removed = remove_key(str(agent_id),
+                                 str(fingerprint or ""))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        if not removed:
+            return {"ok": False, "error": "没找到这把已导入的公钥"}
         return {"ok": True, **self.get_agents()}
 
     def clear_virtual_clipboard(self, agent_id: str) -> dict:
@@ -1569,6 +1604,23 @@ details.fold[open]>summary:before{content:"⌄ "}
 #page-timeline .sect-head{position:sticky;top:-34px;z-index:5;
  background:#fbfcfe;padding:10px 0 8px;flex-wrap:wrap;gap:8px 12px}
 #page-timeline .seg button{white-space:nowrap}
+.tl-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+ padding:2px 0 10px;border-bottom:1px solid var(--line)}
+.tl-filters label{color:var(--muted);font-size:12.5px}
+.tl-filters select{border:1px solid #cbd5e1;border-radius:9px;
+ padding:6px 10px;font:inherit;font-size:13px;color:var(--ink);
+ background:#fff;outline:none;max-width:220px}
+.tl-filters select:focus{border-color:var(--blue);
+ box-shadow:0 0 0 3px #dbeafe}
+#tl-count{color:var(--faint);font-size:12.5px}
+.ssh-key{border-top:1px solid var(--line);padding:8px 0}
+.ssh-key .fp{font-family:Consolas,monospace;font-size:12px;
+ color:var(--muted);word-break:break-all}
+textarea.ssh-input{width:100%;box-sizing:border-box;border:1px solid #cbd5e1;
+ border-radius:9px;padding:9px 12px;font-family:Consolas,monospace;
+ font-size:12px;color:var(--ink);background:#fff;outline:none;resize:vertical}
+textarea.ssh-input:focus{border-color:var(--blue);
+ box-shadow:0 0 0 3px #dbeafe}
 .tl,.mail,.ev{border-radius:8px}
 .tl:hover,.mail:hover,.ev:hover{background:#f1f6fd}
 .btn:focus-visible,.seg button:focus-visible{outline:2px solid #93c5fd;
@@ -1731,6 +1783,15 @@ div.log .empty{color:var(--faint);padding:8px 6px}
      <button class="btn ghost small" onclick="cleanupTimeline()">删除旧记录</button>
      <button class="btn ghost small" onclick="loadTimeline()">刷新</button>
     </span></div>
+   <div class="tl-filters">
+    <label for="tl-agent">Agent</label>
+    <select id="tl-agent" onchange="setTlAgent(this.value)">
+     <option value="all">全部 Agent</option></select>
+    <label for="tl-kind">操作类型</label>
+    <select id="tl-kind" onchange="setTlKind(this.value)">
+     <option value="all">全部类型</option></select>
+    <span id="tl-count"></span>
+   </div>
    <div id="timeline-attention"></div>
    <div id="task-list"></div>
    <div id="confirm-list"></div>
@@ -1876,7 +1937,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
 const api = () => window.pywebview.api;
 let busy=false, modalCb=null, upBase=null, upAt=0, isRunning=false, logLines=[];
 let autoUpdate=true, upd=null, updDismissed=false, updDownloading=false;
-let tlFilter='all', tlData=null, overview=null;
+let tlFilter='all', tlAgent='all', tlKind='all', tlData=null, overview=null;
 function goPage(name){
  document.querySelectorAll('nav button').forEach(x=>
   x.classList.toggle('active',x.dataset.page===name));
@@ -2083,8 +2144,42 @@ function tlRow(e){
   (detail.length?'<details><summary>详情</summary><div class="detail">'+
    detail.join('<br>')+'</div></details>':'')+'</div>';
 }
+const TL_KINDS={gui:'操作桌面',exec:'执行命令',file:'文件',
+ process:'进程',config:'设置',intent:'意图',screenshot:'截图',
+ other:'其他'};
+function tlKindOf(e){
+ if(e.kind==='screenshot'||e.title==='截图')return 'screenshot';
+ return TL_KINDS[e.kind]?e.kind:'other';}
+function tlAgentOf(e){return e.owner_agent_id||e.agent_id||'';}
+function tlFillFilters(r){
+ const agents=new Map(),kinds=new Set();
+ (r.executions||[]).forEach(e=>{
+  const id=tlAgentOf(e);
+  if(id)agents.set(id,e.owner_display_name||id);
+  kinds.add(tlKindOf(e));});
+ (r.confirmations||[]).forEach(c=>{
+  if(c.agent_id)agents.set(c.agent_id,
+   c.agent_display_name||c.agent_id);});
+ const aSel=document.getElementById('tl-agent');
+ const kSel=document.getElementById('tl-kind');
+ if(aSel){
+  if(tlAgent!=='all'&&!agents.has(tlAgent))tlAgent='all';
+  aSel.innerHTML='<option value="all">全部 Agent</option>'+
+   [...agents].map(([id,name])=>'<option value="'+esc(id)+'"'+
+    (id===tlAgent?' selected':'')+'>'+esc(name)+'</option>').join('');
+  aSel.value=tlAgent;}
+ if(kSel){
+  if(tlKind!=='all'&&!kinds.has(tlKind))tlKind='all';
+  kSel.innerHTML='<option value="all">全部类型</option>'+
+   Object.keys(TL_KINDS).filter(k=>kinds.has(k)).map(k=>
+    '<option value="'+k+'"'+(k===tlKind?' selected':'')+'>'+
+    TL_KINDS[k]+'</option>').join('');
+  kSel.value=tlKind;}}
+function setTlAgent(v){tlAgent=v;if(tlData)renderTimeline(tlData);}
+function setTlKind(v){tlKind=v;if(tlData)renderTimeline(tlData);}
 function renderTimeline(r){
  tlData=r;
+ tlFillFilters(r);
  const pending=r.confirmations||[];
  const totals=(r.stats&&r.stats.totals)||{};
  const attn=[];
@@ -2092,7 +2187,9 @@ function renderTimeline(r){
  if(totals.pending_reconciliation)attn.push('需要你核对 '+totals.pending_reconciliation+' 条（在下面逐条看现状后确认/作废）');
  document.getElementById('timeline-attention').innerHTML=attn.length
   ?'<p class="hint" style="margin:8px 0 4px;color:var(--amber);font-weight:600">'+attn.join(' · ')+'</p>':'';
- const openTasks=(r.tasks||[]).filter(t=>!['completed','cancelled','failed'].includes(t.status));
+ const openTasks=(r.tasks||[]).filter(t=>!['completed','cancelled','failed'].includes(t.status)
+  &&(tlAgent==='all'||(t.owner_agent_id||t.agent_id)===tlAgent)
+  &&tlKind==='all');
  const TL_TASK={registered:'已登记',offered:'待接受',active:'进行中',waiting_user:'等你',stale:'状态过期',needs_reconciliation:'待核对'};
  document.getElementById('task-list').innerHTML=(tlFilter==='all'&&openTasks.length)
   ?'<div class="sect-head"><h2>未收尾</h2></div>'+openTasks.map(t=>
@@ -2101,7 +2198,10 @@ function renderTimeline(r){
    '<div class="row-side"><button class="btn ghost small" onclick="closeTask(\''+esc(t.id)+'\')">关闭</button></div></div>').join('')
   :'';
  const cl=document.getElementById('confirm-list');
- cl.innerHTML=(tlFilter==='failed'||tlFilter==='recon')?'':pending.map(c=>
+ const pendingShown=pending.filter(c=>
+  (tlAgent==='all'||c.agent_id===tlAgent)&&
+  (tlKind==='all'||tlKind==='intent'));
+ cl.innerHTML=(tlFilter==='failed'||tlFilter==='recon')?'':pendingShown.map(c=>
   '<div class="need">__ICON_alert__<div class="grow">'+
   '<div class="t">待批准：'+esc(c.agent_display_name||'Agent')+' 的高风险操作</div>'+
   '<div class="d">'+esc(c.summary)+' · '+Math.ceil(c.expires_in_seconds)+' 秒内有效</div></div>'+
@@ -2109,12 +2209,17 @@ function renderTimeline(r){
   '<button class="btn ghost small" onclick="decideConfirm(\''+c.id+'\',false)">拒绝</button></div></div>').join('');
  const el=document.getElementById('timeline-list');
  let rows=r.executions||[];
+ if(tlAgent!=='all')rows=rows.filter(e=>tlAgentOf(e)===tlAgent);
+ if(tlKind!=='all')rows=rows.filter(e=>tlKindOf(e)===tlKind);
  if(tlFilter==='failed')rows=rows.filter(tlIsFailed);
  if(tlFilter==='recon')rows=rows.filter(tlIsRecon);
  if(tlFilter==='approve')rows=[];
+ const cnt=document.getElementById('tl-count');
+ if(cnt)cnt.textContent='共 '+rows.length+' 条';
  if(!rows.length){
   el.innerHTML='<div class="empty">'+(tlFilter==='approve'
-   ?(pending.length?'':'没有待批准')
+   ?(pendingShown.length?'':'没有待批准')
+   :(tlAgent!=='all'||tlKind!=='all')?'没有符合筛选的记录'
    :tlFilter==='failed'?'没有失败'
    :tlFilter==='recon'?'没有待核对'
    :'还没有记录')+'</div>';
@@ -2265,6 +2370,19 @@ function identityCard(a){
    '" class="text-input" spellcheck="false" value="'+
    esc((a.allowed_ips||[]).join(' '))+'">')+
   '</div></div>'+
+  '<div class="ds-group"><div class="ds-title">SSH 公钥</div>'+
+  '<div class="sub">导入后这个 Agent 能用自己的私钥 SSH 登录这台电脑。只粘贴公钥（ssh-ed25519 开头那一行），不要私钥。</div>'+
+  ((a.ssh_keys||[]).length?(a.ssh_keys||[]).map(k=>
+   '<div class="ssh-key"><div>'+esc(k.type)+
+   ' <button class="btn danger small" onclick="askRemoveSshKey(\''+
+   a.agent_id+'\',\''+esc(k.fingerprint)+'\')">移除</button></div>'+
+   '<div class="fp">'+esc(k.fingerprint)+'</div></div>').join('')
+   :'<div class="sub" style="padding:6px 0">还没有导入公钥</div>')+
+  '<textarea id="sshkey-'+a.agent_id+'" class="ssh-input" rows="2" '+
+  'spellcheck="false" placeholder="ssh-ed25519 AAAA…"></textarea>'+
+  '<div style="margin-top:8px"><button class="btn ghost small" '+
+  'onclick="askImportSshKey(\''+a.agent_id+'\',\''+
+  esc(a.display_name)+'\')">导入公钥</button></div></div>'+
   '<div class="ds-actions">'+
   '<button class="btn primary small" onclick="saveAgentCard(\''+a.agent_id+'\')">保存</button>'+
   (a.holds_gui_lease?'<button class="btn ghost small" onclick="forceRelease(\''+a.agent_id+'\')">释放桌面租约</button>':'')+
@@ -2386,6 +2504,24 @@ async function saveAgentCard(id){
   document.getElementById('ips-'+id).value);
  if(r.ok){renderAgents(r);toast('详细设置已保存');}
  else toast('保存失败：'+(r.error||''),true);}
+function askImportSshKey(id,name){
+ const box=document.getElementById('sshkey-'+id);
+ const pub=(box?box.value:'').trim();
+ if(!pub){toast('先粘贴公钥',true);return;}
+ if(pub.includes('PRIVATE KEY')){toast('这是私钥，不要粘贴。只要公钥那一行',true);return;}
+ ask('导入 SSH 公钥','把这把公钥导入后，'+name+
+  ' 就能用对应的私钥 SSH 登录这台电脑（管理员权限）。确认是它本人的公钥再导入。',
+  async()=>{
+   const r=await api().import_ssh_key(id,pub);
+   if(r.ok){renderAgents(r);toast('公钥已导入');}
+   else toast('导入失败：'+(r.error||''),true);});}
+function askRemoveSshKey(id,fingerprint){
+ ask('移除 SSH 公钥','移除后这把钥匙就不能再 SSH 登录了。指纹：'+fingerprint,
+  async()=>{
+   const r=await api().remove_ssh_key(id,fingerprint);
+   if(r.ok){renderAgents(r);toast('公钥已移除');}
+   else toast('移除失败：'+(r.error||''),true);});
+ document.getElementById('m-ok').className='btn danger-solid';}
 function askDeleteAgent(id,name){
  ask('删除 '+name,'注册表里这一行和它的设备绑定全部删除，无法恢复。一般停用就够，删除只用于测试/临时 Agent。',async()=>{
   const r=await api().delete_agent(id);

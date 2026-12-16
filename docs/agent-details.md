@@ -100,8 +100,16 @@ binding is the only auth; `agent_me` shows yours.
   carry control-state headers; never use them to circumvent
   the pause (e.g. launching GUI via exec).
 
+**PC exchange (create on onboarding)**: under the PC `exchange_dir`, create
+your own folder `exchange/<your agent id>/` with
+`build/ deploy/ transfer/ tmp/ agentkit/`: `build/` for build output,
+`deploy/` for deploy scripts and logs, `transfer/` for files to/from the PC,
+`tmp/` for scratch (clean up after), `agentkit/` for your copy of the kit.
+Collaboration files go in `exchange/shared/`, labelled for whom. Keep your
+files in your own folder; do not touch other agents' folders.
+
 **Mailbox patrol (required after onboarding)**: check the mailbox with a
-**scheduled task every 10 minutes** on your platform. Each run: if the PC is online,
+**scheduled task every 10 minutes** on your platform, plus a **lightweight script probe every 5 minutes** (checks only snapshot mailbox_unread and wakes you when there is unread mail). Each run: if the PC is online,
 `receive` unread mail, ack it read, and reply as needed
 (收到/接受/完成/卡住); if the PC is offline or there is no unread mail,
 stay silent. Also check the mailbox once after finishing any task.

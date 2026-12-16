@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.10 - 2026-12-16
+
+- 时间线可按 Agent、操作类型筛选，和状态筛选（全部/失败/待核对/待批准）组合使用。
+- 详细设置可导入 Agent 的 SSH 公钥（粘贴、校验、确认后写入 administrators_authorized_keys），可查看和移除已导入的钥匙；只在面板操作。
+- 接入包信箱巡查：每 10 分钟定时任务 + 每 5 分钟轻量脚本探活，两层一起设。
+
 ## 0.11.9 - 2026-12-16
 
 - Panel: pending device approval shows 新建 Agent and 绑定已有 Agent as two equal options, no hidden create fold.
