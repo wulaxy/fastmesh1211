@@ -1369,6 +1369,47 @@ details.fold[open]>summary:before{content:"⌄ "}
 .mail .foot{color:var(--faint);font-size:12px;margin-top:4px}
 .unread-dot{width:8px;height:8px;border-radius:50%;background:var(--blue);
  flex-shrink:0;margin-top:6px}
+/* mailbox: chat layout — toolbar pinned top, list scrolls alone,
+   compose pinned bottom, always reachable without scrolling */
+#page-mailbox.active{display:flex;flex-direction:column;
+ height:calc(100vh - 68px)}
+#page-mailbox h1{margin-bottom:14px}
+.mail-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+ padding-bottom:12px;border-bottom:1px solid var(--line)}
+.mail-tools .spacer{flex:1}
+.mail-search{border:1px solid #cbd5e1;border-radius:9px;padding:7px 12px;
+ font:inherit;font-size:13px;color:var(--ink);background:#fff;outline:none;
+ width:170px}
+.mail-search:focus{border-color:var(--blue);box-shadow:0 0 0 3px #dbeafe}
+.mail-count{color:var(--faint);font-size:12.5px;white-space:nowrap}
+#mail-list{flex:1;min-height:0;overflow-y:auto;padding-right:6px}
+.compose{display:flex;gap:8px;align-items:flex-end;padding-top:14px;
+ border-top:1px solid var(--line)}
+.compose select{border:1px solid #cbd5e1;border-radius:9px;padding:9px 10px;
+ font:inherit;font-size:13px;color:var(--ink);background:#fff;outline:none;
+ max-width:170px}
+.compose select:focus{border-color:var(--blue);
+ box-shadow:0 0 0 3px #dbeafe}
+.compose textarea{flex:1;min-width:0;border:1px solid #cbd5e1;
+ border-radius:9px;padding:9px 12px;font:inherit;color:var(--ink);
+ background:#fff;outline:none;resize:none;line-height:1.5;
+ max-height:120px;overflow-y:auto}
+.compose textarea:focus{border-color:var(--blue);
+ box-shadow:0 0 0 3px #dbeafe}
+.compose .send-hint{color:var(--faint);font-size:11.5px;
+ padding:6px 2px 0;text-align:right}
+/* timeline: filter bar stays while the long list scrolls */
+#page-timeline .sect-head{position:sticky;top:-34px;z-index:5;
+ background:#fbfcfe;padding:10px 0 8px}
+/* logs: fill the window, buttons stay in reach */
+#page-logs.active{display:flex;flex-direction:column;
+ height:calc(100vh - 68px)}
+#page-logs h1{margin-bottom:16px}
+#page-logs div.log{flex:1;min-height:0;height:auto}
+#page-logs .btns{margin-top:14px}
+/* settings: save sits right under the fields it saves */
+.save-bar{padding:14px 0 2px;display:flex;justify-content:flex-end;
+ border-top:1px solid var(--line)}
 /* logs: same blue-white surface as the rest of the panel */
 .logbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
 .logbar input,.logbar select{border:1px solid #cbd5e1;border-radius:9px;
@@ -1481,14 +1522,14 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div id="device-list"></div>
   </div>
   <div class="sect">
-   <div class="sect-head"><h2>已登记 Agent</h2>
-    <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
-   <div id="agent-list"><div class="empty">加载中…</div></div>
-  </div>
-  <div class="sect">
    <div class="sect-head"><h2>接入新 Agent</h2>
     <button class="btn ghost small" onclick="exportKit()">__ICON_folder__导出接入包到桌面</button></div>
    <div class="agent-line2">新 Agent 先进同一个内网、主动申请绑定，你在这里批准。</div>
+  </div>
+  <div class="sect">
+   <div class="sect-head"><h2>已登记 Agent</h2>
+    <button class="btn ghost small" onclick="loadAgents()">刷新</button></div>
+   <div id="agent-list"><div class="empty">加载中…</div></div>
   </div>
  </section>
  <section class="page" id="page-timeline">
@@ -1509,28 +1550,28 @@ div.log .empty{color:var(--faint);padding:8px 6px}
  </section>
  <section class="page" id="page-mailbox">
   <h1>信箱</h1>
-  <div class="sect">
-   <div class="sect-head"><h2>留言</h2>
-    <span>
-     <button class="btn ghost small" id="mail-filter-all"
-      onclick="setMailFilter('all')">全部</button>
-     <button class="btn ghost small" id="mail-filter-unread"
-      onclick="setMailFilter('unread')">未读</button>
-     <button class="btn ghost small"
-      onclick="exportMailboxMd()">导出</button>
-     <button class="btn ghost small" onclick="loadMailbox()">刷新</button>
-    </span></div>
-   <p class="hint" id="mail-count"></p>
-   <div id="mail-list"><div class="empty">加载中…</div></div>
+  <div class="mail-tools">
+   <div class="seg" id="mail-filter">
+    <button data-f="all" class="active" onclick="setMailFilter('all')">全部</button>
+    <button data-f="unread" onclick="setMailFilter('unread')">未读</button>
+   </div>
+   <input class="mail-search" id="mail-q" placeholder="搜索留言"
+    oninput="renderMailbox(mailCache)">
+   <span class="mail-count" id="mail-count"></span>
+   <span class="spacer"></span>
+   <button class="btn ghost small" onclick="exportMailboxMd()">导出</button>
+   <button class="btn ghost small" onclick="loadMailbox()">刷新</button>
   </div>
-  <div class="sect"><h2>发一条</h2>
-   <div class="field"><label for="mail-to">发给</label>
-    <select id="mail-to" class="text-input" style="max-width:260px"></select></div>
-   <div class="field"><label for="mail-body">内容</label>
-    <div style="display:flex;gap:8px">
-     <input id="mail-body" class="text-input" style="flex:1"
-      placeholder="写点什么…">
-     <button class="btn primary" onclick="ownerSendMail()">发送</button></div></div>
+  <div id="mail-list"><div class="empty">加载中…</div></div>
+  <div>
+   <div class="compose">
+    <select id="mail-to" aria-label="发给"></select>
+    <textarea id="mail-body" rows="1" placeholder="写点什么…"
+     oninput="growCompose(this)"
+     onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();ownerSendMail();}"></textarea>
+    <button class="btn primary" onclick="ownerSendMail()">发送</button>
+   </div>
+   <div class="send-hint">Enter 发送 · Shift+Enter 换行</div>
   </div>
  </section>
  <section class="page" id="page-listeners">
@@ -1574,7 +1615,7 @@ div.log .empty{color:var(--faint);padding:8px 6px}
    <div class="field"><label for="ips">允许访问的 IP</label>
     <div class="sub">一行一个，本机建议保留</div>
     <textarea id="ips" class="text-input" spellcheck="false"></textarea></div>
-   <div class="btns" style="justify-content:flex-end">
+   <div class="save-bar">
     <button class="btn primary" onclick="saveNetwork()">保存网络设置</button></div>
   </div>
   <div class="sect"><h2>关于</h2>
@@ -2052,56 +2093,73 @@ const DELEG_STATE={offered:'委派等待接受',accepted:'委派已接受',
  declined:'委派已拒绝',done:'委派已完成',completed:'委派已完成'};
 let mailFilter='all',mailCache=null;
 function setMailFilter(f){mailFilter=f;
+ document.querySelectorAll('#mail-filter button').forEach(b=>
+  b.classList.toggle('active',b.dataset.f===f));
  if(mailCache)renderMailbox(mailCache);}
 async function exportMailboxMd(){
  const r=await api().export_mailbox_md();
  if(r.ok)toast('已导出 '+r.count+' 条到 '+r.path);
  else if(!r.cancelled)toast('导出失败：'+(r.error||''),true);}
 async function loadMailbox(){
- try{renderMailbox(await api().get_mailbox());}catch(e){}}
-function renderMailbox(r){
- mailCache=r;
- const all=r.messages||[];
- const unreadN=all.filter(m=>m.status==='open'&&
-  !Object.keys(m.read_by||{}).length).length;
- const cnt=document.getElementById('mail-count');
- if(cnt)cnt.textContent='共 '+all.length+' 条 · 未读 '+unreadN+' 条';
- for(const f of ['all','unread']){
-  const b=document.getElementById('mail-filter-'+f);
-  if(b)b.classList.toggle('primary',mailFilter===f);}
- r={...r,messages:mailFilter==='unread'
-  ?all.filter(m=>m.status==='open'&&
-    !Object.keys(m.read_by||{}).length):all};
+ try{renderMailbox(await api().get_mailbox(),true);}catch(e){}}
+function growCompose(t){t.style.height='auto';
+ t.style.height=Math.min(t.scrollHeight,120)+'px';}
+function replyMail(id,name){
  const sel=document.getElementById('mail-to');
- if(sel&&r.agents)sel.innerHTML=r.agents.map(a=>
-  '<option value="'+esc(a.agent_id)+'">'+esc(a.display_name)+'</option>').join('')
-  +'<option value="all">全部 Agent</option>';
+ if(sel&&[...sel.options].some(o=>o.value===id))sel.value=id;
+ const box=document.getElementById('mail-body');
+ box.placeholder='回复 '+name+'…';box.focus();}
+function renderMailbox(r,scrollBottom){
+ if(!r)return;
+ mailCache=r;
+ const all=[...(r.messages||[])].reverse(); /* 旧→新，像聊天 */
+ const isUnread=m=>m.status==='open'&&
+  !Object.keys(m.read_by||{}).length;
+ const unreadN=all.filter(isUnread).length;
+ const cnt=document.getElementById('mail-count');
+ if(cnt)cnt.textContent=unreadN?unreadN+' 条未读':'共 '+all.length+' 条';
+ const q=(document.getElementById('mail-q')?.value||'').trim().toLowerCase();
+ let msgs=mailFilter==='unread'?all.filter(isUnread):all;
+ if(q)msgs=msgs.filter(m=>((m.body||'')+' '+(m.from_display_name||'')+
+  ' '+(m.to_display_name||'')).toLowerCase().includes(q));
+ const sel=document.getElementById('mail-to');
+ if(sel&&r.agents){const cur=sel.value;
+  sel.innerHTML=r.agents.map(a=>
+   '<option value="'+esc(a.agent_id)+'">'+esc(a.display_name)+'</option>').join('')
+   +'<option value="all">全部 Agent</option>';
+  if(cur&&[...sel.options].some(o=>o.value===cur))sel.value=cur;}
  const el=document.getElementById('mail-list');
  if(!el)return;
- el.innerHTML=(r.messages||[]).length?r.messages.map(m=>{
-  const unread=m.status==='open'&&!Object.keys(m.read_by||{}).length;
-  const deleg=m.delegation?' · '+(DELEG_STATE[m.delegation.state]||'委派'):'';
-  const btn=m.status!=='resolved'
-   ?' <button class="btn ghost small" onclick="resolveMail(\''+m.id+'\')">标已解决</button>':'';
+ const nearBottom=el.scrollHeight-el.scrollTop-el.clientHeight<80;
+ el.innerHTML=msgs.length?msgs.map(m=>{
+  const unread=isUnread(m);
+  const deleg=m.delegation?(DELEG_STATE[m.delegation.state]||'委派'):'';
+  const acts=(m.from_agent_id!=='owner'
+   ?'<button class="btn ghost small" onclick="replyMail(\''+
+     esc(m.from_agent_id)+'\',\''+esc(m.from_display_name)+'\')">回复</button>':'')
+   +(m.status!=='resolved'
+   ?'<button class="btn ghost small" onclick="resolveMail(\''+m.id+'\')">标已解决</button>':'');
   return '<div class="mail">'+(unread?'<span class="unread-dot"></span>':'')+
-   '<time>'+esc(fmtTime(m.created_at))+'</time><div class="grow">'+
+   '<div class="grow">'+
    '<div class="head">'+esc(m.from_display_name)+' → '+esc(m.to_display_name)+
    '<span class="chip">'+esc(MAIL_TYPE[m.type]||'留言')+'</span>'+
    '<span class="chip '+(unread?'blue':m.status==='resolved'?'ok':'')+'">'+
-   esc(MAIL_STATUS[m.status]||m.status)+'</span></div>'+
+   esc(MAIL_STATUS[m.status]||m.status)+'</span>'+
+   '<time>'+esc(fmtTime(m.created_at))+'</time></div>'+
    '<div class="body">'+esc(m.body)+'</div>'+
    '<div class="foot">'+(m.redacted?'含疑似密钥，已打码 · ':'')+
-   esc(deleg.replace(/^ · /,''))+btn+'</div></div></div>';
- }).join(''):'<div class="empty">'+(mailFilter==='unread'
-  ?'没有未读'
-  :'还没有留言')+'</div>';}
+   esc(deleg)+acts+'</div></div></div>';
+ }).join(''):'<div class="empty">'+(q?'没找到'
+  :mailFilter==='unread'?'没有未读':'还没有留言')+'</div>';
+ if(scrollBottom||nearBottom)el.scrollTop=el.scrollHeight;}
 async function ownerSendMail(){
  const to=document.getElementById('mail-to').value;
- const body=document.getElementById('mail-body').value.trim();
- if(!body){toast('先写内容',true);return;}
+ const box=document.getElementById('mail-body');
+ const body=box.value.trim();
+ if(!body){toast('先写内容',true);box.focus();return;}
  const r=await api().owner_send_mail(to,body,'note');
- if(r.ok){document.getElementById('mail-body').value='';
-  renderMailbox(r);loadOverview();toast('已发送');}
+ if(r.ok){box.value='';growCompose(box);box.placeholder='写点什么…';
+  renderMailbox(r,true);loadOverview();toast('已发送');box.focus();}
  else toast('发送失败：'+(r.error||''),true);}
 async function resolveMail(id){
  const r=await api().resolve_mail(id);
