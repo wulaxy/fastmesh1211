@@ -65,28 +65,47 @@ class EventBus:
         self._cond = threading.Condition(self._lock)
         self._next_id = 1
         self._loaded = False
+        self._file_stamp = None
 
     # -- persistence -------------------------------------------------
+    def _stamp(self):
+        try:
+            st = events_path(self.data_dir).stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
     def _ensure_loaded(self) -> None:
-        if self._loaded:
+        # Panel-side deletes rewrite the file from another process;
+        # reload the ring when the file changed under us so deleted
+        # events never resurrect on the next rotation rewrite.
+        if self._loaded and self._stamp() == self._file_stamp:
             return
+        reloading = self._loaded
         self._loaded = True
         path = events_path(self.data_dir)
         if not path.is_file():
+            if reloading:
+                self._events.clear()
+            self._file_stamp = None
             return
         try:
             lines = path.read_text(encoding="utf-8",
                                    errors="replace").splitlines()
         except OSError:
             return
+        if reloading:
+            self._events.clear()
         for line in lines[-self._events.maxlen:]:
             try:
                 event = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(event, dict) and isinstance(event.get("id"), int):
+            if isinstance(event, dict) and isinstance(
+                    event.get("id"), int):
                 self._events.append(event)
                 self._next_id = max(self._next_id, event["id"] + 1)
+        self._file_stamp = self._stamp()
 
     def _append_file(self, event: dict) -> None:
         path = events_path(self.data_dir)
@@ -101,6 +120,7 @@ class EventBus:
                     for item in self._events:
                         fh.write(json.dumps(item, ensure_ascii=False) + "\n")
                 tmp.replace(path)
+            self._file_stamp = self._stamp()
         except OSError:
             logger.exception("events: failed to persist event")
 
@@ -261,6 +281,46 @@ def read_recent(data_dir: Path | None = None, limit: int = 30) -> list[dict]:
             if len(out) >= limit:
                 break
     return out
+
+
+def delete_events(data_dir: Path | None = None, event_ids=None,
+                  clear_all: bool = False) -> int:
+    """Owner-panel delete: rewrite events.jsonl without the given
+    ids (or empty it). The service bus notices the file change and
+    reloads, so deleted events stay deleted. Returns count."""
+    path = events_path(data_dir)
+    if not path.is_file():
+        return 0
+    wanted = None if clear_all else {
+        int(i) for i in (event_ids or [])
+        if str(i).lstrip("-").isdigit()}
+    if wanted is not None and not wanted:
+        return 0
+    try:
+        lines = path.read_text(encoding="utf-8",
+                               errors="replace").splitlines()
+    except OSError:
+        return 0
+    kept, deleted = [], 0
+    for line in lines:
+        if clear_all:
+            deleted += 1
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            kept.append(line)
+            continue
+        if isinstance(event, dict) and event.get("id") in wanted:
+            deleted += 1
+        else:
+            kept.append(line)
+    if deleted:
+        tmp = path.with_suffix(".jsonl.tmp")
+        tmp.write_text("".join(l + "\n" for l in kept),
+                       encoding="utf-8")
+        tmp.replace(path)
+    return deleted
 
 
 # -- ingest rate limiting --------------------------------------------

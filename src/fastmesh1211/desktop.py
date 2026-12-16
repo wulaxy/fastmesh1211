@@ -85,8 +85,9 @@ def dedupe_events(rows: list[dict]) -> list[dict]:
         if out and out[-1]["label"] == row["label"] \
                 and out[-1]["folder"] == row["folder"]:
             out[-1]["count"] = out[-1].get("count", 1) + 1
+            out[-1]["ids"].append(row.get("id"))
         else:
-            out.append({**row, "count": 1})
+            out.append({**row, "count": 1, "ids": [row.get("id")]})
     return out
 def reconcile_reason_human(op: dict) -> str:
     """Why this operation needs a human look, in owner words."""
@@ -778,6 +779,39 @@ class PanelApi:
         result = store.delete_operations_before(time.time() - age)
         return {"ok": True, **result, **self.get_timeline(100)}
 
+    def delete_timeline(self, operation_ids=None,
+                        clear_all: bool = False) -> dict:
+        """Owner-panel only: delete selected timeline records
+        (or all). Running/pending-reconciliation are kept."""
+        from .protocol import ProtocolStore
+        store = ProtocolStore(data_dir=settings.data_dir,
+                              restart_honesty=False)
+        result = store.delete_operations(
+            list(operation_ids or []), clear_all=bool(clear_all))
+        return {"ok": True, **result, **self.get_timeline(100)}
+
+    def delete_mail(self, message_ids) -> dict:
+        """Owner-panel only: delete mailbox messages by id."""
+        from .mailbox import MailboxStore
+        store = MailboxStore(data_dir=settings.data_dir)
+        deleted = store.delete_messages(list(message_ids or []))
+        return {"ok": True, "deleted": deleted,
+                **self.get_mailbox()}
+
+    def delete_events(self, event_ids=None,
+                      clear_all: bool = False) -> dict:
+        """Owner-panel only: delete listener events."""
+        from . import events
+        deleted = events.delete_events(
+            settings.data_dir, list(event_ids or []),
+            clear_all=bool(clear_all))
+        return {"ok": True, "deleted": deleted,
+                **self.get_listeners()}
+
+    def clear_logs(self) -> dict:
+        """Owner-panel only: clear log files."""
+        return control.clear_logs(settings)
+
     def set_auto_update(self, enabled: bool) -> dict:
         settings.auto_update_check = bool(enabled)
         control.save_config(settings,
@@ -1463,8 +1497,20 @@ details.fold[open]>summary:before{content:"⌄ "}
 .mail .grow{flex:1;min-width:0}
 .mail .head{font-weight:600;display:flex;gap:8px;align-items:center;
  flex-wrap:wrap}
-.mail .body{color:var(--body);line-height:1.6;margin-top:3px;
- word-break:break-word;white-space:pre-wrap}
+.mail{cursor:pointer}
+.mail .body{color:var(--muted);line-height:1.55;margin-top:3px;
+ word-break:break-word;white-space:pre-wrap;display:-webkit-box;
+ -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.row-check{width:16px;height:16px;accent-color:var(--blue);
+ flex-shrink:0;cursor:pointer}
+.tl-main .row-check{align-self:center}
+.ev .ev-del{margin-left:auto}
+.mail-detail-body{white-space:pre-wrap;word-break:break-word;
+ line-height:1.7;color:var(--body);max-height:46vh;overflow-y:auto;
+ text-align:left}
+.about-p{color:var(--body);line-height:1.75;font-size:13.5px;
+ margin:8px 0}
+.about-p b{color:var(--ink)}
 .mail .foot{color:var(--faint);font-size:12px;margin-top:4px}
 .unread-dot{width:8px;height:8px;border-radius:50%;background:var(--blue);
  flex-shrink:0;margin-top:6px}
@@ -1499,7 +1545,12 @@ details.fold[open]>summary:before{content:"⌄ "}
  padding:6px 2px 0;text-align:right}
 /* timeline: filter bar stays while the long list scrolls */
 #page-timeline .sect-head{position:sticky;top:-34px;z-index:5;
- background:#fbfcfe;padding:10px 0 8px}
+ background:#fbfcfe;padding:10px 0 8px;flex-wrap:wrap;gap:8px 12px}
+#page-timeline .seg button{white-space:nowrap}
+.tl,.mail,.ev{border-radius:8px}
+.tl:hover,.mail:hover,.ev:hover{background:#f1f6fd}
+.btn:focus-visible,.seg button:focus-visible{outline:2px solid #93c5fd;
+ outline-offset:1px}
 /* logs: fill the window, buttons stay in reach */
 #page-logs.active{display:flex;flex-direction:column;
  height:calc(100vh - 68px)}
@@ -1544,9 +1595,10 @@ div.log .empty{color:var(--faint);padding:8px 6px}
  max-width:80vw;text-align:center}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 #toast.error{background:#b91c1c}
-#modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;
+#modal,.modal-wrap{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;
  align-items:center;justify-content:center;z-index:60}
 #modal.show{display:flex}
+.modal-wrap{align-items:center;justify-content:center;z-index:60}
 .dialog{background:#fff;border-radius:14px;padding:24px;width:380px;
  max-width:92vw;box-shadow:0 12px 40px rgba(15,23,42,.25)}
 .dialog h2{font-size:16px;margin-bottom:10px}
@@ -1644,6 +1696,10 @@ div.log .empty{color:var(--faint);padding:8px 6px}
      <button data-f="approve" onclick="setTlFilter('approve')">待批准</button>
     </div>
     <span class="row-side">
+     <button class="btn ghost small" onclick="tlSelectAll()">全选</button>
+     <button class="btn ghost small" id="tl-del-sel" disabled
+      onclick="deleteTlSelected()">删除选中</button>
+     <button class="btn ghost small" onclick="clearTimeline()">清空全部</button>
      <select id="tl-clean-age" aria-label="删除多久以前的记录">
       <option value="3600">1 小时前</option>
       <option value="86400" selected>24 小时前</option>
@@ -1670,6 +1726,8 @@ div.log .empty{color:var(--faint);padding:8px 6px}
     oninput="renderMailbox(mailCache)">
    <span class="mail-count" id="mail-count"></span>
    <span class="spacer"></span>
+   <button class="btn ghost small" id="mail-del-sel" disabled
+    onclick="deleteMailSelected()">删除选中</button>
    <button class="btn ghost small" onclick="exportMailboxMd()">导出</button>
    <button class="btn ghost small" onclick="loadMailbox()">刷新</button>
   </div>
@@ -1689,7 +1747,8 @@ div.log .empty{color:var(--faint);padding:8px 6px}
   <h1>监听</h1>
   <div class="sect">
    <div class="sect-head"><h2>最近事件</h2>
-    <span class="state">自动更新</span></div>
+    <span class="row-side"><span class="state">自动更新</span>
+    <button class="btn ghost small" onclick="clearEvents()">清空</button></span></div>
    <div id="event-list"><div class="empty">还没有事件</div></div>
   </div>
   <div class="sect"><div class="sect-head"><h2>软件</h2></div>
@@ -1756,21 +1815,37 @@ div.log .empty{color:var(--faint);padding:8px 6px}
   <div class="btns">
    <button class="btn" onclick="loadLog()">__ICON_refresh__刷新</button>
    <button class="btn" onclick="api().open_log_dir()">__ICON_folder__打开目录</button>
+   <button class="btn ghost" onclick="clearLogs()">清空日志</button>
   </div>
  </section>
  <section class="page" id="page-about">
   <h1>关于</h1>
   <div class="sect">
-   <div class="row"><div class="row-main"><div class="label">FastMesh <span id="about-ver" style="color:var(--muted);font-weight:500">版本 —</span></div></div>
+   <div class="row"><div class="row-main"><div class="label">FastMesh <span id="about-ver" style="color:var(--muted);font-weight:500">版本 —</span></div>
+    <div class="sub">让 Agent 通过内网使用这台 Windows 电脑</div></div>
     <div class="row-side"><span class="state" id="about-upd-state"></span>
      <button class="btn small" id="about-check"
       onclick="checkUpdate(true)">__ICON_refresh__检查更新</button></div></div>
+   <div class="row"><div class="row-main"><div class="label">作者</div>
+    <div class="sub">laxy、Muse（Muse）</div></div></div>
+   <div class="row"><div class="row-main"><div class="label">许可证</div>
+    <div class="sub">MIT</div></div></div>
    <button class="link" onclick="api().open_url('repo')">GitHub 仓库__ICON_external__</button>
    <button class="link" onclick="api().open_url('docs')">API 文档__ICON_external__</button>
-   <p class="hint">MIT · © wulaxy</p>
   </div>
  </section>
 </div></main>
+<div id="mail-detail" class="modal-wrap" style="display:none" onclick="if(event.target===this)closeMailDetail()">
+ <div class="dialog" style="max-width:560px;width:92%">
+  <h2 id="md-title"></h2>
+  <p class="hint" id="md-meta"></p>
+  <div class="mail-detail-body" id="md-body"></div>
+  <div class="btns" style="margin-top:16px">
+   <button class="btn ghost" id="md-delete">删除</button>
+   <span style="flex:1"></span>
+   <button class="btn" id="md-reply">回复</button>
+   <button class="btn primary" onclick="closeMailDetail()">关闭</button>
+  </div></div></div>
 <div id="toast"></div>
 <div id="modal"><div class="dialog"><h2 id="m-title"></h2><p id="m-text"></p>
  <div class="btns"><button class="btn" id="m-cancel" onclick="closeModal()">取消</button>
@@ -1808,12 +1883,30 @@ function agoText(sec){
  if(sec<86400)return Math.floor(sec/3600)+' 小时前';
  return Math.floor(sec/86400)+' 天前';}
 /* ---------- events (humanized server-side) ---------- */
-function evRow(e){
+function evRow(e,deletable){
+ const ids=(e.ids||[e.id]).filter(x=>x!=null);
  return '<div class="ev"><time>'+esc(fmtTime(e.ts))+'</time>'+
   '<span class="etype">'+esc(e.label||'有新事件')+
   (e.count>1?' ×'+e.count:'')+'</span>'+
-  '<span class="efolder">'+esc(e.folder||'')+'</span></div>';
+  '<span class="efolder">'+esc(e.folder||'')+'</span>'+
+  (deletable&&ids.length
+   ?'<button class="btn ghost small ev-del" onclick="deleteEvents(['+
+     ids.join(',')+'])">删除</button>':'')+'</div>';
 }
+function deleteEvents(ids){
+ ask('删除事件','删掉这 '+ids.length+' 条事件记录？删了找不回来。',
+  async()=>{
+   const r=await api().delete_events(ids,false);
+   if(r.ok){renderListeners(r);loadHomeEvents();
+    toast('已删 '+r.deleted+' 条');}
+   else toast('删除失败'+(r.error?'：'+r.error:''),true);});}
+function clearEvents(){
+ ask('清空最近事件','删掉全部事件记录？删了找不回来，监听本身不受影响。',
+  async()=>{
+   const r=await api().delete_events([],true);
+   if(r.ok){renderListeners(r);loadHomeEvents();
+    toast('已删 '+r.deleted+' 条');}
+   else toast('删除失败'+(r.error?'：'+r.error:''),true);});}
 async function loadHomeEvents(){
  try{
   const r=await api().get_recent_events(5);
@@ -1842,7 +1935,7 @@ function renderListeners(r){
    ' onchange="setListener(this)"><i></i></label></div></div>';
  }).join('')||'<div class="empty">暂无适配器</div>';
  const ev=document.getElementById('event-list');
- ev.innerHTML=r.events.length?r.events.map(evRow).join('')
+ ev.innerHTML=r.events.length?r.events.map(e=>evRow(e,true)).join('')
    :'<div class="empty">还没有事件</div>';
 }
 async function loadListeners(){
@@ -1953,8 +2046,10 @@ function tlRow(e){
    violated:'不符',unknown:'未知',not_requested:'未验证',
    insufficient:'未确认'}[e.evidence.effect_status]||
    e.evidence.effect_status));
- return '<div class="tl"><div class="tl-main"><time>'+
-  esc(fmtTime(e.started_at))+'</time><span class="who">'+
+ return '<div class="tl"><div class="tl-main">'+
+  '<input type="checkbox" class="row-check tl-check" value="'+
+  esc(e.id)+'" onchange="tlSelChanged()" aria-label="选中这条">'+
+  '<time>'+esc(fmtTime(e.started_at))+'</time><span class="who">'+
   esc(e.owner_display_name||'')+'</span>'+
   (e.is_subagent?'<span class="chip blue">子代理操作中</span>':'')+
   '<span class="what">· '+
@@ -2010,14 +2105,46 @@ function renderTimeline(r){
   if(f.row)return tlRow(f.row);
   const first=f.shots[0];
   if(f.shots.length===1)return tlRow(first);
-  return '<div class="tl"><div class="tl-main"><time>'+
-   esc(fmtTime(first.started_at))+'</time><span class="who">'+
+  return '<div class="tl"><div class="tl-main">'+
+   '<input type="checkbox" class="row-check tl-check" value="'+
+   f.shots.map(x=>esc(x.id)).join(',')+
+   '" onchange="tlSelChanged()" aria-label="选中这一组">'+
+   '<time>'+esc(fmtTime(first.started_at))+'</time><span class="who">'+
    esc(first.owner_display_name||'')+'</span><span class="what">· 截图 ×'+
    f.shots.length+'</span><span class="chip">已折叠</span></div>'+
    '<details><summary>展开每一次</summary>'+
    f.shots.map(tlRow).join('')+'</details></div>';
  }).join('');
 }
+function tlCheckedIds(){
+ const ids=[];
+ document.querySelectorAll('.tl-check:checked').forEach(c=>
+  c.value.split(',').forEach(id=>{if(id)ids.push(id);}));
+ return ids;}
+function tlSelChanged(){
+ const n=tlCheckedIds().length;
+ const b=document.getElementById('tl-del-sel');
+ if(b){b.disabled=!n;b.textContent=n?'删除选中（'+n+'）':'删除选中';}}
+function tlSelectAll(){
+ const boxes=[...document.querySelectorAll('.tl-check')];
+ const all=boxes.length&&boxes.every(c=>c.checked);
+ boxes.forEach(c=>c.checked=!all);tlSelChanged();}
+function deleteTlSelected(){
+ const ids=tlCheckedIds();if(!ids.length)return;
+ ask('删除选中记录','删掉选中的 '+ids.length+
+  ' 条时间线记录？进行中和待核对的不会删。删了找不回来。',
+  async()=>{
+   const r=await api().delete_timeline(ids,false);
+   if(r.ok){renderTimeline(r);loadOverview();tlSelChanged();
+    toast('已删 '+r.deleted+' 条'+(r.skipped?'，保留 '+r.skipped+' 条待核对/进行中':''));}
+   else toast('删除失败'+(r.error?'：'+r.error:''),true);});}
+function clearTimeline(){
+ ask('清空时间线','删掉全部时间线记录？进行中和待核对的不会删。删了找不回来。',
+  async()=>{
+   const r=await api().delete_timeline([],true);
+   if(r.ok){renderTimeline(r);loadOverview();tlSelChanged();
+    toast('已删 '+r.deleted+' 条'+(r.skipped?'，保留 '+r.skipped+' 条待核对/进行中':''));}
+   else toast('删除失败'+(r.error?'：'+r.error:''),true);});}
 function setTlFilter(f){
  tlFilter=f;
  document.querySelectorAll('#tl-filter button').forEach(b=>
@@ -2284,11 +2411,15 @@ function renderMailbox(r,scrollBottom){
   const unread=isUnread(m);
   const deleg=m.delegation?(DELEG_STATE[m.delegation.state]||'委派'):'';
   const acts=(m.from_agent_id!=='owner'
-   ?'<button class="btn ghost small" onclick="replyMail(\''+
+   ?'<button class="btn ghost small" onclick="event.stopPropagation();replyMail(\''+
      esc(m.from_agent_id)+'\',\''+esc(m.from_display_name)+'\')">回复</button>':'')
    +(m.status!=='resolved'
-   ?'<button class="btn ghost small" onclick="resolveMail(\''+m.id+'\')">标已解决</button>':'');
-  return '<div class="mail">'+(unread?'<span class="unread-dot"></span>':'')+
+   ?'<button class="btn ghost small" onclick="event.stopPropagation();resolveMail(\''+m.id+'\')">标已解决</button>':'')
+   +'<button class="btn ghost small" onclick="event.stopPropagation();deleteMail([\''+m.id+'\'])">删除</button>';
+  return '<div class="mail" onclick="openMailDetail(\''+m.id+'\')">'+
+   '<input type="checkbox" class="row-check mail-check" value="'+esc(m.id)+
+   '" onclick="event.stopPropagation()" onchange="mailSelChanged()" aria-label="选中这条">'+
+   (unread?'<span class="unread-dot"></span>':'')+
    '<div class="grow">'+
    '<div class="head">'+esc(m.from_display_name)+' → '+esc(m.to_display_name)+
    '<span class="chip">'+esc(MAIL_TYPE[m.type]||'留言')+'</span>'+
@@ -2313,6 +2444,45 @@ async function ownerSendMail(){
 async function resolveMail(id){
  const r=await api().resolve_mail(id);
  if(r.ok){renderMailbox(r);loadOverview();}}
+let mailDetailId=null;
+function mailSelChanged(){
+ const n=document.querySelectorAll('.mail-check:checked').length;
+ const b=document.getElementById('mail-del-sel');
+ if(b){b.disabled=!n;b.textContent=n?'删除选中（'+n+'）':'删除选中';}}
+function deleteMail(ids){
+ if(!ids.length)return;
+ ask('删除留言','删掉这 '+ids.length+' 条留言？删了找不回来，Agent 那边也看不到了。',
+  async()=>{
+   const r=await api().delete_mail(ids);
+   if(r.ok){closeMailDetail();renderMailbox(r);loadOverview();
+    mailSelChanged();toast('已删 '+r.deleted+' 条');}
+   else toast('删除失败'+(r.error?'：'+r.error:''),true);});}
+function deleteMailSelected(){
+ deleteMail([...document.querySelectorAll('.mail-check:checked')]
+  .map(c=>c.value));}
+function openMailDetail(id){
+ const m=((mailCache&&mailCache.messages)||[]).find(x=>x.id===id);
+ if(!m)return;
+ mailDetailId=id;
+ document.getElementById('md-title').textContent=
+  m.from_display_name+' → '+m.to_display_name;
+ document.getElementById('md-meta').textContent=
+  (MAIL_TYPE[m.type]||'留言')+' · '+
+  (MAIL_STATUS[m.status]||m.status)+' · '+fmtTime(m.created_at)+
+  (m.redacted?' · 含疑似密钥，已打码':'');
+ document.getElementById('md-body').textContent=m.body||'';
+ const reply=document.getElementById('md-reply');
+ reply.style.display=m.from_agent_id==='owner'?'none':'';
+ reply.onclick=()=>{closeMailDetail();
+  replyMail(m.from_agent_id,m.from_display_name);};
+ document.getElementById('md-delete').onclick=()=>deleteMail([id]);
+ document.getElementById('mail-detail').style.display='flex';}
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape')closeMailDetail();});
+function closeMailDetail(){
+ mailDetailId=null;
+ const e=document.getElementById('mail-detail');
+ if(e)e.style.display='none';}
 /* ---------- chrome: toast/modal/state ---------- */
 let toastTimer=null;
 function toast(t,isError){const e=document.getElementById('toast');
@@ -2456,6 +2626,12 @@ function renderLog(){
  document.getElementById('log-count').textContent=
   all.length+' 行';
  e.scrollTop=e.scrollHeight;}
+function clearLogs(){
+ ask('清空日志','清掉全部日志文件？服务会继续写新日志，旧的找不回来。',
+  async()=>{
+   const r=await api().clear_logs();
+   if(r.ok){logLines=[];renderLog();toast('日志已清空');}
+   else toast('清空失败'+(r.error?'：'+r.error:''),true);});}
 async function loadLog(){const t=await api().get_log();
  logLines=t?t.split(/\r?\n/).filter(x=>x.trim()):[];renderLog();}
 /* ---------- update check ---------- */

@@ -659,6 +659,25 @@ def tail_log(settings: Settings, lines: int = 200) -> str:
     return "\n".join(text_lines[-lines:])
 
 
+def clear_logs(settings: Settings) -> dict:
+    """Owner-panel: truncate agent.log (+ rotations) and the
+    console logs. The service keeps its file handle; truncating
+    in place is safe on Windows for append-mode writers."""
+    cleared = 0
+    for name in ("agent.log", "agent.log.1", "agent.log.2",
+                 "agent.log.3", "service-console.log",
+                 "console.log", "faulthandler.log"):
+        path = settings.log_dir / name
+        try:
+            if path.is_file() and path.stat().st_size:
+                with path.open("r+b") as fh:
+                    fh.truncate(0)
+                cleared += 1
+        except OSError:
+            pass
+    return {"ok": True, "cleared": cleared}
+
+
 def icon_path() -> Path | None:
     candidates = []
     meipass = getattr(sys, "_MEIPASS", None)

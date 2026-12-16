@@ -1385,6 +1385,49 @@ class ProtocolStore:
                 self._save_locked()
             return {"deleted": deleted, "skipped": skipped}
 
+    def delete_operations(self, operation_ids=None,
+                          clear_all: bool = False) -> dict:
+        """Owner-panel cleanup by selection (or clear all).
+        Running and pending-reconciliation records are kept and
+        counted as skipped, same rule as delete_operations_before."""
+        wanted = None if clear_all else {
+            str(i) for i in (operation_ids or [])}
+        with self._lock:
+            self._ensure_loaded()
+            deleted = skipped = 0
+            deleted_ids = set()
+            for oid, op in list(self._operations.items()):
+                if wanted is not None and oid not in wanted:
+                    continue
+                if op.get("status") == "running" or (
+                        op.get("reconciliation") or {}).get(
+                        "state") == "needed":
+                    skipped += 1
+                    continue
+                del self._operations[oid]
+                deleted_ids.add(oid)
+                deleted += 1
+            for task in self._tasks.values():
+                executions = task.get("executions") or []
+                kept = []
+                for ex in executions:
+                    eid = ex.get("id")
+                    if wanted is not None and eid not in wanted:
+                        kept.append(ex)
+                        continue
+                    if ex.get("outcome") == "running" or (
+                            ex.get("reconciliation") or {}).get(
+                            "state") == "needed":
+                        kept.append(ex)
+                        continue
+                    if eid not in deleted_ids:
+                        deleted += 1  # orphan execution, no op row
+                    continue
+                task["executions"] = kept
+            if deleted:
+                self._save_locked()
+            return {"deleted": deleted, "skipped": skipped}
+
     def get_operation(self, operation_id: str) -> dict | None:
         with self._lock:
             self._ensure_loaded()

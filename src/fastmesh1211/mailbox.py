@@ -330,6 +330,21 @@ class MailboxStore:
             self._save_locked()
             return self._public(msg)
 
+    def delete_messages(self, message_ids) -> int:
+        """Owner-panel delete: drop messages by id. Returns count."""
+        wanted = {str(i) for i in (message_ids or [])}
+        if not wanted:
+            return 0
+        with self._lock:
+            self._ensure_loaded()
+            before = len(self._messages)
+            self._messages = [m for m in self._messages
+                              if str(m.get("id")) not in wanted]
+            deleted = before - len(self._messages)
+            if deleted:
+                self._save_locked()
+            return deleted
+
     def update_delegation_state(self, child_task_id: str,
                                 state: str) -> None:
         with self._lock:
