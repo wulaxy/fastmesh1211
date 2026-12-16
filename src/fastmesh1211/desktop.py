@@ -711,7 +711,7 @@ class PanelApi:
                     sk = root / "skills"
                     if sk.is_dir():
                         for f in sorted(sk.rglob("*")):
-                            if f.is_file():
+                            if f.is_file() and f.parent != sk:
                                 z.write(f, "FastMesh-AgentKit/skills/"
                                         + f.relative_to(sk).as_posix())
                         break
