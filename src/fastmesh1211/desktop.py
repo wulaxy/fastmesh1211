@@ -107,6 +107,22 @@ def reconcile_reason_human(op: dict) -> str:
     return "没法确认这步到底生效没有"
 
 
+def reconcile_check_what(op: dict) -> str:
+    """What the owner should look at, concretely."""
+    kind=str(op.get("kind") or ""); title=str(op.get("title") or "")
+    target=str(op.get("target") or "")
+    blob=kind+" "+title
+    if "exec" in blob or "命令" in blob:
+        return f"请看这条命令的结果现在对不对：{target}" if target else "请看这条命令该产生的效果现在有没有"
+    if "file" in blob or "文件" in blob or "写入" in blob or "上传" in blob:
+        return f"请看这个文件现在是不是该有的样子：{target}" if target else "请看相关文件现在是不是该有的样子"
+    if "click" in blob or "点击" in blob or "type" in blob or "输入" in blob or "gui" in blob.lower():
+        return f"请看界面现在是不是操作后的样子：{target}" if target else "请看界面现在是不是操作后的样子"
+    if target:
+        return f"请看它现在是不是该有的样子：{target}"
+    return "请看这步该产生的效果现在有没有"
+
+
 def reconcile_row(op: dict) -> dict:
     """One pending-reconciliation item as the owner reads it:
     who did what to what, when, and why it is uncertain.
@@ -121,6 +137,7 @@ def reconcile_row(op: dict) -> dict:
         "task_title": op.get("task_title") or "",
         "started_at": op.get("started_at"),
         "reason": reconcile_reason_human(op),
+        "check_what": reconcile_check_what(op),
     }
 
 
@@ -1978,11 +1995,12 @@ function renderOverview(r){
   if(o.target)lines.push('目标：'+esc(o.target));
   else lines.push('目标：旧记录没存下具体内容');
   if(o.task_title)lines.push('任务：'+esc(o.task_title));
-  lines.push(esc(o.reason||'没法确认这步到底生效没有'));
+  lines.push('为什么要核对：'+esc(o.reason||'没法确认这步到底生效没有'));
+  lines.push(esc(o.check_what||'请看这步该产生的效果现在有没有')+'。看完：效果对了点「确认生效」，不对或不用管了点「作废」。');
   lines.push('「确认生效」= 你看过现状、这步算做成了；'+
    '「作废」= 这条记录关掉、不再追究。两个都不撤销、也不重做。');
   needs.push('<div class="need">__ICON_alert__<div class="grow">'+
-   '<div class="t">待核对：'+esc(o.agent||'Agent')+' · '+esc(what)+
+   '<div class="t">需要你核对：'+esc(o.agent||'Agent')+' · '+esc(what)+
    ' <span class="state">'+esc(fmtTime(o.started_at))+'</span></div>'+
    '<div class="d">'+lines.join('<br>')+'</div></div>'+
    '<div class="row-side"><button class="btn small" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'confirm\')">确认生效</button>'+
@@ -2034,6 +2052,9 @@ function tlRow(e){
   (e.task_id||'')+'\',\''+e.id+'\',\'confirm\')">确认生效</button>'+
   ' <button class="btn ghost small" onclick="reconcileExec(\''+
   (e.task_id||'')+'\',\''+e.id+'\',\'void\')">作废</button>':'';
+ const reconLine=recon?'<div class="detail" style="margin:4px 0 0 24px">需要你核对：这步没法确认生效没有。'+
+  (e.target?'请看它现在是不是该有的样子：'+esc(e.target)+'。':'请看这步该产生的效果现在有没有。')+
+  '看完：效果对了点「确认生效」，不对或不用管了点「作废」。</div>':'';
  const detail=[];
  if(e.target)detail.push('目标：'+esc(e.target));
  if(e.summary)detail.push(esc(e.summary));
@@ -2053,7 +2074,7 @@ function tlRow(e){
   esc(e.owner_display_name||'')+'</span>'+
   (e.is_subagent?'<span class="chip blue">子代理操作中</span>':'')+
   '<span class="what">· '+
-  esc(what)+'</span><span class="chip '+rc+'">'+rt+'</span>'+btns+'</div>'+
+  esc(what)+'</span><span class="chip '+rc+'">'+rt+'</span>'+btns+'</div>'+reconLine+
   (detail.length?'<details><summary>详情</summary><div class="detail">'+
    detail.join('<br>')+'</div></details>':'')+'</div>';
 }
@@ -2063,7 +2084,7 @@ function renderTimeline(r){
  const totals=(r.stats&&r.stats.totals)||{};
  const attn=[];
  if(pending.length)attn.push('待批准 '+pending.length);
- if(totals.pending_reconciliation)attn.push('待核对 '+totals.pending_reconciliation);
+ if(totals.pending_reconciliation)attn.push('需要你核对 '+totals.pending_reconciliation+' 条（在下面逐条看现状后确认/作废）');
  document.getElementById('timeline-attention').innerHTML=attn.length
   ?'<p class="hint" style="margin:8px 0 4px;color:var(--amber);font-weight:600">'+attn.join(' · ')+'</p>':'';
  const openTasks=(r.tasks||[]).filter(t=>!['completed','cancelled','failed'].includes(t.status));
