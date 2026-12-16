@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.9 - 2026-12-16
+
+- Panel: pending device approval shows 新建 Agent and 绑定已有 Agent as two equal options, no hidden create fold.
+
 ## 0.11.8 - 2026-12-16
 
 - AgentKit: each agent creates its own exchange space mirroring the PC structure, keeps kit/skills there, updates from PC exchange.

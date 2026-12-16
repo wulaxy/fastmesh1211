@@ -1451,6 +1451,11 @@ button.btn.loading svg{display:none}
 textarea.text-input{height:88px;font-family:Consolas,monospace;font-size:13px;
  resize:vertical}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.approve-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+@media(max-width:760px){.approve-grid{grid-template-columns:1fr}}
+.approve-opt{border:1px solid var(--line);border-radius:10px;padding:14px}
+.approve-opt h3{margin:0 0 4px;font-size:15px}
+.approve-opt .sub{line-height:1.5}
 .caps{display:grid;grid-template-columns:1fr 1fr;column-gap:28px}
 .cap-row{display:flex;align-items:center;justify-content:space-between;
  gap:12px;padding:9px 2px;border-top:1px solid var(--line);
@@ -2280,23 +2285,29 @@ function deviceRow(d,i,agents){
   '<div class="agent-line2">'+esc(d.ip)+
   (d.claimed_agent_id?' · 自称 '+esc(d.claimed_agent_id):'')+
   ' · 申请 '+d.count+' 次</div>'+
-  (opts?'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">'+
-   '<select id="dev-agent-'+i+'" class="text-input" style="max-width:260px">'+opts+'</select>'+
-   '<button class="btn primary small" onclick="approveDevice('+i+')">绑定到这个 Agent</button></div>':'')+
-  '<details class="fold"><summary>新建身份并绑定</summary>'+
-  '<div class="form-grid" style="margin-top:8px">'+
+  '<div class="agent-line2" style="margin-top:8px">这台设备想接入。选一种方式批准：</div>'+
+  '<div class="approve-grid">'+
+  '<div class="approve-opt"><h3>新建 Agent</h3>'+
+  '<div class="sub">第一次接入选这个。填名字、勾好能做什么，点新建并绑定。</div>'+
+  '<div class="form-grid" style="margin-top:10px">'+
   '<div><label class="sub" style="display:block;margin-bottom:5px">ID</label>'+
   '<input id="dev-new-id-'+i+'" class="text-input" spellcheck="false" value="'+esc(d.claimed_agent_id||'')+'"></div>'+
   '<div><label class="sub" style="display:block;margin-bottom:5px">显示名</label>'+
   '<input id="dev-new-name-'+i+'" class="text-input" value="'+esc(d.device_name||'')+'"></div></div>'+
   '<div style="margin-top:12px"><label class="sub" style="display:block;margin-bottom:5px">档位</label>'+
-  '<select id="dev-new-tier-'+i+'" class="text-input" style="max-width:260px" onchange="deviceTier('+i+')">'+
+  '<select id="dev-new-tier-'+i+'" class="text-input" onchange="deviceTier('+i+')">'+
   '<option value="operate">可操作</option>'+
   '<option value="readonly">只读</option></select></div>'+
   '<div class="caps" id="dev-caps-'+i+'" style="margin-top:10px">'+
   capBoxes('devcap'+i,Object.fromEntries(Object.keys(CAP_LABELS).map(k=>[k,true])))+'</div>'+
-  '<div style="margin-top:12px"><button class="btn primary small" onclick="approveDeviceNew('+i+')">新建并绑定</button></div>'+
-  '</details></div>';}
+  '<div style="margin-top:12px"><button class="btn primary" onclick="approveDeviceNew('+i+')">新建并绑定</button></div></div>'+
+  '<div class="approve-opt"><h3>绑定已有 Agent</h3>'+
+  '<div class="sub">这台设备本来就是下面某个 Agent（换了设备、重新申请）选这个。</div>'+
+  (opts?'<div style="margin-top:10px"><label class="sub" style="display:block;margin-bottom:5px">绑定到</label>'+
+   '<select id="dev-agent-'+i+'" class="text-input">'+opts+'</select></div>'+
+   '<div style="margin-top:12px"><button class="btn primary" onclick="approveDevice('+i+')">绑定到这个 Agent</button></div>'
+   :'<div class="sub" style="margin-top:10px">还没有已有 Agent，用左边新建。</div>')+
+  '</div></div></div>';}
 function deviceTier(i){
  const tier=document.getElementById('dev-new-tier-'+i).value;
  const on=CAP_DEFAULTS[tier]||[];const caps={};

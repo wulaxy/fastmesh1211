@@ -258,8 +258,7 @@ def test_stop_service_detailed_kills_fastmesh_exe(tmp_path, monkeypatch):
                         lambda pid, started: True)
     result = control.stop_service_detailed(settings, timeout=2)
     assert result["ok"] is True
-    assert result["path"] == str(tmp_path / "exchange"
-                                 / "FastMesh-AgentKit.zip") and result["was_running"] is True
+    assert result["pid"] == 4242 and result["was_running"] is True
     assert terminated == [4242]
     assert control.read_state(settings) is None
 
