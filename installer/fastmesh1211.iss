@@ -3,7 +3,7 @@
 ; Installs per-user (no admin) as a normal desktop app: shortcuts,
 ; optional logon autostart (tray mode), clean uninstall.
 #define MyAppName "FastMesh"
-#define MyAppVersion "0.10.58"
+#define MyAppVersion "0.11.1"
 #define MyAppExeName "FastMesh.exe"
 
 [Setup]
@@ -35,14 +35,14 @@ Name: "autostart"; Description: "开机自启（登录后进入托盘并启动�
 ; path; uninstall removes both (config/data kept unless the user
 ; answers yes to the data-deletion prompt).
 Source: "..\dist\FastMesh\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\config.example.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\docs\config.example.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install-task.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall-task.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; Keep an existing config on upgrade; only create config on first install.
-Source: "..\config.example.json"; DestDir: "{app}"; DestName: "config.json"; Flags: onlyifdoesntexist
+Source: "..\docs\config.example.json"; DestDir: "{app}"; DestName: "config.json"; Flags: onlyifdoesntexist
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icon.ico"

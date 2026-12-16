@@ -221,9 +221,11 @@ def service_command(settings: Settings) -> list[str]:
     # working directory (the venv may not have the package installed).
     candidates = []
     if settings.config_path:
+        candidates.append(settings.config_path.parent / "scripts" / "app.py")
         candidates.append(settings.config_path.parent / "app.py")
+    candidates.append(Path.cwd() / "scripts" / "app.py")
     candidates.append(Path.cwd() / "app.py")
-    candidates.append(Path(__file__).resolve().parents[2] / "app.py")
+    candidates.append(Path(__file__).resolve().parents[2] / "scripts" / "app.py")
     for app_py in candidates:
         if app_py.is_file():
             exe = sys.executable

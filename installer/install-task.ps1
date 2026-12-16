@@ -3,7 +3,7 @@
 # Usage: powershell -ExecutionPolicy Bypass -File install-task.ps1 [-InstallDir <path>]
 param([string]$InstallDir = "$env:LOCALAPPDATA\Programs\FastMesh")
 $exe = Join-Path $InstallDir "FastMesh.exe"
-$appPy = Join-Path $InstallDir "app.py"
+$appPy = Join-Path $InstallDir "scripts\app.py"
 $pythonw = Join-Path $InstallDir ".venv\Scripts\pythonw.exe"
 if (Test-Path $exe) {
     $action = New-ScheduledTaskAction -Execute $exe -Argument "--tray" -WorkingDirectory $InstallDir

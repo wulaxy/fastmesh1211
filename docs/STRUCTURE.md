@@ -14,26 +14,24 @@ Agent 在别处思考，服务在这台电脑上执行（跑命令、传文件�
 
 ```
 fastmesh1211/
-├── README.md              使用者入口：定位、安全模型、安装、配置
-├── SKILL.md               给 Agent 读的技能说明（操作流程与禁区）
-├── CHANGELOG.md           每版改了什么
-├── pyproject.toml         包元数据、依赖、命令入口、pytest/ruff 配置
-├── requirements.txt       部署机用的锁定版依赖
-├── config.example.json    配置示例（真实 config 不进仓库）
-├── app.py / launcher.py   源码直跑的薄入口（转到包内实现）
-├── run.bat                Windows 双击启动
+├── README.md              使用者入口（GitHub 首页，必须在根目录）
+├── pyproject.toml         包元数据、依赖、命令入口（工具要求根目录）
+├── LICENSE / AGENTS.md    许可证识别 / Agent 工具约定（必须在根目录）
 ├── assets/                图标 icon.svg / icon.png / icon.ico
 ├── docs/
 │   ├── API.md             全部 HTTP 接口清单
 │   ├── AGENTS.md           Agent 侧接入指南（中文）
 │   ├── STRUCTURE.md       本文件
+│   ├── CHANGELOG.md       每版改了什么
+│   └── config.example.json 配置示例（真实 config 不进仓库）
 ├── examples/              Python / curl / MCP / 工具 JSON 接入示例
 ├── installer/
 │   ├── entry.py           PyInstaller 入口
 │   ├── fastmesh1211.spec  PyInstaller 打包配置（单文件 exe）
 │   ├── fastmesh1211.iss   Inno Setup 安装包脚本
 │   └── install-task.ps1 / uninstall-task.ps1   计划任务注册/注销
-├── scripts/
+├── scripts/               app.py/launcher.py/run.bat 薄入口 + requirements.txt
+├── skills/                SKILL.md 总技能 + setup/desktop/host-io 三份
 ├── src/fastmesh1211/      全部源码（见下）
 └── tests/
     ├── unit/              单元测试（pytest 默认跑这个）
@@ -111,7 +109,7 @@ clipboard）不依赖 FastAPI，可以单独测。Windows 专属代码只在调�
   托盘，后台服务常驻；托盘右键可打开窗口、启停服务、退出
   （退出才停服务，有确认）。GUI 与服务是两个进程，GUI 崩了
   服务不受影响；重复双击只唤起已有窗口。
-- **源码直跑**：venv + `python app.py`（主窗口）/ `--tray`
+- **源码直跑**：venv + `python scripts/app.py`（主窗口）/ `--tray`
   （托盘）/ `--service`（纯后台），或 `pip install .` 后
   `fastmesh1211` 命令。计划任务登录自启走 `--tray`、普通权限
   运行（不要提权：UAC 安全桌面和管理员窗口本来就该由人确认）。
@@ -123,7 +121,7 @@ clipboard）不依赖 FastAPI，可以单独测。Windows 专属代码只在调�
   靠 SHA256 校验。
 - **Agent 侧**：装 Python 客户端或 MCP 适配器，配
   `FASTMESH1211_URL` / `FASTMESH1211_AGENT_ID` 环境变量，
-  申请设备绑定、主人批准后读 `SKILL.md` 即可操作。
+  申请设备绑定、主人批准后读 `skills/SKILL.md` 即可操作。
 
 ## 构建与测试
 

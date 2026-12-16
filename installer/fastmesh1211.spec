@@ -22,7 +22,7 @@ a = Analysis(
     datas=[(str(ROOT / "assets" / "icon.ico"), "assets"),
            (str(ROOT / "assets" / "icon.png"), "assets"),
            (str(ROOT / "agentkit" / "README.md"), "agentkit"),
-           (str(ROOT / "SKILL.md"), "."),
+           (str(ROOT / "skills" / "SKILL.md"), "."),
            (str(ROOT / "docs" / "AGENTS.md"), "docs"),
            (str(ROOT / "AGENTS.md"), "."),
            (str(ROOT / "skills"), "skills"),

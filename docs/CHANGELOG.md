@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1 - 2026-12-16
+
+- 源码根目录只留几个文件夹：散文件归入 docs/scripts/skills，
+  根目录只剩 README/pyproject/LICENSE/AGENTS/.gitignore。
+
 ## 0.11.0 - 2026-12-16
 
 - 概览待核对逐条说清：谁、做了什么、目标、时间、为什么不确定，

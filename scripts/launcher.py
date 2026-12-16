@@ -2,13 +2,13 @@
 import subprocess
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent
+BASE = Path(__file__).resolve().parent.parent
 (BASE / "logs").mkdir(exist_ok=True)
 log = open(BASE / "logs" / "launcher.log", "ab", buffering=0)
 pythonw = BASE / ".venv" / "Scripts" / "pythonw.exe"
 exe = BASE / "fastmesh1211.exe"
 command = ([str(exe), "--tray"] if exe.is_file()
-           else [str(pythonw), str(BASE / "app.py"), "--tray"])
+           else [str(pythonw), str(BASE / "scripts" / "app.py"), "--tray"])
 flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
     subprocess, "CREATE_NEW_PROCESS_GROUP", 0
 )

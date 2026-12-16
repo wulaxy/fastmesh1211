@@ -673,7 +673,7 @@ class PanelApi:
         roots.append(Path(__file__).resolve().parents[2])
         files = {
             "README-接入说明.md": "agentkit/README.md",
-            "SKILL.md": "SKILL.md",
+            "SKILL.md": "skills/SKILL.md",
             "docs/AGENTS.md": "docs/AGENTS.md",
             "docs/API.md": "docs/API.md",
             "mcp_server.py": "src/fastmesh1211/mcp_server.py",
@@ -1148,7 +1148,7 @@ def run_desktop(start_hidden: bool = False) -> int:
 
 
 # Lucide icons (ISC; some derived from Feather, MIT) — see
-# THIRD_PARTY_NOTICES.md. Inline SVG, stroke=currentColor.
+# docs/THIRD_PARTY_NOTICES.md. Inline SVG, stroke=currentColor.
 def _icon(paths: str) -> str:
     return (f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
             f'stroke-width="2" stroke-linecap="round" '

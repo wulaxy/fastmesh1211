@@ -104,7 +104,7 @@ OpenCode，都用各自官方的钩子机制，只合并自己标记的条目，
 ```powershell
 py -m venv .venv
 .venv\Scripts\pip install -e ".[desktop]"
-.venv\Scripts\python app.py
+.venv\Scripts\python scripts\app.py
 ```
 
 打包：`pyinstaller installer/fastmesh1211.spec --noconfirm`，打完先跑冒烟测试 `dist\FastMesh\FastMesh.exe --selftest selftest.json`（退出码 0 且结果全 ok 才算打包成功，查的是 PIL、pywebview 这类懒加载依赖有没有漏打包），安装包用 Inno Setup 编译 `installer/fastmesh1211.iss`。

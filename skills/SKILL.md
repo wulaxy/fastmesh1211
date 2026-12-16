@@ -8,9 +8,9 @@ description: Operate the user's Windows PC through FastMesh1211, a private-netwo
 FastMesh runs on the user's Windows PC inside a private overlay
 network: commands, files, screenshots, GUI over HTTP. SSH is
 recovery only. Details on demand:
-[docs/agent-details.md](docs/agent-details.md) ·
-[docs/API.md](docs/API.md) · `AGENTS.md` routing ·
-`skills/fastmesh-{setup,desktop,host-io}` · MCP adapter.
+[../docs/agent-details.md](../docs/agent-details.md) ·
+[../docs/API.md](../docs/API.md) · `../AGENTS.md` routing ·
+`fastmesh-{setup,desktop,host-io}` · MCP adapter.
 
 ## Connect / identity rules
 
@@ -110,7 +110,7 @@ Service down + SSH: wake via `schtasks /run /tn FastMesh1211`,
 re-probe; no watchdogs/firewall unless asked. 401/403 = not bound/allowlist: register once, wait for
 panel approval; stop, tell user, never scan or guess.
 Locked/elevated foreground refusing input: ask user to
-unlock/minimise. Details: docs/agent-details.md.
+unlock/minimise. Details: ../docs/agent-details.md.
 
 虚拟剪贴板：优先用自己的 `/clipboard/virtual`（SDK virtual_clipboard_*），不碰主人系统剪贴板；paste 临时借用后恢复。copy_reply 自动存入自己的虚拟槽。
 

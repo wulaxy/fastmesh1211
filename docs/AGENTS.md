@@ -3,7 +3,7 @@
 给个人 Agent 的私有内网接口。电脑端装 FastMesh1211 服务，Agent 侧
 只需要能发 HTTP 请求并进入同一张私有内网。本文写给 Agent 和接入者，
 简洁可执行；接口细节见 [API.md](API.md)，技能版见根目录
-[SKILL.md](../SKILL.md)。
+[SKILL.md](../skills/SKILL.md)。
 
 ## 方案三层
 

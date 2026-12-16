@@ -147,7 +147,7 @@ def test_client_auto_instance_id_header():
 
 
 def test_mailbox_four_words_in_skills_and_docs():
-    for rel in ["AGENTS.md", "SKILL.md",
+    for rel in ["AGENTS.md", "skills/SKILL.md",
                 "skills/fastmesh-host-io/SKILL.md",
                 "agentkit/START-HERE.md", "agentkit/CONNECT.md",
                 "docs/API.md", "docs/AGENTS.md"]:
