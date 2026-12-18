@@ -12,7 +12,7 @@ window via a temporary system-clipboard swap with restore
 (``clipboard.type_via_clipboard``).
 
 Persistent across restarts (``virtual-clipboards.json`` in the
-data dir, mtime-reloaded like mailbox/agents so the panel can
+data dir, mtime-reloaded like agents so the panel can
 view/clear). Owner panel sees a redacted preview + char count
 per agent and can clear; full text never crosses the panel
 bridge. Timeline/operation summaries carry char counts only.
@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from . import clipboard
 from .core import logger, settings
-from .mailbox import redact_body
+from .security import redact_body
 from .security import identity_from_request, require_auth
 
 MAX_CHARS = 131072  # 128k chars; a clipboard, not a file store
@@ -50,7 +50,7 @@ def _iso(ts: float | None) -> str | None:
 class VirtualClipboardStore:
     """virtual-clipboards.json: {agent_id: {text, updated_at}}.
     Service and panel both write (panel clears), so reload on
-    mtime change, same pattern as mailbox."""
+    mtime change, same pattern as agents."""
 
     def __init__(self, data_dir=None, clock=time.time):
         self._dir = data_dir

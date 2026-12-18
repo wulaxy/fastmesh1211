@@ -84,6 +84,54 @@ def stale_element(ref: str, reason: str) -> HTTPException:
         "instruction": "元素引用已过期，重新观察拿新引用，不要用旧坐标。"})
 
 
+SLIM_TEXT_LIMIT = 80
+
+
+def slim_element(el: dict) -> dict:
+    """Lean wire copy of one observed element (P1).
+
+    Drops null/empty automation_id/value/rect and default values
+    (enabled=true, offscreen=false, has_keyboard_focus=false,
+    depth=0); clients read a missing field as that default. Long
+    name/value come back as the first 80 chars plus ``*_len``.
+    Registration identity stays full-text in ``_refs``, so act by
+    ref still matches long names.
+    """
+    out: dict = {}
+    for key, value in el.items():
+        if key in ("automation_id", "value", "rect") and (
+                value is None or value == ""):
+            continue
+        if key == "enabled" and value is True:
+            continue
+        if key == "offscreen" and value is False:
+            continue
+        if key == "has_keyboard_focus" and value is False:
+            continue
+        if key == "depth" and value == 0:
+            continue
+        if key in ("name", "value") and isinstance(value, str) \
+                and len(value) > SLIM_TEXT_LIMIT:
+            out[key] = value[:SLIM_TEXT_LIMIT]
+            out[f"{key}_len"] = len(value)
+            continue
+        out[key] = value
+    return out
+
+
+def slim_elements(elements: list[dict]) -> list[dict]:
+    return [slim_element(el) for el in elements]
+
+
+def slim_window(window: dict | None) -> dict | None:
+    """Envelope window copy: the shared identity fields only;
+    top-level foreground_window keeps the full record."""
+    if not window:
+        return window
+    return {k: window[k] for k in ("hwnd", "title", "process", "pid")
+            if k in window}
+
+
 def envelope(*, snapshot_id: str | None = None, window=None,
              elements=None, status: str = "observed",
              base_snapshot_id: str | None = None,
@@ -231,11 +279,19 @@ _MAX_SNAPS = 64
 _snaps: dict[str, dict] = {}
 
 
+def _key_name(el: dict) -> str:
+    raw = str(el.get("name") or "")
+    length = el.get("name_len") or len(raw)
+    if length > SLIM_TEXT_LIMIT:
+        return raw[:SLIM_TEXT_LIMIT] + f"~{length}"
+    return raw
+
+
 def element_key(el: dict, occurrence: int = 0) -> str:
     return "|".join([
         str(el.get("automation_id") or ""),
         str(el.get("control_type") or ""),
-        str(el.get("name") or ""),
+        _key_name(el),
         str(el.get("depth") or 0),
         str(occurrence)])
 
@@ -301,7 +357,54 @@ def diff_elements(since: str | None, window, elements, *,
                if k not in old
                or _comparable(old[k]) != _comparable(e)]
     removed = [k for k in old if k not in new]
+    # Adaptive: a delta covering most of the tree costs about
+    # the same as full but also carries removed_keys and a
+    # baseline dependency. Resync full instead (reset=true).
+    if len(current) >= 20 and \
+            len(upserts) + len(removed) >= 0.8 * len(current):
+        return "full", current, []
     return "delta", upserts, removed
+
+
+# ------------------------------------------------- observe token stats
+# Server-side ledger (D): what observations actually cost, by
+# mode. Bytes are measured on the slim element payload; the
+# host-side model usage remains the final acceptance number.
+_observe_stats: dict[str, dict] = {}
+
+
+def record_observe(agent_id, mode: str, returned: int,
+                   total: int, payload_bytes: int,
+                   screenshot: bool = False,
+                   reset: bool = False) -> None:
+    key = agent_id or "unknown"
+    with _lock:
+        row = _observe_stats.setdefault(key, {
+            "agent_id": key, "observes": 0, "full": 0,
+            "delta": 0, "filtered": 0, "resets": 0,
+            "elements_returned": 0, "elements_total": 0,
+            "element_payload_bytes": 0, "screenshots": 0})
+        row["observes"] += 1
+        if mode in ("full", "delta", "filtered"):
+            row[mode] += 1
+        row["elements_returned"] += returned
+        row["elements_total"] += total
+        row["element_payload_bytes"] += payload_bytes
+        row["screenshots"] += 1 if screenshot else 0
+        row["resets"] += 1 if reset else 0
+
+
+def observe_stats() -> dict:
+    with _lock:
+        rows = [dict(r) for r in _observe_stats.values()]
+    totals = {k: sum(r[k] for r in rows) for k in (
+        "observes", "full", "delta", "filtered", "resets",
+        "elements_returned", "elements_total",
+        "element_payload_bytes", "screenshots")}
+    totals["delta_hit_rate"] = (
+        round(totals["delta"] / totals["observes"], 3)
+        if totals["observes"] else None)
+    return {"totals": totals, "per_agent": rows}
 
 
 def apply_delta(baseline_elements: list[dict],

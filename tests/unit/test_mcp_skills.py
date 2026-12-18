@@ -17,9 +17,9 @@ def test_core_budget_and_new_tools():
     )
     assert tool_list_size("core") <= CORE_SCHEMA_BUDGET
     # 0.10.38: protocol_task is optional ceremony, out of core.
-    # 0.10.45 verbs: file/mail subsume text_*/mailbox in core.
+    # 0.10.45 verbs: file subsumes text_* in core.
     for name in ("observe", "act", "act_sequence", "intent",
-                 "exec", "file", "mail"):
+                 "exec", "file"):
         assert name in CORE_TOOLS
     for name in ("protocol_task", "window_close", "processes",
                  "process_kill", "operations", "reconcile"):
@@ -43,7 +43,7 @@ def test_skill_referenced_tools_exist():
                 "window_title", "element_exists",
                 "element_value_contains", "text_present",
                 "file_hash", "process_exists", "create_time", "request_id", "wait_seconds",
-                    "verification_category"):
+                    "verification_category", "exchange_dir"):
             assert name in TOOL_DESCRIPTIONS, name
 
 

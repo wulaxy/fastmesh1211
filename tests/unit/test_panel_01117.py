@@ -11,7 +11,7 @@ from fastmesh1211.desktop import PANEL_HTML
 
 
 def test_version_01117():
-    assert __version__ == "0.11.17"
+    assert tuple(int(x) for x in __version__.split(".")) >= (0, 11, 17)
 
 
 def test_panel_surfaces_and_pills():
@@ -53,5 +53,5 @@ def test_bubble_polish_keeps_notch():
     cx = img.size[0] // 2
     assert img.getpixel((cx - 20, BODY_Y - 4))[3] < 40
     assert img.getpixel((2, 2))[3] == 0
-    # Soft shadow lives under the body.
-    assert img.getpixel((cx, img.size[1] - 3))[3] > 0
+    # Body is translucent: desktop shows through, not opaque.
+    assert 60 < img.getpixel((cx, cy + 12))[3] < 200

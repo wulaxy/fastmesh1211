@@ -72,10 +72,10 @@ def test_snapshot_capabilities_and_desktop_state(monkeypatch):
     assert body["desktop_state"] == {"state": "normal"}
     # 0.10.39: compact capabilities by default; full flag dict
     # via include=capabilities.
-    assert body["capabilities"]["operation_first"] is True
+    assert "operation_first" not in body["capabilities"]
     assert "condition_wait" not in body["capabilities"]
     assert "monitors" not in body
-    assert body["mailbox_unread"] == 0
+    assert "mailbox_unread" not in body
     assert "elements" not in body  # lean by default
     full = client.get(
         "/snapshot?events=0&include=capabilities,monitors",
@@ -197,7 +197,7 @@ def test_mcp_core_grouping():
     assert mcp_server.tool_list_size("core") <= mcp_server.CORE_SCHEMA_BUDGET
     # 0.10.45: act verb subsumes click/type/key in core.
     for name in ("observe", "act", "act_sequence", "exec",
-                 "file", "mail"):
+                 "file"):
         assert name in core
     advanced = mcp_server.select_tools(FakeClient(), "advanced")
     assert "adapters" in advanced and "observe" not in advanced

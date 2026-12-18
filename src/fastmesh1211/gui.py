@@ -129,14 +129,78 @@ def _acted(payload: dict, after=None, wait_ms: int = 0,
     effect = (after_ev or {}).get("effect") or \
         (evidence or {}).get("effect_status", "not_requested")
     st = fresh_state()
+    # control/cursor already ride in state; do not repeat them
+    # in the envelope (token dedup).
     env = state_mod.envelope(
         window=st.get("foreground_window"), elements=[],
-        status="acted",
-        extra={"control": st.get("control"),
-               "cursor": st.get("cursor")})
+        status="acted")
     return {**payload, "executed": True, "effect": effect,
             "after": after_ev, "state_envelope": env, "state": st}
 
+
+
+def _delta_envelope(since: str, agent_id) -> dict:
+    """Post-act element delta vs the caller's observe baseline,
+    so the model does not need a follow-up observe round trip.
+    Walk failure degrades to an empty envelope marked
+    diff_mode="unavailable" — the action already executed and
+    must not fail because observation did."""
+    from . import state as state_mod
+    snap_id = state_mod.new_snapshot_id()
+    try:
+        from .uia import foreground_elements
+        payload = foreground_elements(
+            max_depth=6, max_elements=300, snapshot_id=snap_id,
+            epoch=activity.epoch, agent_id=agent_id)
+        if not payload.get("available"):
+            raise RuntimeError(payload.get("error")
+                               or "elements unavailable")
+        full = payload.get("elements", [])
+        window = payload.get("window")
+        trunc = bool(payload.get("truncated"))
+        mode, env_elements, removed = state_mod.diff_elements(
+            since, window, full, agent_id=agent_id,
+            truncated=trunc, depth=6, max_elements=300)
+        state_mod.remember_snapshot(
+            snap_id, window, full, agent_id=agent_id,
+            truncated=trunc, depth=6, max_elements=300)
+        env = state_mod.envelope(
+            snapshot_id=snap_id,
+            window=state_mod.slim_window(window),
+            elements=state_mod.slim_elements(env_elements),
+            base_snapshot_id=since if mode == "delta" else None,
+            truncated=trunc, status="acted",
+            extra_diff={
+                "diff_mode": mode,
+                "reset": mode == "full",
+                "removed_keys": removed,
+                "elements_total": len(full)})
+        state_mod.record_observe(
+            agent_id, mode, returned=len(env_elements),
+            total=len(full),
+            payload_bytes=len(str(env["elements"]).encode()),
+            reset=mode == "full")
+        return env
+    except Exception as exc:
+        return state_mod.envelope(
+            snapshot_id=snap_id, window=None, elements=[],
+            status="acted",
+            extra_diff={
+                "diff_mode": "unavailable", "reset": True,
+                "removed_keys": [], "elements_total": 0,
+                "observe_error": str(exc)[:200],
+                "recovery": "action executed; observe again "
+                            "for current elements"})
+
+
+def _attach_delta(out: dict, since, agent_id) -> dict:
+    if not since or not isinstance(out, dict):
+        return out
+    env = _delta_envelope(since, agent_id)
+    out = {**out, "state_envelope": env}
+    if env.get("diff_mode") in ("full", "delta"):
+        out["snapshot_id"] = env["snapshot_id"]
+    return out
 
 class GuiMove(BaseModel):
     x: int
@@ -972,14 +1036,18 @@ class ActRequest(BaseModel):
     request_id: str | None = None
     after: dict | None = None
     wait_ms: int = 0
+    # Observe baseline: when set, the response envelope carries
+    # the post-act element delta (no follow-up observe needed).
+    since: str | None = None
 
 
 @router.post("/act", dependencies=GATED)
-def act(req: ActRequest):
+def act(req: ActRequest, request: Request = None):
     """click|type|key|element_click|element_focus in one call;
-    returns executed/effect + state_envelope. Capability,
-    fencing and Operation recording apply as on the underlying
-    routes (protocol middleware + identity-card admission)."""
+    returns executed/effect + state_envelope. With since=<observe
+    baseline> the envelope carries the post-act element delta.
+    Capability, fencing and Operation recording apply as on the
+    underlying routes (protocol middleware + admission)."""
     from . import state as state_mod
     state_mod.validate_after(req.after)
     a = req.action.strip().lower()
@@ -987,24 +1055,24 @@ def act(req: ActRequest):
         if req.x is None or req.y is None:
             raise HTTPException(status_code=400,
                                 detail="act click needs x and y")
-        return gui_click(GuiClick(
+        out = gui_click(GuiClick(
             x=req.x, y=req.y, button=req.button, clicks=req.clicks,
             expected_epoch=req.expected_epoch,
             request_id=req.request_id, after=req.after,
             wait_ms=req.wait_ms))
-    if a == "type":
+    elif a == "type":
         if not req.text:
             raise HTTPException(status_code=400,
                                 detail="act type needs text")
-        return gui_type(GuiType(
+        out = gui_type(GuiType(
             text=req.text, expected_epoch=req.expected_epoch,
             request_id=req.request_id, after=req.after,
             wait_ms=req.wait_ms))
-    if a == "key":
-        return gui_key(GuiKey(keys=req.keys, key=req.key,
-                              expected_epoch=req.expected_epoch,
-                              after=req.after, wait_ms=req.wait_ms))
-    if a in ("element_click", "element_focus"):
+    elif a == "key":
+        out = gui_key(GuiKey(keys=req.keys, key=req.key,
+                             expected_epoch=req.expected_epoch,
+                             after=req.after, wait_ms=req.wait_ms))
+    elif a in ("element_click", "element_focus"):
         from .uia import ElementAction, gui_element_click, gui_element_focus
         ea = ElementAction(
             element_ref=req.element_ref, name=req.name,
@@ -1012,12 +1080,21 @@ def act(req: ActRequest):
             control_type=req.control_type,
             expected_epoch=req.expected_epoch, after=req.after,
             wait_ms=req.wait_ms)
-        return gui_element_click(ea) if a == "element_click" \
+        out = gui_element_click(ea) if a == "element_click" \
             else gui_element_focus(ea)
-    raise HTTPException(
-        status_code=400,
-        detail="action must be click, type, key, element_click "
-               "or element_focus")
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="action must be click, type, key, element_click "
+                   "or element_focus")
+    if req.since:
+        from .security import identity_from_request
+        identity = identity_from_request(request) \
+            if request is not None else None
+        out = _attach_delta(
+            out, req.since,
+            identity.agent_id if identity else None)
+    return out
 
 
 class ActSequenceRequest(BaseModel):
@@ -1031,6 +1108,9 @@ class ActSequenceRequest(BaseModel):
     steps: list[ActRequest]
     request_id: str | None = None
     depends_on_ui: list[bool] | None = None
+    # Observe baseline: one delta envelope after the sequence
+    # ends (per-step since is ignored — no per-step walks).
+    since: str | None = None
 
 
 _SEQ_MAX_STEPS = 20
@@ -1127,6 +1207,10 @@ def act_sequence(req: ActSequenceRequest, request: Request):
                                  "mid-sequence; remaining steps "
                                  "not executed",
                        "do_not_retry": True,
+                       "recovery": "stop GUI input; wait for "
+                                   "resume/lease, then "
+                                   "re-observe — remaining "
+                                   "steps were not executed",
                        "results": results, "state": fresh_state()}
                 gui_ops.finish(req.request_id, "interrupted",
                                result={"completed": len(results),
@@ -1134,7 +1218,8 @@ def act_sequence(req: ActSequenceRequest, request: Request):
                 return out
             started = time.time()
             try:
-                step_out = act(step)
+                step = step.model_copy(update={"since": None})
+                step_out = act(step, request)
             except HTTPException as exc:
                 detail = exc.detail
                 protocol_store.record_execution(
@@ -1153,7 +1238,14 @@ def act_sequence(req: ActSequenceRequest, request: Request):
                                 else "STEP_FAILED"),
                        "completed": len(results), "stopped_at": i,
                        "reason": str(detail)[:300],
+                       "recovery": (detail.get("recovery")
+                                    if isinstance(detail, dict)
+                                    else None)
+                       or "re-observe, then decide; completed "
+                          "steps are not rolled back",
                        "results": results, "state": fresh_state()}
+                if req.since and results:
+                    out = _attach_delta(out, req.since, agent_id)
                 gui_ops.finish(req.request_id, "failed",
                                result={"completed": len(results),
                                        "stopped_at": i})
@@ -1184,10 +1276,15 @@ def act_sequence(req: ActSequenceRequest, request: Request):
                        "reason": "after predicate not confirmed; "
                                  "sequence stopped before "
                                  "dependent steps",
+                       "recovery": "re-observe current state; "
+                                   "dependent steps were not "
+                                   "executed",
                        "results": results,
                        "state_envelope": (step_out or {}).get(
                            "state_envelope"),
                        "state": fresh_state()}
+                if req.since:
+                    out = _attach_delta(out, req.since, agent_id)
                 gui_ops.finish(req.request_id, "failed",
                                result={"completed": len(results),
                                        "stopped_at": i})
@@ -1197,9 +1294,12 @@ def act_sequence(req: ActSequenceRequest, request: Request):
     gui_ops.finish(req.request_id, "done",
                    result={"completed": len(results),
                            "stopped_at": None})
-    return {"ok": True, "completed": len(results),
-            "stopped_at": None, "results": results,
-            "state": fresh_state(),
-            **({"request_id": req.request_id,
-                "deduplicated": False}
-               if req.request_id else {})}
+    out = {"ok": True, "completed": len(results),
+           "stopped_at": None, "results": results,
+           "state": fresh_state(),
+           **({"request_id": req.request_id,
+               "deduplicated": False}
+              if req.request_id else {})}
+    if req.since:
+        out = _attach_delta(out, req.since, agent_id)
+    return out

@@ -1,57 +1,43 @@
 ---
 name: fastmesh-desktop
-description: Observe and operate the owner's Windows desktop via FastMesh. Use for screenshots, clicking, typing, windows, GUI apps, and user-takeover recovery.
+description: Observe and operate the owner's Windows desktop via FastMesh.
 ---
 
-# FastMesh Desktop
+## GUI: observe / act / act_sequence / intent / wait_for
 
-No registration ceremony (0.10.38): every write auto-records an
-Operation server-side before execution. Small ops: `intent`
-lanes first — L1 open_app_and_wait/focus_window/wait_for/
-observe_readonly, L2 fill_form (never submits)/copy_reply
-(clipboard guard)/activate_element, no lane needs a Task;
-submit/pay/delete/send escalates L3 (owner panel confirmation,
-exact-params bound). Generic click/type are never L1. Explicit
-Task only for delegation/long/owner-visible work; wrong task_id
-is rejected, never downgraded. Optional `set_intent` for bubble.
-Loop: observe in ONE call (`observe` / snapshot
-include=elements,screenshot, standard screenshot 960px q60;
-detail=high only when unreadable; snapshot implies health) → act (add `verify={kind:...}` for semantic
-postconditions; default templates already run) → read
-`verification_category` in the slim `result` → adjust/stop.
-Full evidence: detail=1 / operation by id. Timeline/stats
-slim by default. Unknown
-enters Operation needs_reconciliation and blocks replay of that
-operation only: observe, then confirm/void via `reconcile`,
-never blindly retry.
-click/type accept `request_id` for safe retries (24h, SDK
-auto-generates). 423 USER_TAKEOVER = owner holds desktop (wait
-for resume, lease revoked); 409 GUI_BUSY = another agent/instance holds
-the GUI lease (names holder agent+instance; lease idle
-5 min auto-releases; `release_gui_lease` frees your own) — do
-non-GUI work or wait + re-observe snapshot. do_not_retry both,
-never retry-loop. Tasks are owned by their creator agent:
-writing under another agent's task = 403 TASK_NOT_OWNED.
+Elements before pixels: `observe` (no screenshot) while UIA can
+answer. Repeat observe auto-deltas against the last baseline
+(changed only + removed_keys); `since=""` forces full when the
+baseline left context. Known target: filter first
+(role/name_contains/visible/enabled) and read candidates only.
+Screenshot only when UIA is insufficient or the visual is the
+point: low (640/q50) or ROI crop `roi=x,y,w,h`, then standard
+(960/q60), high only if unreadable.
 
-- Prefer `elements`/`element_click` over coordinates.
-- Pass `expected_epoch` from snapshot on GUI ops.
-- Default verification is on: launch waits for window, type checks
-  control value, toggle checks property change. Plain `click`
-  claims nothing unless you pass `verify`.
-- Reading a chat app's reply: `intent` copy_reply (scroll to the
-  reply bottom first if needed) — it clicks the copy button,
-  returns full text, restores clipboard only if unchanged.
-  Don't select-all or read content off screenshots.
-- Details: references/observe.md, references/interaction.md,
-  references/wait-takeover.md, references/windows.md.
-- Bubble names the operating agent by its current display
-  name (panel rename applies live). GUI work needs the
-  desktop_gui capability on your detailed settings.
+Act by element_ref, pass `expected_epoch`; stale ref =
+re-observe. Clear target: act by selector
+(name/automation_id/control_type) and skip observe; unique
+match executes, ambiguous returns candidates, never guess.
+Act returns the post-act delta: no follow-up observe. Verify
+the effect in the result; never type blind, confirm focus
+first. Deterministic multi-step GUI work: one `act_sequence`,
+after-guards on steps that depend on a UI change, fail-stop,
+never replay a sequence. Waits: one `wait_for` long-poll,
+never polling loops.
 
-虚拟剪贴板：优先用自己的 `/clipboard/virtual`（SDK virtual_clipboard_*），不碰主人系统剪贴板；paste 临时借用后恢复。copy_reply 自动存入自己的虚拟槽。
+`intent` lanes: L1 open_app_and_wait/focus_window/wait_for/
+observe_readonly; L2 fill_form (never submits)/copy_reply/
+activate_element. Generic click/type is never L1. Reading a
+chat reply: copy_reply, not select-all or screenshot OCR.
 
-## 0.10.44
-Observe once (envelope+element_refs, screenshot on demand),
-act by element_ref with after-predicate; stale ref = re-observe.
+409 GUI_BUSY: another agent holds the lease; do other work or
+wait, then re-observe; never retry-loop. 423 USER_TAKEOVER:
+owner holds the desktop; stop GUI input, wait for resume,
+re-observe, never reuse old coordinates. Locked/secure
+desktop or UAC: stop and ask owner, never bypass. Elevated
+foreground window blocks input (UIPI): ask owner to minimize
+it. Window close is WM_CLOSE, not kill; guard window actions
+with expected pid/process against handle reuse.
 
-0.10.45: observe(since=snapshot_id) delta or full+reset; act_sequence homogeneous steps, depends_on_ui needs prev after guard, fail-stop never replay; MCP core verbs observe/act/act_sequence/intent/wait_for/exec/file/mail.
+Clipboard: use your own virtual slot (`/clipboard/virtual`);
+borrow the system clipboard only briefly and restore it.

@@ -39,9 +39,9 @@ ZeroTier、WireGuard、Headscale 也可以，道理一样：两台机器进同�
 
 ### 3. 把接入包给 Agent
 
-面板左侧「接入 Agent」页导出接入包，交换文件夹（设置里可自定义，默认安装目录下 `exchange`）里会生成 `FastMesh-AgentKit.zip`，里面有接口说明和客户端代码。新 Agent 接入只有一条路：① 加入同一个 Tailscale 内网；② 它主动 `POST /device/register` 申请绑定；③ 你在面板批准（选已有身份，或批准时新建并勾能力）；④ 免密钥直接连接。没有手动添加，也没有要保管或转发的密钥。多个 Agent 身份独立，任务互不干扰、GUI 租约仲裁，气泡会显示是谁在操作。
+面板左侧「接入 Agent」页导出接入包，交换文件夹（设置里可自定义，默认安装目录下 `exchange`）里会生成接入包 zip，里面有接口说明和客户端代码。接入包一份源按模块渲染四份，按 Agent 缺什么选：已有官方工具+SSH 选 **GUI 版** `FastMesh-AgentKit-GUI.zip`，只缺 shell 选 GUI+Shell 版，只缺文件选 GUI+文件版，没有官方工具选 **全量版** `FastMesh-AgentKit-Full.zip`。包内只写已授予模块的纪律，不为别人的能力付 token。新 Agent 接入只有一条路：① 加入同一个 Tailscale 内网；② 它主动 `POST /device/register` 申请绑定；③ 你在面板批准（选已有身份，或批准时新建并勾能力）；④ 免密钥直接连接。没有手动添加，也没有要保管或转发的密钥。多个 Agent 身份独立，任务互不干扰、GUI 租约仲裁，气泡会显示是谁在操作。
 
-把这个 zip 拖给你的 Agent，跟它说一句「解压，按里面的说明连我的电脑」。它读完就会自己连。
+把选好的 zip 拖给你的 Agent，跟它说一句「解压，按里面的说明连我的电脑」。它读完就会自己连。
 
 IP 变了，把新地址给对应 Agent 就行；设备换了就让它重新申请绑定。
 
@@ -123,13 +123,7 @@ py -m venv .venv
 
 MIT
 
-**电脑上的 exchange（接入时建好）**：在电脑 `exchange_dir` 下建你自己的文件夹
-`exchange/<你的 agent id>/`，内分 `build/ deploy/ transfer/ tmp/ agentkit/`：
-`build/` 放构建产物，`deploy/` 放部署脚本和日志，`transfer/` 放要传给电脑或从电脑取的文件，
-`tmp/` 放临时文件（用完清），`agentkit/` 放你取走的接入包副本。协作文件放
-`exchange/shared/` 并写清给谁。自己的东西只放自己文件夹，不动别人的。
-
-**信箱巡查（接入后必须设）**：两层一起设：平台**每 10 分钟定时任务**查信箱，再加一个**每 5 分钟轻量脚本探活**（只看 snapshot 的 mailbox_unread，有未读才唤醒你处理）。每次巡查：电脑在线就
-`receive` 读未读、ack 打已读、该回就回（四词：收到/接受/完成/卡住）；
-电脑离线或没有未读就静默，不打扰主人。任务做完也顺手查一次信箱。
-探活失败先分清电脑关机还是服务死了，不要直接断定关机。
+**Exchange**：电脑 `exchange_dir` 下建自己的
+`exchange/<你的 agent id>/{build,deploy,transfer,tmp,agentkit}`，
+自己机器上镜像一份；协作文件放 `exchange/shared/` 写清给谁，
+不动别人的文件夹。

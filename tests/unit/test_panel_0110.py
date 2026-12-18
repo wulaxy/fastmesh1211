@@ -1,4 +1,4 @@
-"""0.11.0 panel batch: reconcile detail, mailbox compose,
+"""0.11.0 panel batch: reconcile detail,
 listeners auto-update, timeline filters/cleanup, renames,
 about page, sidebar version, detail-settings switches."""
 import time
@@ -76,15 +76,6 @@ def test_panel_cleanup_is_panel_only(tmp_path, monkeypatch):
     out = api.cleanup_timeline(3600)
     assert out["ok"] is True and out["deleted"] == 0
     assert api.cleanup_timeline("nope")["ok"] is False
-
-
-def test_mailbox_compose_keys_and_default_all():
-    assert "Enter 换行 · Shift+Enter 发送" in PANEL_HTML
-    assert "event.shiftKey&&!event.isComposing" in PANEL_HTML
-    assert "'<option value=\"all\">全部</option>'" in PANEL_HTML
-    # all option comes before per-agent options (the default).
-    assert PANEL_HTML.index('value="all">全部') < \
-        PANEL_HTML.index("r.agents.map")
 
 
 def test_listeners_events_top_no_refresh_auto():

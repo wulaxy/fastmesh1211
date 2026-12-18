@@ -178,9 +178,8 @@ def test_bound_device_full_rules(bound_agent):
     assert bad.status_code == 403
     assert bad.json()["code"] == "AGENT_IDENTITY_MISMATCH"
     # write goes through Operation recording as this agent
-    resp = client.post("/mailbox/messages",
-                       json={"to_agent_id": "owner",
-                             "body": "设备绑定测试"})
+    resp = client.post("/protocol/tasks",
+                       json={"title": "设备绑定测试"})
     assert resp.status_code == 200
     # unbind revokes immediately
     assert panel.unbind_device(DEV_IP)["ok"]

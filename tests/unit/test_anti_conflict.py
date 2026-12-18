@@ -1,5 +1,5 @@
 """0.10.37 anti-conflict minimal set: GUI fencing, instance_id,
-mailbox four-word convention (docs), requires_gui declaration."""
+requires_gui declaration."""
 import pathlib
 
 import pytest
@@ -146,11 +146,3 @@ def test_client_auto_instance_id_header():
     assert c3.instance_id == "fixed-1"
 
 
-def test_mailbox_four_words_in_skills_and_docs():
-    for rel in ["AGENTS.md", "skills/SKILL.md",
-                "skills/fastmesh-host-io/SKILL.md",
-                "agentkit/START-HERE.md", "agentkit/CONNECT.md",
-                "docs/API.md", "docs/AGENTS.md"]:
-        text = (ROOT / rel).read_text(encoding="utf-8")
-        for word in ["收到", "接受", "完成", "卡住"]:
-            assert word in text, f"{rel} missing {word}"

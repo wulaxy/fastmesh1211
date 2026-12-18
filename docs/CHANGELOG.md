@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.11.26 - 2026-12-18
+
+- 接入包整份重写：一份源 `agentkit/SOURCE.md` 按 common/gui/shell/fs 分节，脚本渲染 GUI / GUI+Shell / GUI+文件 / 全量四份，包内只含已授予模块的纪律（GUI 版文档+技能 3963B）；面板四个导出按钮，旧官方/全量两版与 VARIANT.md 退役（official 作 gui 别名兼容）。
+
+- 省 token：snapshot 默认只带进行中任务（已完成历史改 include=progress 按需取），静态字段瘦身；observe 自动差量（SDK/MCP 自动带基线，变化≥80% 自适应全量），语义过滤（role/name_contains/visible/enabled）只回候选，元素瘦身；act/act_sequence 带基线时自动回差量，省一轮 observe。
+- MCP 工具按模块裁剪：gui（observe/act/act_sequence/intent/wait_for）/shell（exec）/fs（file），FASTMESH1211_MCP_TOOLS 支持 gui、gui+shell、gui+fs 等组合，默认 core 不变；有官方工具+SSH 的 Agent 只拿 gui，不为别人的能力付 schema。
+- 信箱与跨 Agent 委派删除：Agent 间消息走各自对话通道；CORE_TOOLS 8→7。错误带下一步：歧义回候选、不可调用/拒焦点/序列中途失败结构化 recovery。/protocol/stats 增加 observe_stats 计数。
+
+## 0.11.24 - 2026-12-17
+
+- 省额度：信箱巡查改 5 分钟脚本探活唤醒为主、定时心跳改每小时保底（`fastmesh-mailbox-hourly`，每 60 分钟）；核心 SKILL 瘦到约 3KB，细节挪到按需读的 `docs/agent-details.md` 并随接入包发出；截图元素优先、先 low/ROI 再 standard；多步确定性工作一个脚本一趟做完。两版接入包同步。
+
+## 0.11.23 - 2026-12-17
+
+- 信箱巡查统一规范：两版接入包都带 `MAILBOX-PATROL.md` 和模板——第一层脚本探活 `fastmesh-mailbox-probe` 每 5 分钟（模板 `templates/mailbox_probe.py`，只看 mailbox_unread，有未读打印唤醒行、否则静默），第二层定时心跳 `fastmesh-mailbox-10m` 每 10 分钟（模板 `templates/mailbox-heartbeat.txt` 原样作任务正文）。所有 Agent 同名同间隔同静默规则。
+
+
+## 0.11.22 - 2026-12-17
+
+- 时间线详情标签/值两列对齐；信箱删除加全选；接入教程瘦身，面板只留一句选版说明。
+- 气泡文字按整个气泡居中；任务名自动推导（intent→任务标题→会话 intent→进行中任务→操作名），角色·任务始终显示。
+
+## 0.11.21 - 2026-12-17
+
+- 接入包分两版：官方工具版 `FastMesh-AgentKit-Official.zip`（平台已有官方设备工具，文件/窗口/剪贴板优先走官方，shell 与多 Agent 走 FastMesh）与全量版 `FastMesh-AgentKit-Full.zip`（无官方工具，全部走 FastMesh）。面板「接入 Agent」页两个按钮分别导出，交换文件夹放两份；每包带 VARIANT.md 写明版本与工具分工，manifest 标 variant，包内 SKILL.md 路由段按版本替换。
+
+## 0.11.20 - 2026-12-16
+
+- 气泡光晕与边框同色（应用状态），不再蓝泡红光晕；半透明保留。
+
+## 0.11.19 - 2026-12-16
+
+- 气泡改半透明：主体底色约一半透明，桌面透得过来、不挡视线；边框、圆点、文字保持实，文字加白色描边，忙乱桌面上仍可读。断边缺口不变。
+
+## 0.11.18 - 2026-12-16
+
+- 气泡精修（保留 A 版断边）：去主体渐变与圆点高光，平面纸色底；时长改等宽粗体、缺口标签加大并用白色描边保可读；主体谁粗体、任务常规字重；边框略细、阴影中性化、宽度收紧。
+
 ## 0.11.17 - 2026-12-16
 
 - 面板与气泡视觉打磨（无功能变化）：面板分区改成安静的白面（细边框、极淡阴影），侧栏、标题、行 hover、状态丸（柔和底色，正常为绿）、分段筛选（凹槽轨道+浮起的选中项）、统一焦点环、空状态虚线框、滚动条一并精修，控件仍是同一套 32px 盒子、行距仍紧凑。气泡保留断边缺口（时长/操作骑线、主体谁 · 任务、圆点看任务、边框看应用），只做质感：6 倍超采样抗锯齿、主体微渐变、底部柔和投影、圆点同色光圈、缺口标签双层光晕、内边距放宽。

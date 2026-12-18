@@ -4,7 +4,8 @@
       "command": "fastmesh1211-mcp",
       "env": {
         "FASTMESH1211_URL": "http://100.x.y.z:8001",
-        "FASTMESH1211_AGENT_ID": "replace-with-your-agent-id"
+        "FASTMESH1211_AGENT_ID": "replace-with-your-agent-id",
+        "FASTMESH1211_MCP_TOOLS": "gui"
       }
     }
   }

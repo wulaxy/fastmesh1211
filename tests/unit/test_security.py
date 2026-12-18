@@ -1,4 +1,5 @@
-from fastmesh1211.security import redact_args, redact_query
+from fastmesh1211.security import (
+    redact_args, redact_body, redact_query)
 from fastmesh1211.util import decode_bytes, truncate
 
 
@@ -15,4 +16,11 @@ def test_redact_query_masks_secrets():
 def test_decode_and_truncate():
     assert decode_bytes("你好".encode()) == "你好"
     text, truncated = truncate("x" * 100_001)
-    assert truncated and len(text) > 100_000
+    assert truncated and len(text) < 5000  # head+tail ~2KB each
+
+
+def test_redact_body_masks_secrets():
+    clean, hit = redact_body("password=hunter2 hello")
+    assert hit and "hunter2" not in clean
+    clean, hit = redact_body("plain text")
+    assert not hit and clean == "plain text"

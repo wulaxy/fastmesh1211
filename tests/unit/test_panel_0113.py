@@ -1,12 +1,11 @@
-"""0.11.3 panel deletes: timeline select/clear, mailbox
-preview+detail+delete, listener events delete, log clear,
+"""0.11.3 panel deletes: timeline select/clear,
+listener events delete, log clear,
 richer about. Deletes are panel-bridge only."""
 import json
 import time
 
 from fastmesh1211 import events
 from fastmesh1211.desktop import PANEL_HTML, PanelApi, dedupe_events
-from fastmesh1211.mailbox import MailboxStore
 from fastmesh1211.protocol import ProtocolStore
 
 
@@ -34,17 +33,6 @@ def test_timeline_delete_selected_and_clear_keeps_recon(tmp_path):
     assert store.get_operation(recon["id"]) is not None
 
 
-def test_mailbox_delete(tmp_path):
-    store = MailboxStore(data_dir=tmp_path)
-    m1 = store.send(from_agent_id="agent-a", to_agent_id="muse-1",
-                    msg_type="note", body="one")
-    m2 = store.send(from_agent_id="agent-a", to_agent_id="muse-1",
-                    msg_type="note", body="two")
-    assert store.delete_messages([m1["id"]]) == 1
-    assert store.delete_messages(["nope"]) == 0
-    assert [m["id"] for m in store.list_all()] == [m2["id"]]
-
-
 def test_events_delete_and_bus_reload(tmp_path):
     bus = events.EventBus(data_dir=tmp_path)
     e1 = bus.ingest({"source": "trae", "type": "trae.task_stop"})
@@ -70,7 +58,6 @@ def test_panel_delete_bridges(tmp_path, monkeypatch):
     monkeypatch.setattr(desktop.settings, "log_dir", tmp_path)
     api = PanelApi(None)
     assert api.delete_timeline([], clear_all=True)["ok"] is True
-    assert api.delete_mail([])["deleted"] == 0
     assert api.delete_events([], clear_all=True)["deleted"] == 0
     log = tmp_path / "agent.log"
     log.write_text("hello\n", encoding="utf-8")
@@ -80,9 +67,8 @@ def test_panel_delete_bridges(tmp_path, monkeypatch):
 
 def test_panel_delete_ui_and_about():
     for text in ("删除选中", "清空全部", "tlSelectAll",
-                 "openMailDetail", "mail-detail", "deleteMailSelected",
                  "clearEvents", "deleteEvents", "清空日志",
-                 "clearLogs", "-webkit-line-clamp:2",
+                 "clearLogs",
                  "wulaxy、Muse Spark", "许可证", "MIT"):
         assert text in PANEL_HTML, text
     # Time-range cleanup stays as an option, not the only way.

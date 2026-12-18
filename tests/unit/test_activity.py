@@ -410,7 +410,7 @@ def test_badge_render_idle_semi_transparent_and_sized():
     from fastmesh1211.overlay import DOT_BLUE, _render_badge
 
     idle = _render_badge("Agent 等待操作", DOT_BLUE, idle=True)
-    assert idle.size[0] >= 172 and idle.size[1] == 54
+    assert idle.size[0] >= 160 and idle.size[1] == 54
     assert idle.getchannel("A").getextrema()[1] < 255
     wide = _render_badge(
         "Agent 操作文件 · 上传 " + "x" * 120 + ".zip 68%",

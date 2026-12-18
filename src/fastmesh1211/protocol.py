@@ -2,16 +2,16 @@
 
 Ceremony reduction (design doc section 15): every controlled write
 auto-creates a first-class Operation record BEFORE execution; a
-Task is optional (delegation / long / owner-visible goals only)
+Task is optional (subtask / long / owner-visible goals only)
 and is never auto-created. Strict admission is identity +
 identity-card capability based; 428 no longer means "missing task
 registration". An explicitly supplied wrong task_id is rejected
-(404 nonexistent / 403 another agent's / 409 terminal or offered),
+(404 nonexistent / 403 another agent's / 409 terminal),
 never silently downgraded to a taskless operation. Unknown
 outcomes enter needs_reconciliation at the Operation layer and
 block replay of that operation only.
 
-P1: subtask tree (parent_task_id + delegation metadata:
+P1: subtask tree (parent_task_id + actor metadata:
 claimed_actor_id is agent self-report, auth_principal is the
 server-confirmed bound-device agent — never conflated), parent
 completion blocked by open children, trusted server-derived
@@ -76,7 +76,7 @@ from .agents import (
 from .core import logger, settings
 from .security import identity_from_headers, require_auth
 
-TASK_STATUSES = ("registered", "offered", "active", "waiting_user", "stale",
+TASK_STATUSES = ("registered", "active", "waiting_user", "stale",
                  "needs_reconciliation",
                  "completed", "cancelled", "failed")
 TERMINAL = ("completed", "cancelled", "failed")
@@ -374,13 +374,10 @@ def operation_target(path: str, body: dict | None,
             or params.get("url") or params.get("name")
         return redact_target_text(
             " · ".join(str(x) for x in (cap, detail) if x))
-    if path.startswith("/mailbox"):
-        to = pick("to_agent_id", "to")
-        return redact_target_text(f"发给 {to}") if to else ""
     generic = pick("app", "program", "window_title", "title",
                    "element_name", "name", "text_label", "label",
                    "path", "url", "process_name", "pid", "hwnd",
-                   "adapter_id", "to_agent_id")
+                   "adapter_id")
     if generic is not None:
         return redact_target_text(generic)
     x, y = pick("x"), pick("y")
@@ -513,8 +510,7 @@ class ProtocolStore:
                         "reason": _recon_reason(ex)}
                     changed = True
             if self._restart_honesty and \
-                    task.get("status") not in TERMINAL \
-                    and task.get("status") != "offered":
+                    task.get("status") not in TERMINAL:
                 if _pending_recon(task):
                     task["status"] = "needs_reconciliation"
                 else:
@@ -580,12 +576,9 @@ class ProtocolStore:
     def create_task(self, title: str, *, temporary: bool = False,
                     parent_task_id: str | None = None,
                     claimed_actor_id: str = "",
-                    delegation_note: str = "",
+                    note: str = "",
                     owner_agent_id: str = HISTORY_ID,
                     owner_display_name: str = "",
-                    assignee_agent_id: str | None = None,
-                    delegated_from_agent_id: str | None = None,
-                    needs_gui: bool = False,
                     requires_gui: bool = False,
                     instance_id: str = "") -> dict:
         now = _now()
@@ -609,20 +602,11 @@ class ProtocolStore:
         task = {
             "id": uuid.uuid4().hex[:16],
             "title": sanitize_text(title, 120) or "未命名任务",
-            # Cross-agent delegation (0.10.35): child starts
-            # "offered" to the assignee; only accept makes it
-            # writable, decline cancels it. Owner = assignee so
-            # executions/evidence carry the real actor.
-            "status": "offered" if assignee_agent_id else "registered",
-            "assignee_agent_id": assignee_agent_id,
-            "delegated_from_agent_id": delegated_from_agent_id,
-            "delegation_state": ("offered" if assignee_agent_id
-                                 else None),
-            "delegation_needs_gui": bool(needs_gui),
+            "status": "registered",
             # Intent declaration only (0.10.37): shown in panel/
             # bubble so others know desktop work is coming. It
             # reserves nothing; first GUI write acquires lease.
-            "requires_gui": bool(requires_gui or needs_gui),
+            "requires_gui": bool(requires_gui),
             "instance_id": sanitize_text(instance_id, 64),
             "temporary": temporary,
             "parent_task_id": parent_task_id,
@@ -637,11 +621,11 @@ class ProtocolStore:
             or agent_store.display_name(owner_agent_id),
             # Flag only impersonation-shaped claims: naming a
             # DIFFERENT registered agent. Sub-agent labels under
-            # the same identity are normal delegation traceability.
+            # the same identity are normal subtask traceability.
             "claimed_mismatch": _claimed_mismatch(
                 claimed_actor_id, owner_agent_id,
                 store=self.agent_store),
-            "delegation_note": sanitize_text(delegation_note),
+            "note": sanitize_text(note),
             "depth": (int(parent.get("depth") or 0) + 1)
                      if parent else 0,
             "created_at": now, "updated_at": now,
@@ -684,14 +668,13 @@ class ProtocolStore:
             self._ensure_loaded()
             task = self._tasks.get(task_id)
             return bool(task and not task.get("temporary")
-                        and task.get("status") not in TERMINAL
-                        and task.get("status") != "offered")
+                        and task.get("status") not in TERMINAL)
 
     def validate_task_for_write(self, task_id: str | None,
                                 identity) -> dict | None:
         """Optional-task admission (0.10.38). No task_id = taskless
         operation, allowed. An explicit task_id is NEVER downgraded:
-        nonexistent 404, another agent's 403, terminal/offered 409.
+        nonexistent 404, another agent's 403, terminal 409.
         Returns the raw task or None."""
         if not task_id:
             return None
@@ -711,13 +694,6 @@ class ProtocolStore:
                     task_owner(task) != identity.agent_id:
                 raise task_not_owned_error(task, identity,
                                            store=self.agent_store)
-            if task.get("status") == "offered":
-                raise HTTPException(409, detail={
-                    "ok": False, "code": "DELEGATION_NOT_ACCEPTED",
-                    "message": "offered delegation not accepted yet",
-                    "task_id": task_id, "do_not_retry": True,
-                    "instruction": "先接受委派再推进这个子任务；"
-                        "不要绕过接受直接写。"})
             if task.get("status") in TERMINAL:
                 raise HTTPException(409, detail={
                     "ok": False, "code": "TASK_TERMINAL",
@@ -753,64 +729,6 @@ class ProtocolStore:
                 raise task_not_owned_error(task, identity,
                                            store=self.agent_store)
             return task
-
-    def ancestor_agents(self, task_id: str) -> list[str]:
-        """Owners/delegators up the parent chain (cycle guard for
-        cross-agent delegation)."""
-        with self._lock:
-            self._ensure_loaded()
-            out, seen, cur = [], set(), task_id
-            while cur and cur not in seen:
-                seen.add(cur)
-                task = self._tasks.get(cur)
-                if task is None:
-                    break
-                for agent_id in (task_owner(task),
-                                 task.get("delegated_from_agent_id")):
-                    if agent_id and agent_id not in out:
-                        out.append(agent_id)
-                cur = task.get("parent_task_id")
-            return out
-
-    def accept_delegation(self, task_id: str, identity) -> dict:
-        with self._lock:
-            self._ensure_loaded()
-            task = self._tasks.get(task_id)
-            if task is None:
-                raise HTTPException(404, "task not found")
-            if task_owner(task) != identity.agent_id:
-                raise task_not_owned_error(task, identity)
-            if task.get("status") != "offered":
-                raise HTTPException(409, detail={
-                    "ok": False, "code": "DELEGATION_NOT_OFFERED",
-                    "message": "task is not awaiting acceptance",
-                    "do_not_retry": True})
-            task["status"] = "registered"
-            task["delegation_state"] = "accepted"
-            task["updated_at"] = task["last_activity_at"] = _now()
-            self._save_locked()
-            return self._public(task, full=True)
-
-    def decline_delegation(self, task_id: str, identity,
-                           reason: str = "") -> dict:
-        with self._lock:
-            self._ensure_loaded()
-            task = self._tasks.get(task_id)
-            if task is None:
-                raise HTTPException(404, "task not found")
-            if task_owner(task) != identity.agent_id:
-                raise task_not_owned_error(task, identity)
-            if task.get("status") != "offered":
-                raise HTTPException(409, detail={
-                    "ok": False, "code": "DELEGATION_NOT_OFFERED",
-                    "message": "task is not awaiting acceptance",
-                    "do_not_retry": True})
-            task["status"] = "cancelled"
-            task["delegation_state"] = "declined"
-            task["decline_reason"] = sanitize_text(reason)
-            task["updated_at"] = task["last_activity_at"] = _now()
-            self._save_locked()
-            return self._public(task, full=True)
 
     def reconcile_operation(self, operation_id: str, action: str,
                             note: str = "",
@@ -878,16 +796,6 @@ class ProtocolStore:
             if task is None:
                 return None
             now = _now()
-            if task.get("status") == "offered" and status not in (
-                    None, "cancelled"):
-                raise HTTPException(409, detail={
-                    "ok": False, "code": "DELEGATION_NOT_ACCEPTED",
-                    "message": "offered delegation must be accepted "
-                               "or declined first",
-                    "do_not_retry": True,
-                    "instruction": "先 POST /mailbox/delegations/"
-                        f"{task_id}/accept 接受，或 /decline 拒绝，"
-                        "再推进这个子任务。"})
             if status == "completed":
                 open_children = [t for t in self._tasks.values()
                                  if t.get("parent_task_id") == task_id
@@ -1020,8 +928,7 @@ class ProtocolStore:
             return
         if task.get("status") in TERMINAL or task.get("temporary"):
             return
-        if task.get("status") in ("stale", "needs_reconciliation",
-                                  "offered"):
+        if task.get("status") in ("stale", "needs_reconciliation"):
             return
         if _now() - (task.get("last_activity_at") or 0) \
                 > self.stale_seconds:
@@ -1555,8 +1462,37 @@ class ProtocolStore:
 
         def task_of(op):
             t = self._tasks.get(op.get("task_id") or "")
-            return (op.get("intent") or
-                    (t.get("title") if t else "") or "")
+            if op.get("intent"):
+                return op["intent"]
+            if t and t.get("title"):
+                return t["title"]
+            # Session intent inheritance: an intent stated earlier
+            # in this session still names the current work.
+            for other in sorted(
+                    ops, key=lambda o: o.get("started_at") or 0,
+                    reverse=True):
+                if (other.get("agent_id") == op.get("agent_id")
+                        and other.get("instance_id")
+                        == op.get("instance_id")
+                        and other.get("intent")
+                        and now - (other.get("started_at") or 0)
+                        <= SESSION_IDLE_SECONDS):
+                    return other["intent"]
+            # Agent's latest live task names the work even when
+            # this operation was not linked to it.
+            live = [x for x in tasks
+                    if task_owner(x) == op.get("agent_id")
+                    and x.get("status") in
+                    ("registered", "active",
+                     "waiting_user", "needs_reconciliation")]
+            if live:
+                return max(live, key=lambda x:
+                           x.get("last_activity_at")
+                           or x.get("created_at") or 0
+                           ).get("title") or ""
+            # Last resort: the operation's own specific title, so
+            # the bubble always shows role · something.
+            return op.get("title") or ""
 
         with self._lock:
             self._ensure_loaded()
@@ -1632,7 +1568,7 @@ class ProtocolStore:
                     task=task_of(op))
             for task in tasks:
                 if task.get("status") in (
-                        "registered", "active", "offered"):
+                        "registered", "active"):
                     if task.get("parent_task_id") or \
                             task.get("claimed_actor_id"):
                         continue
@@ -2026,23 +1962,12 @@ class ProtocolStore:
             "auth_principal": task_owner(task),
             "owner_agent_id": task_owner(task),
             # Live lookup: panel rename reflects everywhere
-            # (bubble/timeline/mailbox), not the creation snapshot.
+            # (bubble/timeline), not the creation snapshot.
             "owner_display_name": self.agent_store.display_name(
                 task_owner(task)),
             "claimed_mismatch": bool(task.get("claimed_mismatch")),
-            "delegation_note": task.get("delegation_note", ""),
+            "note": task.get("note", ""),
             "depth": int(task.get("depth") or 0),
-            "assignee_agent_id": task.get("assignee_agent_id"),
-            "delegated_from_agent_id":
-                task.get("delegated_from_agent_id"),
-            "delegated_from_display_name": (
-                self.agent_store.display_name(
-                    task["delegated_from_agent_id"])
-                if task.get("delegated_from_agent_id") else None),
-            "delegation_state": task.get("delegation_state"),
-            "delegation_needs_gui":
-                bool(task.get("delegation_needs_gui")),
-            "decline_reason": task.get("decline_reason", ""),
             "requires_gui": bool(task.get("requires_gui")),
             "instance_id": task.get("instance_id", ""),
             "archived_at": _iso(task.get("archived_at")),
@@ -2065,7 +1990,7 @@ class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     parent_task_id: str | None = None
     claimed_actor_id: str = ""
-    delegation_note: str = ""
+    note: str = ""
     requires_gui: bool = False
 
 
@@ -2114,7 +2039,7 @@ def _identity(request: Request):
 @router.post("/protocol/tasks", dependencies=AUTH)
 def create_task(req: TaskCreate, request: Request):
     """Explicitly register a Task (optional since 0.10.38: only
-    for delegation, long goals, owner-visible progress, or an
+    for subtasks, long goals, owner-visible progress, or an
     explicit completion condition). Ordinary writes need no task;
     the server auto-records an Operation. When a task exists,
     pass its id as X-FastMesh-Task. Owned by your agent;
@@ -2126,7 +2051,7 @@ def create_task(req: TaskCreate, request: Request):
         req.title,
         parent_task_id=req.parent_task_id,
         claimed_actor_id=req.claimed_actor_id,
-        delegation_note=req.delegation_note,
+        note=req.note,
         owner_agent_id=identity.agent_id,
         owner_display_name=identity.display_name,
         requires_gui=req.requires_gui,
@@ -2261,8 +2186,10 @@ def protocol_stats(detail: int = 0):
     default (totals + compact per-agent counts); detail=1
     adds per_task rows and instance lists."""
     stats = store.stats()
+    from . import state as state_mod
     return {"ok": True,
-            "stats": stats if detail else stats_summary(stats)}
+            "stats": stats if detail else stats_summary(stats),
+            "observe_stats": state_mod.observe_stats()}
 
 
 @router.get("/protocol/tree", dependencies=AUTH)
@@ -2333,7 +2260,7 @@ _WRITE_RULES = [
 # Exempt by classification: read-only GETs, /screenshot + /wait
 # (observation; screenshot still counted), /protocol/* (task/
 # operation management itself), /intent (records its own Operation
-# with lane semantics), /mailbox/* (coordination, owner-visible),
+# with lane semantics),
 # /events/ingest (local hook scripts, cannot act).
 
 def _query_param(scope, name: str) -> str | None:
@@ -2497,19 +2424,6 @@ def _default_evidence(kind: str, path: str, payload,
         return {**insufficient, "observed": "default verify "
                                             "could not run"}
     return insufficient
-
-
-def _mailbox_unread_for(scope) -> int:
-    """Piggyback count (0.10.39): cached mailbox unread for
-    the authenticated agent, so writes double as inbox check."""
-    identity = (scope or {}).get("fastmesh_identity")
-    if identity is None:
-        return 0
-    try:
-        from .mailbox import store as mailbox_store
-        return mailbox_store.unread_count(identity.agent_id)
-    except Exception:
-        return 0
 
 
 async def _send_json(send, status: int, obj: dict):
@@ -2958,8 +2872,7 @@ class ProtocolMiddleware:
                            "result": (ex["result"]
                                       if wants_detail(scope)
                                       else slim_result(ex)),
-                           "mailbox_unread":
-                               _mailbox_unread_for(scope)}
+                           }
                 body = json.dumps(payload,
                                   ensure_ascii=False).encode()
         except Exception:

@@ -22,6 +22,22 @@ from .tray import TrayIcon
 
 REPO_URL = "https://github.com/wulaxy/fastmesh1211"
 
+# AgentKit renders from one source (agentkit/SOURCE.md) per
+# module set: gui / gui+shell / gui+fs / full. An agent only
+# reads guidance for modules the owner granted at binding.
+from .agentkit_render import ALIASES as AGENTKIT_ALIASES
+from .agentkit_render import KITS as AGENTKIT_KITS
+from .agentkit_render import build_kit as _agentkit_build
+
+
+def _agentkit_read(roots, rel):
+    for root in roots:
+        src = root / rel
+        if src.is_file():
+            return src.read_bytes()
+    return None
+
+
 # Panel event labels (0.10.41 human redesign): raw hook types like
 # "trae.task_stop" and full cwd paths read as garble on the
 # overview. The panel shows 谁的什么事 + folder name only.
@@ -350,10 +366,9 @@ class PanelApi:
 
     def get_overview(self) -> dict:
         """概览一屏 + 导航徽标: who is doing what, what needs the
-        owner (approve / reconcile / unread), nothing else."""
+        owner (approve / reconcile), nothing else."""
         from .agents import AgentStore, PresenceStore, agent_summaries
         from .intent import ConfirmationStore
-        from .mailbox import MailboxStore
         from .protocol import ProtocolStore
         protocol = ProtocolStore(data_dir=settings.data_dir,
                                  restart_honesty=False)
@@ -383,21 +398,13 @@ class PanelApi:
         from .device import DevicePendingStore
         device_pending = DevicePendingStore(
             data_dir=settings.data_dir).list_pending()
-        messages = MailboxStore(
-            data_dir=settings.data_dir).list_all(200)
-        unread = [m for m in messages
-                  if m.get("status") == "open"
-                  and not (m.get("read_by") or {})]
         return {
             "doing": doing,
             "confirmations": confirmations,
             "reconcile": reconcile,
             "reconcile_count": len(reconcile),
-            "unread_count": len(unread),
-            "unread": unread[:3],
             "device_pending": device_pending,
             "badges": {
-                "mailbox": len(unread),
                 "timeline": len(confirmations) + len(reconcile),
                 "agents": len(device_pending),
             },
@@ -623,78 +630,6 @@ class PanelApi:
         self._force_release_lease(str(agent_id))
         return {"ok": True, **self.get_agents()}
 
-    # ------------------------------------------------ mailbox
-    def get_mailbox(self, limit: int = 200) -> dict:
-        """Owner view: every message, no private channel."""
-        from .mailbox import MailboxStore
-        store = MailboxStore(data_dir=settings.data_dir)
-        return {"ok": True, "messages": store.list_all(limit),
-                "agents": self.get_agents().get("agents", [])}
-
-    def owner_send_mail(self, to_agent_id: str, body: str,
-                        msg_type: str = "note") -> dict:
-        from .mailbox import MailboxStore
-        store = MailboxStore(data_dir=settings.data_dir)
-        try:
-            message = store.send(
-                from_agent_id="owner",
-                to_agent_id=str(to_agent_id).strip().lower(),
-                msg_type=msg_type or "note", body=str(body or ""))
-        except Exception as exc:
-            detail = getattr(exc, "detail", None)
-            return {"ok": False, "error": str(detail or exc)}
-        return {"ok": True, "message": message,
-                **self.get_mailbox()}
-
-    def resolve_mail(self, message_id: str) -> dict:
-        from .mailbox import MailboxStore
-        store = MailboxStore(data_dir=settings.data_dir)
-        try:
-            store.resolve(str(message_id), "owner")
-        except Exception as exc:
-            detail = getattr(exc, "detail", None)
-            return {"ok": False, "error": str(detail or exc)}
-        return {"ok": True, **self.get_mailbox()}
-
-    def export_mailbox_md(self) -> dict:
-        """Owner-triggered one-time md snapshot (0.10.42):
-        non-authoritative, redacted, save dialog picks the
-        location (Desktop fallback). Editing the file changes
-        nothing server-side."""
-        from datetime import datetime
-
-        from .mailbox import MailboxStore, export_markdown
-        store = MailboxStore(data_dir=settings.data_dir)
-        messages = list(reversed(store.list_all(1000)))
-        text = export_markdown(messages)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M")
-        filename = f"FastMesh-信箱导出-{stamp}.md"
-        path = None
-        window = getattr(self._app, "window", None)
-        if window is not None:
-            try:
-                import webview
-                picked = window.create_file_dialog(
-                    webview.SAVE_DIALOG,
-                    directory=str(Path.home() / "Desktop"),
-                    save_filename=filename,
-                    file_types=("Markdown (*.md)",))
-                if picked:
-                    path = Path(picked[0] if isinstance(
-                        picked, (list, tuple)) else picked)
-                else:
-                    return {"ok": False, "cancelled": True}
-            except Exception:
-                path = None
-        if path is None:
-            path = Path.home() / "Desktop" / filename
-        try:
-            path.write_text(text, encoding="utf-8")
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-        return {"ok": True, "path": str(path),
-                "count": len(messages)}
-
     def copy_text(self, text: str) -> dict:
         try:
             return {"ok": clipboard.copy_text(str(text or ""))}
@@ -712,72 +647,50 @@ class PanelApi:
             subprocess.Popen(["xdg-open", str(settings.log_dir)])
         return {"ok": True}
 
-    def export_agentkit(self) -> dict:
-        """Write FastMesh-AgentKit.zip into the exchange folder
-        (设置里可自定义) for another agent: skills/docs/install
-        only, no secrets,
-        no connection config, no real IP. The agent then requests
-        device binding and the owner approves it in this panel."""
-        import zipfile
+    def export_agentkit(self, variant=None) -> dict:
+        """Write AgentKit zip(s) into the exchange folder,
+        rendered from agentkit/SOURCE.md per module set
+        (gui/gui-shell/gui-fs/full; "official" = gui alias).
+        No secrets, no connection config, no real IP. The agent
+        then requests device binding and the owner approves."""
+        if variant in (None, "", "both", "all"):
+            keys = list(AGENTKIT_KITS)
+        elif AGENTKIT_ALIASES.get(variant, variant) in AGENTKIT_KITS:
+            keys = [AGENTKIT_ALIASES.get(variant, variant)]
+        else:
+            return {"ok": False, "error": "未知接入包版本"}
         roots = []
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
             roots.append(Path(meipass))
         roots.append(Path(__file__).resolve().parents[2])
-        files = {
-            "README-接入说明.md": "agentkit/README.md",
-            "SKILL.md": "skills/SKILL.md",
-            "docs/AGENTS.md": "docs/AGENTS.md",
-            "docs/API.md": "docs/API.md",
-            "mcp_server.py": "src/fastmesh1211/mcp_server.py",
-            "client.py": "src/fastmesh1211/client.py",
-            "AGENTS.md": "AGENTS.md",
-            "START-HERE.md": "agentkit/START-HERE.md",
-            "CONNECT.md": "agentkit/CONNECT.md",
-            "install.py": "agentkit/install.py",
-                    }
+        source_raw = _agentkit_read(roots, "agentkit/SOURCE.md")
+        if source_raw is None:
+            return {"ok": False, "error": "缺少 agentkit/SOURCE.md"}
+        base = {"install.py": "agentkit/install.py",
+                "client.py": "src/fastmesh1211/client.py",
+                "mcp_server.py": "src/fastmesh1211/mcp_server.py"}
         out_dir = self._exchange_dir()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out = out_dir / "FastMesh-AgentKit.zip"
+        paths = []
         try:
-            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-                # Manifest version always matches this service build;
-                # a static file in the repo lags behind releases.
-                import json as _json
-                manifest = {"name": "FastMesh-AgentKit",
-                            "version": __version__,
-                            "min_service_version": __version__,
-                            "skills": ["fastmesh-setup",
-                                       "fastmesh-desktop",
-                                       "fastmesh-host-io"],
-                            "mcp_core_budget_bytes": 6500}
-                z.writestr("FastMesh-AgentKit/manifest.json",
-                           _json.dumps(manifest, ensure_ascii=False,
-                                       indent=1) + "\n")
-                for arc, rel in files.items():
-                    for root in roots:
-                        src = root / rel
-                        if src.is_file():
-                            z.write(src, f"FastMesh-AgentKit/{arc}")
-                            break
-                for root in roots:
-                    sk = root / "skills"
-                    if sk.is_dir():
-                        for f in sorted(sk.rglob("*")):
-                            if f.is_file() and f.parent != sk:
-                                z.write(f, "FastMesh-AgentKit/skills/"
-                                        + f.relative_to(sk).as_posix())
-                        break
-                for root in roots:
-                    ex = root / "examples"
-                    if ex.is_dir():
-                        for f in sorted(ex.iterdir()):
-                            if f.is_file():
-                                z.write(f, f"FastMesh-AgentKit/examples/{f.name}")
-                        break
+            for key in keys:
+                extra = {}
+                for arc, rel in base.items():
+                    raw = _agentkit_read(roots, rel)
+                    if raw is not None:
+                        extra[arc] = raw
+                if key == "full":
+                    raw = _agentkit_read(roots, "docs/API.md")
+                    if raw is not None:
+                        extra["docs/API.md"] = raw
+                out = _agentkit_build(
+                    key, source_raw.decode("utf-8"), __version__,
+                    extra, out_dir)
+                paths.append(str(out))
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
-        return {"ok": True, "path": str(out)}
+        return {"ok": True, "path": paths[0], "paths": paths,
+                "variants": keys}
 
     def reconcile_execution(self, task_id: str, execution_id: str,
                             action: str) -> dict:
@@ -841,14 +754,6 @@ class PanelApi:
         result = store.delete_operations(
             list(operation_ids or []), clear_all=bool(clear_all))
         return {"ok": True, **result, **self.get_timeline(100)}
-
-    def delete_mail(self, message_ids) -> dict:
-        """Owner-panel only: delete mailbox messages by id."""
-        from .mailbox import MailboxStore
-        store = MailboxStore(data_dir=settings.data_dir)
-        deleted = store.delete_messages(list(message_ids or []))
-        return {"ok": True, "deleted": deleted,
-                **self.get_mailbox()}
 
     def delete_events(self, event_ids=None,
                       clear_all: bool = False) -> dict:
@@ -1292,8 +1197,6 @@ _ICONS = {
                    '<path d="M16 3.13a4 4 0 0 1 0 7.75"/>'),
     "history": _icon('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>'
                      '<path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>'),
-    "mail": _icon('<rect x="2" y="4" width="20" height="16" rx="2"/>'
-                  '<path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>'),
     "radio": _icon('<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/>'
                    '<path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/>'
                    '<circle cx="12" cy="12" r="2"/>'
@@ -1349,8 +1252,8 @@ button,select,input,textarea{font:inherit}
 .spacer{flex:1}
 .muted{color:var(--muted)}
 /* ---------- the one control box ---------- */
-.btn,select.ctl,input.ctl,.text-input,.mail-search,.logbar input,
-.logbar select,.compose select,.tl-filters select{
+.btn,select.ctl,input.ctl,.text-input,.logbar input,
+.logbar select,.tl-filters select{
  height:var(--ctl-h);border:1px solid var(--ctl-line);
  border-radius:var(--ctl-r);background:var(--surface);color:var(--ink);
  font-size:13px;font-weight:550;padding:0 12px;outline:none}
@@ -1395,17 +1298,17 @@ button,select,input,textarea{font:inherit}
 .btn.loading .spinner{display:block}
 .btn.loading svg{display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
-select.ctl,.text-input:is(select),.compose select,.tl-filters select,
+select.ctl,.text-input:is(select),.tl-filters select,
 .logbar select{appearance:none;-webkit-appearance:none;
  padding-right:28px;cursor:pointer;
  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
  background-repeat:no-repeat;background-position:right 9px center}
-select.ctl:hover,.compose select:hover,.tl-filters select:hover,
+select.ctl:hover,.tl-filters select:hover,
 .logbar select:hover{border-color:#a9c8f8}
-input.ctl:focus,.text-input:focus,.mail-search:focus,
+input.ctl:focus,.text-input:focus,
 .logbar input:focus,select.ctl:focus,.compose select:focus,
 .tl-filters select:focus,.logbar select:focus,
-.compose textarea:focus,textarea.ssh-input:focus{
+textarea.ssh-input:focus{
  border-color:var(--blue);box-shadow:var(--ring)}
 .text-input{width:100%;min-width:0;font-weight:400}
 textarea.text-input{height:auto;min-height:64px;padding:7px 12px;
@@ -1681,7 +1584,7 @@ textarea.ssh-input{width:100%;border:1px solid var(--ctl-line);
  border-top:1px solid var(--line-soft);border-radius:8px;
  transition:background .12s}
 .tl:first-of-type{border-top:0}
-.tl:hover,.mail:hover,.ev:hover{background:var(--hover)}
+.tl:hover,.ev:hover{background:var(--hover)}
 .tl-main{display:grid;align-items:center;column-gap:10px;
  grid-template-columns:16px 82px 96px 1fr auto auto auto;
  min-height:24px}
@@ -1699,6 +1602,10 @@ textarea.ssh-input{width:100%;border:1px solid var(--ctl-line);
 .tl details[open]>summary:before{content:"⌄ "}
 .tl .detail{color:var(--muted);font-size:12px;line-height:1.65;
  padding:3px 0 2px;word-break:break-word}
+.tl .detail-row{display:grid;grid-template-columns:40px 1fr;
+ column-gap:8px;align-items:baseline}
+.tl .detail-row b{font-weight:600;color:var(--body);
+ text-align:right;white-space:nowrap}
 .tl .recon{margin:4px 0 2px 26px}
 .tl .recon .detail{padding:0}
 .tl .recon .btns{margin-top:6px}
@@ -1715,52 +1622,6 @@ textarea.ssh-input{width:100%;border:1px solid var(--ctl-line);
 .ev .etype{font-weight:600;white-space:nowrap}
 .ev .efolder{color:var(--muted);overflow:hidden;
  text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
-/* ---------- mailbox ---------- */
-#page-mailbox.active{display:flex;flex-direction:column;
- height:calc(100vh - 60px)}
-#page-mailbox h1{margin-bottom:12px}
-.mail-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
- padding:12px 14px;background:var(--surface);
- border:1px solid var(--line);border-radius:14px 14px 0 0;
- border-bottom:1px solid var(--line-soft)}
-.mail-search{width:170px;font-weight:400}
-.mail-count{color:var(--muted);font-size:12px;white-space:nowrap}
-#mail-list{flex:1;min-height:0;overflow-y:auto;
- background:var(--surface);border:1px solid var(--line);
- border-top:0;border-radius:0 0 14px 14px;padding:4px 14px;
- box-shadow:var(--shadow)}
-.mail{display:flex;gap:10px;padding:9px 8px;margin:0 -8px;
- border-top:1px solid var(--line-soft);align-items:flex-start;
- cursor:pointer;border-radius:8px;transition:background .12s}
-.mail:first-of-type{border-top:0}
-.mail .row-check{margin-top:3px}
-.mail .grow{flex:1;min-width:0}
-.mail .head{font-weight:600;font-size:13.5px;display:flex;gap:8px;
- align-items:center;flex-wrap:wrap;min-height:24px}
-.mail .head .acts{margin-left:auto;display:flex;gap:2px}
-.mail .body{color:var(--muted);font-size:13px;line-height:1.55;
- margin-top:1px;word-break:break-word;white-space:pre-wrap;
- display:-webkit-box;-webkit-line-clamp:2;
- -webkit-box-orient:vertical;overflow:hidden}
-.mail .foot{color:var(--amber);font-size:12px;margin-top:2px}
-.unread-dot{width:8px;height:8px;border-radius:50%;
- background:var(--blue);flex-shrink:0;margin-top:7px;
- box-shadow:0 0 0 3px var(--ice)}
-.compose{display:flex;gap:8px;align-items:flex-end;margin-top:12px;
- padding:12px 14px;background:var(--surface);
- border:1px solid var(--line);border-radius:14px;
- box-shadow:var(--shadow)}
-.compose select{max-width:170px}
-.compose textarea{flex:1;min-width:0;min-height:var(--ctl-h);
- border:1px solid var(--ctl-line);border-radius:var(--ctl-r);
- padding:6px 12px;color:var(--ink);background:var(--surface);
- outline:none;resize:none;line-height:1.5;max-height:120px;
- overflow-y:auto;font-size:13.5px}
-.send-hint{color:var(--muted);font-size:12px;padding:5px 2px 0;
- text-align:right}
-.mail-detail-body{white-space:pre-wrap;word-break:break-word;
- line-height:1.7;color:var(--body);max-height:46vh;overflow-y:auto;
- text-align:left}
 /* ---------- settings ---------- */
 .switch-grid{display:grid;grid-template-columns:1fr 1fr;column-gap:36px}
 @media(max-width:760px){.switch-grid{grid-template-columns:1fr}}
@@ -1836,8 +1697,6 @@ div.log .empty{color:var(--muted);padding:8px 6px}
   transition:none!important}}
 .sect>.agent-line2{padding:0}
 .stack{margin-top:10px}
-.tl-main details{display:contents}
-.tl-main .detail{grid-column:2/-1}
 .tl details.folded{margin:2px 0 2px 26px}
 </style></head><body>
 <aside>
@@ -1847,7 +1706,6 @@ div.log .empty{color:var(--muted);padding:8px 6px}
   <button data-page="home" class="active">__ICON_dashboard__概览</button>
   <button data-page="agents">__ICON_users__接入 Agent<span class="badge" id="badge-agents"></span></button>
   <button data-page="timeline">__ICON_history__时间线<span class="badge" id="badge-timeline"></span></button>
-  <button data-page="mailbox">__ICON_mail__信箱<span class="badge" id="badge-mailbox"></span></button>
   <button data-page="listeners">__ICON_radio__监听</button>
   <button data-page="settings">__ICON_settings__设置</button>
   <button data-page="logs">__ICON_filetext__日志</button>
@@ -1909,8 +1767,13 @@ div.log .empty{color:var(--muted);padding:8px 6px}
   </div>
   <div class="sect">
    <div class="sect-head"><h2>接入新 Agent</h2>
-    <button class="btn ghost" onclick="exportKit()">__ICON_folder__导出接入包</button></div>
-   <div class="agent-line2">新 Agent 先进同一个内网、主动申请绑定，你在这里批准。</div>
+    <span>
+    <button class="btn ghost" onclick="exportKit('gui')">__ICON_folder__导出 GUI 版</button>
+    <button class="btn ghost" onclick="exportKit('gui-shell')">__ICON_folder__导出 GUI+Shell 版</button>
+    <button class="btn ghost" onclick="exportKit('gui-fs')">__ICON_folder__导出 GUI+文件 版</button>
+    <button class="btn ghost" onclick="exportKit('full')">__ICON_folder__导出全量版</button>
+    </span></div>
+   <div class="agent-line2">按 Agent 缺什么选：已有官方工具+SSH 选 GUI 版（FastMesh-AgentKit-GUI.zip），只缺 shell 加 Shell、只缺文件加文件，都缺选全量版（FastMesh-AgentKit-Full.zip）。导出后给新 Agent，它进内网申请，你在这里批准。</div>
   </div>
   <div class="sect">
    <div class="sect-head"><h2>已登记 Agent</h2>
@@ -1958,34 +1821,6 @@ div.log .empty{color:var(--muted);padding:8px 6px}
   <div id="task-list"></div>
   <div id="confirm-list"></div>
   <div id="timeline-list"><div class="empty">加载中…</div></div>
- </section>
- <section class="page" id="page-mailbox">
-  <h1>信箱</h1>
-  <div class="mail-tools">
-   <div class="seg" id="mail-filter">
-    <button data-f="all" class="active" onclick="setMailFilter('all')">全部</button>
-    <button data-f="unread" onclick="setMailFilter('unread')">未读</button>
-   </div>
-   <input class="mail-search" id="mail-q" placeholder="搜索留言"
-    oninput="renderMailbox(mailCache)">
-   <span class="mail-count" id="mail-count"></span>
-   <span class="spacer"></span>
-   <button class="btn ghost danger" id="mail-del-sel" disabled
-    onclick="deleteMailSelected()">删除选中</button>
-   <button class="btn ghost" onclick="exportMailboxMd()">导出</button>
-   <button class="btn ghost" onclick="loadMailbox()">刷新</button>
-  </div>
-  <div id="mail-list"><div class="empty">加载中…</div></div>
-  <div>
-   <div class="compose">
-    <select id="mail-to" aria-label="发给"></select>
-    <textarea id="mail-body" rows="1" placeholder="写点什么…"
-     oninput="growCompose(this)"
-     onkeydown="if(event.key==='Enter'&&event.shiftKey&&!event.isComposing){event.preventDefault();ownerSendMail();}"></textarea>
-    <button class="btn primary" onclick="ownerSendMail()">发送</button>
-   </div>
-   <div class="send-hint">Enter 换行 · Shift+Enter 发送</div>
-  </div>
  </section>
  <section class="page" id="page-listeners">
   <h1>监听</h1>
@@ -2085,17 +1920,6 @@ div.log .empty{color:var(--muted);padding:8px 6px}
   </div>
  </section>
 </div></main>
-<div id="mail-detail" class="modal-wrap" style="display:none" onclick="if(event.target===this)closeMailDetail()">
- <div class="dialog wide">
-  <h2 id="md-title"></h2>
-  <p class="hint" id="md-meta"></p>
-  <div class="mail-detail-body" id="md-body"></div>
-  <div class="btns spread">
-   <button class="btn ghost danger" id="md-delete">删除</button>
-   <span class="spacer"></span>
-   <button class="btn" id="md-reply">回复</button>
-   <button class="btn primary" onclick="closeMailDetail()">关闭</button>
-  </div></div></div>
 <div id="toast"></div>
 <div id="modal"><div class="dialog"><h2 id="m-title"></h2><p id="m-text"></p>
  <div class="btns"><button class="btn" id="m-cancel" onclick="closeModal()">取消</button>
@@ -2114,7 +1938,6 @@ function goPage(name){
  if(name==='listeners')loadListeners();
  if(name==='timeline')loadTimeline();
  if(name==='agents')loadAgents();
- if(name==='mailbox')loadMailbox();
  if(name==='home'){loadHomeEvents();loadOverview();}
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>goPage(b.dataset.page));
@@ -2212,7 +2035,6 @@ function doingText(a){
  return '空闲';}
 function renderOverview(r){
  overview=r;
- setBadge('badge-mailbox',r.badges.mailbox);
  setBadge('badge-timeline',r.badges.timeline);
  setBadge('badge-agents',(r.badges&&r.badges.agents)||0);
  const needs=[];
@@ -2243,12 +2065,6 @@ function renderOverview(r){
    '<div class="t">设备绑定申请：'+esc(d.device_name||'未命名设备')+'</div>'+
    '<div class="d">'+esc(d.ip)+(d.claimed_agent_id?' · 自称 '+esc(d.claimed_agent_id):'')+'</div></div>'+
    '<button class="btn primary" onclick="goPage(\'agents\')">去批准</button></div>');});
- if(r.unread_count)
-  needs.push('<div class="need">__ICON_mail__<div class="grow">'+
-   '<div class="t">信箱有 '+r.unread_count+' 条未读留言</div>'+
-   '<div class="d">'+esc((r.unread[0]||{}).from_display_name||'')+'：'+
-   esc(((r.unread[0]||{}).body||'').slice(0,60))+'</div></div>'+
-   '<button class="btn ghost" onclick="goPage(\'mailbox\')">去看</button></div>');
  document.getElementById('home-needs').innerHTML=needs.length?needs.join('')
   :'<div class="empty">没有需要你处理的事。</div>';
  const doing=(r.doing||[]).filter(a=>a.enabled!==false);
@@ -2286,14 +2102,14 @@ function tlRow(e){
    ?(e.duration_ms/1000).toFixed(1)+' 秒':e.duration_ms+' 毫秒'):'',
   e.retries?'重试 '+e.retries+' 次':''].filter(Boolean).join(' · ');
  const detail=[];
- if(e.target)detail.push('目标：'+esc(e.target));
- if(e.summary)detail.push(esc(e.summary));
- if(e.task_title)detail.push('任务：'+esc(e.task_title));
+ if(e.task_title)detail.push(['任务',e.task_title]);
+ if(e.target)detail.push(['目标',e.target]);
+ if(e.summary)detail.push(['说明',e.summary]);
  if(e.evidence&&e.evidence.effect_status)
-  detail.push('效果：'+esc({confirmed:'已确认',not_confirmed:'未确认',
+  detail.push(['效果',{confirmed:'已确认',not_confirmed:'未确认',
    violated:'不符',unknown:'未知',not_requested:'未验证',
    insufficient:'未确认'}[e.evidence.effect_status]||
-   e.evidence.effect_status));
+   e.evidence.effect_status]);
  const reconBlock=recon?'<div class="recon"><div class="detail">'
   +'需要你核对：这步没法确认生效没有。'
   +(e.target?'请看它现在是不是该有的样子：'+esc(e.target)+'。'
@@ -2314,10 +2130,12 @@ function tlRow(e){
   +esc(what)+'</span>'
   +'<span class="tl-meta">'+esc(meta)+'</span>'
   +'<span class="chip '+rc+'">'+rt+'</span>'
+  +'<span></span></div>'
   +(detail.length?'<details><summary>详情</summary>'
-   +'<div class="detail">'+detail.join('<br>')+'</div></details>'
-   :'<span></span>')
-  +'</div>'+reconBlock+'</div>';
+   +'<div class="detail">'+detail.map(d=>
+    '<div class="detail-row"><b>'+esc(d[0])+'</b><span>'
+    +esc(d[1])+'</span></div>').join('')+'</div></details>':'')
+  +reconBlock+'</div>';
 }
 const TL_KINDS={gui:'操作桌面',exec:'执行命令',file:'文件',
  process:'进程',config:'设置',intent:'意图',screenshot:'截图',
@@ -2365,7 +2183,7 @@ function renderTimeline(r){
  const openTasks=(r.tasks||[]).filter(t=>!['completed','cancelled','failed'].includes(t.status)
   &&(tlAgent==='all'||(t.owner_agent_id||t.agent_id)===tlAgent)
   &&tlKind==='all');
- const TL_TASK={registered:'已登记',offered:'待接受',active:'进行中',waiting_user:'等你',stale:'状态过期',needs_reconciliation:'待核对'};
+ const TL_TASK={registered:'已登记',active:'进行中',waiting_user:'等你',stale:'状态过期',needs_reconciliation:'待核对'};
  document.getElementById('task-list').innerHTML=(tlFilter==='all'&&openTasks.length)
   ?'<div class="sect-head"><h2>未收尾</h2></div>'+openTasks.map(t=>
    '<div class="row task-row"><div class="row-main"><div class="label">'+esc(t.title)+'</div>'+
@@ -2708,132 +2526,8 @@ function askDeleteAgent(id,name){
   if(r.ok){renderAgents(r);toast('已删除');}
   else toast('删除失败',true);});
  document.getElementById('m-ok').className='btn danger-solid';}
-async function exportKit(){const r=await api().export_agentkit();
- toast(r.ok?'已导出到交换文件夹':'导出失败',!r.ok);}
-/* ---------- mailbox ---------- */
-const MAIL_TYPE={note:'留言',request:'请求',handover:'交接',blocked:'阻塞',done:'完成'};
-const MAIL_STATUS={open:'未读',acked:'已读',resolved:'已解决'};
-const DELEG_STATE={offered:'委派等待接受',accepted:'委派已接受',
- declined:'委派已拒绝',done:'委派已完成',completed:'委派已完成'};
-let mailFilter='all',mailCache=null;
-function setMailFilter(f){mailFilter=f;
- document.querySelectorAll('#mail-filter button').forEach(b=>
-  b.classList.toggle('active',b.dataset.f===f));
- if(mailCache)renderMailbox(mailCache);}
-async function exportMailboxMd(){
- const r=await api().export_mailbox_md();
- if(r.ok)toast('已导出 '+r.count+' 条到 '+r.path);
- else if(!r.cancelled)toast('导出失败：'+(r.error||''),true);}
-async function loadMailbox(){
- try{renderMailbox(await api().get_mailbox(),true);}catch(e){}}
-function growCompose(t){t.style.height='auto';
- t.style.height=Math.min(t.scrollHeight,120)+'px';}
-function replyMail(id,name){
- const sel=document.getElementById('mail-to');
- if(sel&&[...sel.options].some(o=>o.value===id))sel.value=id;
- const box=document.getElementById('mail-body');
- box.placeholder='回复 '+name+'…';box.focus();}
-function renderMailbox(r,scrollBottom){
- if(!r)return;
- mailCache=r;
- const all=[...(r.messages||[])].reverse(); /* 旧→新，像聊天 */
- const isUnread=m=>m.status==='open'&&
-  !Object.keys(m.read_by||{}).length;
- const unreadN=all.filter(isUnread).length;
- const cnt=document.getElementById('mail-count');
- if(cnt)cnt.textContent=unreadN?unreadN+' 条未读':'共 '+all.length+' 条';
- const q=(document.getElementById('mail-q')?.value||'').trim().toLowerCase();
- let msgs=mailFilter==='unread'?all.filter(isUnread):all;
- if(q)msgs=msgs.filter(m=>((m.body||'')+' '+(m.from_display_name||'')+
-  ' '+(m.to_display_name||'')).toLowerCase().includes(q));
- const sel=document.getElementById('mail-to');
- if(sel&&r.agents){const cur=sel.value;
-  sel.innerHTML='<option value="all">全部</option>'
-   +r.agents.map(a=>
-   '<option value="'+esc(a.agent_id)+'">'+esc(a.display_name)+'</option>').join('');
-  if(cur&&[...sel.options].some(o=>o.value===cur))sel.value=cur;}
- const el=document.getElementById('mail-list');
- if(!el)return;
- const nearBottom=el.scrollHeight-el.scrollTop-el.clientHeight<80;
- el.innerHTML=msgs.length?msgs.map(m=>{
-  const unread=isUnread(m);
-  const deleg=m.delegation?(DELEG_STATE[m.delegation.state]||'委派'):'';
-  const acts='<span class="acts">'
-   +(m.from_agent_id!=='owner'
-    ?'<button class="btn ghost" onclick="event.stopPropagation();replyMail(\''
-     +esc(m.from_agent_id)+'\',\''+esc(m.from_display_name)+'\')">回复</button>':'')
-   +(m.status!=='resolved'
-    ?'<button class="btn ghost" onclick="event.stopPropagation();resolveMail(\''+m.id+'\')">标已解决</button>':'')
-   +'<button class="btn ghost row-del" onclick="event.stopPropagation();deleteMail([\''+m.id+'\'])">删除</button></span>';
-  const foot=[m.redacted?'含疑似密钥，已打码':'',deleg]
-   .filter(Boolean).join(' · ');
-  return '<div class="mail" onclick="openMailDetail(\''+m.id+'\')">'
-   +'<input type="checkbox" class="row-check mail-check" value="'+esc(m.id)
-   +'" onclick="event.stopPropagation()" onchange="mailSelChanged()" aria-label="选中这条">'
-   +(unread?'<span class="unread-dot"></span>':'')
-   +'<div class="grow">'
-   +'<div class="head">'+esc(m.from_display_name)+' → '+esc(m.to_display_name)
-   +'<span class="chip">'+esc(MAIL_TYPE[m.type]||'留言')+'</span>'
-   +'<span class="chip '+(unread?'blue':m.status==='resolved'?'ok':'')+'">'
-   +esc(MAIL_STATUS[m.status]||m.status)+'</span>'
-   +'<time>'+esc(fmtTime(m.created_at))+'</time>'+acts+'</div>'
-   +'<div class="body">'+esc(m.body)+'</div>'
-   +(foot?'<div class="foot">'+esc(foot)+'</div>':'')
-   +'</div></div>';
- }).join(''):'<div class="empty">'+(q?'没找到'
-  :mailFilter==='unread'?'没有未读':'还没有留言')+'</div>';
- if(scrollBottom||nearBottom)el.scrollTop=el.scrollHeight;}
-async function ownerSendMail(){
- const to=document.getElementById('mail-to').value;
- const box=document.getElementById('mail-body');
- const body=box.value.trim();
- if(!body){toast('先写内容',true);box.focus();return;}
- const r=await api().owner_send_mail(to,body,'note');
- if(r.ok){box.value='';growCompose(box);box.placeholder='写点什么…';
-  renderMailbox(r,true);loadOverview();toast('已发送');box.focus();}
- else toast('发送失败：'+(r.error||''),true);}
-async function resolveMail(id){
- const r=await api().resolve_mail(id);
- if(r.ok){renderMailbox(r);loadOverview();}}
-let mailDetailId=null;
-function mailSelChanged(){
- const n=document.querySelectorAll('.mail-check:checked').length;
- const b=document.getElementById('mail-del-sel');
- if(b){b.disabled=!n;b.textContent=n?'删除选中（'+n+'）':'删除选中';}}
-function deleteMail(ids){
- if(!ids.length)return;
- ask('删除留言','删掉这 '+ids.length+' 条留言？删了找不回来，Agent 那边也看不到了。',
-  async()=>{
-   const r=await api().delete_mail(ids);
-   if(r.ok){closeMailDetail();renderMailbox(r);loadOverview();
-    mailSelChanged();toast('已删 '+r.deleted+' 条');}
-   else toast('删除失败'+(r.error?'：'+r.error:''),true);});}
-function deleteMailSelected(){
- deleteMail([...document.querySelectorAll('.mail-check:checked')]
-  .map(c=>c.value));}
-function openMailDetail(id){
- const m=((mailCache&&mailCache.messages)||[]).find(x=>x.id===id);
- if(!m)return;
- mailDetailId=id;
- document.getElementById('md-title').textContent=
-  m.from_display_name+' → '+m.to_display_name;
- document.getElementById('md-meta').textContent=
-  (MAIL_TYPE[m.type]||'留言')+' · '+
-  (MAIL_STATUS[m.status]||m.status)+' · '+fmtTime(m.created_at)+
-  (m.redacted?' · 含疑似密钥，已打码':'');
- document.getElementById('md-body').textContent=m.body||'';
- const reply=document.getElementById('md-reply');
- reply.style.display=m.from_agent_id==='owner'?'none':'';
- reply.onclick=()=>{closeMailDetail();
-  replyMail(m.from_agent_id,m.from_display_name);};
- document.getElementById('md-delete').onclick=()=>deleteMail([id]);
- document.getElementById('mail-detail').style.display='flex';}
-document.addEventListener('keydown',e=>{
- if(e.key==='Escape')closeMailDetail();});
-function closeMailDetail(){
- mailDetailId=null;
- const e=document.getElementById('mail-detail');
- if(e)e.style.display='none';}
+async function exportKit(variant){const r=await api().export_agentkit(variant);
+ toast(r.ok?'已导出接入包到交换文件夹':'导出失败',!r.ok);}
 /* ---------- chrome: toast/modal/state ---------- */
 let toastTimer=null;
 function toast(t,isError){const e=document.getElementById('toast');

@@ -22,7 +22,7 @@ _LEGACY_DATA_FILES = (
     "config.json", "agents.json", "adapters.json",
     "confirmations.json", "device_pending.json", "events.jsonl",
     "events-inbox.jsonl", "gui-ops.json", "lease-control.json",
-    "mailbox.json", "presence.json", "protocol.json",
+    "presence.json", "protocol.json",
     "service.json", "update-state.json", "virtual-clipboards.json",
     ".agent-active", ".control-state.json", ".ensure-service",
     ".show-window", ".resume-agent",
@@ -84,7 +84,7 @@ class Settings:
     data_dir: Path = field(default_factory=_default_data_dir)
     log_dir: Path | None = None
     tasks_dir: Path | None = None
-    # Shared exchange folder: logs/mailbox/agent interaction
+    # Shared exchange folder: logs/agent interaction
     # files agents and owner pass around. Owner-configurable in
     # the panel; exposed in snapshot/agents-me.
     exchange_dir: Path | None = None

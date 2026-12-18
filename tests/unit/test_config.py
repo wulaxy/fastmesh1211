@@ -38,7 +38,7 @@ def test_legacy_install_root_migrates_into_data(tmp_path):
         "log_dir": str(tmp_path / "logs"),
     }), encoding="utf-8")
     (tmp_path / "agents.json").write_text("{}", encoding="utf-8")
-    (tmp_path / "mailbox.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "protocol.json").write_text("{}", encoding="utf-8")
     (tmp_path / "logs").mkdir()
     (tmp_path / "logs" / "agent.log").write_text("x", encoding="utf-8")
     (tmp_path / "exchange").mkdir()
@@ -47,7 +47,7 @@ def test_legacy_install_root_migrates_into_data(tmp_path):
     assert settings.exchange_dir == tmp_path / "exchange"
     settings.ensure_dirs()
     assert (tmp_path / "data" / "agents.json").is_file()
-    assert (tmp_path / "data" / "mailbox.json").is_file()
+    assert (tmp_path / "data" / "protocol.json").is_file()
     assert (tmp_path / "data" / "logs" / "agent.log").is_file()
     assert (tmp_path / "data" / "config.json").is_file()
     assert not (tmp_path / "config.json").exists()

@@ -1068,6 +1068,19 @@ class ActivityMiddleware:
                 task_label = urllib.parse.unquote(
                     hdrs.get("x-fastmesh-intent") or "")
                 _tid = hdrs.get("x-fastmesh-task") or ""
+                if not task_label and not _tid:
+                    from .protocol import store as _pstore2
+                    _live = [t for t in _pstore2.list_tasks()
+                             if t.get("owner_agent_id")
+                             == identity.agent_id
+                             and t.get("status") in
+                             ("registered", "active")]
+                    if _live:
+                        task_label = max(
+                            _live, key=lambda t:
+                            t.get("last_activity_at")
+                            or t.get("created_at") or 0
+                        ).get("title") or ""
                 if _tid:
                     from .protocol import store as _pstore
                     _task = _pstore.get_task(_tid)

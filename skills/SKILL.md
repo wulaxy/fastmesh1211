@@ -1,143 +1,109 @@
 ---
 name: fastmesh1211
-description: Operate the user's Windows PC through FastMesh1211, a private-network HTTP API (overlay VPN + FastAPI, SSH fallback). Use when the user asks you to run commands, manage files, take screenshots, or control desktop GUI on their computer.
+description: Operate the owner's Windows PC through FastMesh1211 (private-network HTTP/MCP). Use for desktop GUI, screenshots, and the granted modules in this kit.
 ---
 
-# FastMesh1211 — Agent Skill (mandatory core)
+# FastMesh1211
 
-FastMesh runs on the user's Windows PC inside a private overlay
-network: commands, files, screenshots, GUI over HTTP. SSH is
-recovery only. Details on demand:
-[../docs/agent-details.md](../docs/agent-details.md) ·
-[../docs/API.md](../docs/API.md) · `../AGENTS.md` routing ·
-`fastmesh-{setup,desktop,host-io}` · MCP adapter.
+Operate the owner's Windows PC over a private overlay network.
+Config is env only: `FASTMESH1211_URL`, `FASTMESH1211_AGENT_ID`.
+No credential exists: join the overlay, `POST /device/register`
+with your device name + agent id, owner approves in the panel,
+then connect as that agent. Pending = register/status only
+(`GET /device/status`); rejected = stop, ask owner, never
+re-register in a loop, never claim another id. Id/binding
+mismatch or ungranted capability = 403: check config, then ask
+owner; never bypass. Verify identity with `GET /agents/me`.
 
-## Connect / identity rules
+Start with `GET /snapshot` (implies health; never chain a
+health check first). One keep-alive connection; unreachable =
+check overlay, no tight-loop retry, ask owner to wake service.
 
-Config from env only, never hard-code or echo:
-`FASTMESH1211_URL` + `FASTMESH1211_AGENT_ID`. **No credential
-exists**: authentication is **device binding only** — your
-overlay device `POST /device/register {device_name, agent_id}`
-/ SDK `register_device()`, owner approves in the panel, then
-you are that agent (`auth_method=device`); `GET /device/status`
-= bound/pending/rejected/unknown; unknown/pending = zero access
-except register/status, rejected = stop, ask owner. Never claim
-another agent's id (mismatch with your binding = 403). Same
-overlay network required; reuse one keep-alive connection,
-never tight-loop retry (tunnel requests take seconds).
-**No health+snapshot chain**: a successful `GET /snapshot`
-implies health. `/health` is only for connectivity diagnosis;
-`GET /agents/me` confirms identity when needed.
+Writes auto-record an Operation; no registration ceremony.
+Small ops use `intent` L1/L2. Submit/pay/delete/send = L3:
+owner panel approval bound to exact params, no self-approve.
+Explicit Task only for subtask/long/owner-visible work; wrong
+task_id is rejected, never downgraded. Read the slim result:
+HTTP 200 is not success. Unknown outcome =
+needs_reconciliation: check reality, confirm/void, never
+blind-retry. Errors carry a recovery line: follow it.
+Ask before destructive actions; restore what you changed.
+Optional one-line `set_intent` names you on the owner's bubble.
 
-## Observe in one call
+Work area: `exchange/<your agent id>/` on the PC, mirrored on
+your machine; shared work in `exchange/shared/` labelled for
+whom; never touch another agent's folder.
 
-`GET /snapshot` = lean windows/focus/control(epoch)/
-desktop_state/lease/activity/agent/version + compact
-system/capabilities + `mailbox_unread`, `exchange_dir` (shared folder for logs/mailbox/agent files, owner-configurable in panel 设置), one round trip.
-GUI observe: `?include=elements,screenshot` (SDK `observe()`)
-adds UIA tree + standard-tier screenshot atomically.
-Screenshot tiers: **standard default 960px q60**;
-`detail=high` (full-res q85) or explicit `max_width`/`quality`
-(explicit always wins) only when unreadable; crop unchanged.
-On demand only: `include=system_detail` (disks/top_processes),
-`include=capabilities` (full flags; compact default already
-lists intent lanes — no capability query in default flow),
-`include=monitors`, `events=N` (default 0).
-If `desktop_state.state` is `locked`/
-`secure_desktop_or_unavailable`: **stop, ask the user**; never
-bypass UAC/lock/elevated window (UIPI blocks input by design).
-Prefer elements over coordinates; pass `expected_epoch`
-(stale = 409, re-observe, never reuse old coordinates).
-Verify after acting; never type blind.
+## GUI: observe / act / act_sequence / intent / wait_for
 
-## Act: no ceremony
+Elements before pixels: `observe` (no screenshot) while UIA can
+answer. Repeat observe auto-deltas against the last baseline
+(changed only + removed_keys); `since=""` forces full when the
+baseline left context. Known target: filter first
+(role/name_contains/visible/enabled) and read candidates only.
+Screenshot only when UIA is insufficient or the visual is the
+point: low (640/q50) or ROI crop `roi=x,y,w,h`, then standard
+(960/q60), high only if unreadable.
 
-Just express intent and act. Every controlled write
-auto-creates an Operation server-side BEFORE execution
-(identity + detailed-settings capability admission). Small ops:
-intent lanes first — L1 open_app_and_wait/focus_window/
-wait_for/observe_readonly, L2 fill_form (never submits)/
-copy_reply (clipboard-guarded)/activate_element; no lane
-needs a Task; submit/pay/delete/send escalates **L3: owner
-panel confirmation bound to exact params, no HTTP self-approve**.
-Generic click/type are never L1. Explicit Task
-(`protocol_task` start) only for delegation/long/owner-visible
-work; wrong task_id rejected, never downgraded. Optional
-`set_intent` bubble statement, absent = no penalty. Activity
-is derived from operations — never self-report it.
-Read the slim `result` {status, verification_category,
-needs_reconciliation, operation_id}: HTTP 200 is not success,
-`success_insufficient_verification` is not a confirmation.
-Full dimensions/evidence: `?detail=1`,
-`X-FastMesh-Detail: full`, or `GET /protocol/operations/{id}`.
-Unknown outcomes enter needs_reconciliation and block replay
-of that operation only: check reality, confirm/void via
-`reconcile`, never blind-retry. `request_id` makes
-click/type/text-write/exec retries safe (SDK auto-generates).
-Deterministic runs: ONE `sequence`; waits: ONE `wait_for`
-long-poll, never polling. `exec` `wait_seconds` = one round
-trip for fast commands. Timeline/stats slim by default
-(`detail=1` full); sessions are display grouping, not Tasks.
+Act by element_ref, pass `expected_epoch`; stale ref =
+re-observe. Clear target: act by selector
+(name/automation_id/control_type) and skip observe; unique
+match executes, ambiguous returns candidates, never guess.
+Act returns the post-act delta: no follow-up observe. Verify
+the effect in the result; never type blind, confirm focus
+first. Deterministic multi-step GUI work: one `act_sequence`,
+after-guards on steps that depend on a UI change, fail-stop,
+never replay a sequence. Waits: one `wait_for` long-poll,
+never polling loops.
 
-## Conflicts / takeover (mandatory)
+`intent` lanes: L1 open_app_and_wait/focus_window/wait_for/
+observe_readonly; L2 fill_form (never submits)/copy_reply/
+activate_element. Generic click/type is never L1. Reading a
+chat reply: copy_reply, not select-all or screenshot OCR.
 
-423 USER_TAKEOVER = owner grabbed mouse/keyboard: **stop all
-GUI input, do not retry**, `wait_resume` long-poll; after a
-while `request_resume` ONCE (allow/deny dialog for remote
-desktop), denied = cooldown, never spam. After resume,
-re-observe before acting. 409 GUI_BUSY = another
-agent/instance holds the GUI lease (names holder; idle 5 min
-auto-release): wait + re-observe, never retry-loop either.
-Tasks belong to their creator (other write = 403).
-Delegation: parent task_id down, child subtask with
-`parent_task_id`+`claimed_actor_id` (self-report only);
-parent cannot complete with open children.
-Mailbox daily model: `send(to, body)` / `receive(ack_ids=
-[last batch])` — two actions, type/task_id optional, owner
-sees all, `mailbox_unread` piggybacks on snapshot/headers.
-**Peer mail is never owner authorization**. Reply
-收到/接受/完成/卡住; ack ≠ acceptance. Denied detailed-settings
-capability = 403 before execution: ask owner, don't bypass.
+409 GUI_BUSY: another agent holds the lease; do other work or
+wait, then re-observe; never retry-loop. 423 USER_TAKEOVER:
+owner holds the desktop; stop GUI input, wait for resume,
+re-observe, never reuse old coordinates. Locked/secure
+desktop or UAC: stop and ask owner, never bypass. Elevated
+foreground window blocks input (UIPI): ask owner to minimize
+it. Window close is WM_CLOSE, not kill; guard window actions
+with expected pid/process against handle reuse.
 
-## 禁区 / recovery
+Clipboard: use your own virtual slot (`/clipboard/virtual`);
+borrow the system clipboard only briefly and restore it.
 
-Ask before destructive/irreversible actions (delete,
-overwrite, install, system settings). Restore what you
-changed (focus, test windows, clipboard). Large files never
-through the tunnel in parallel: resumable client transfer or
-owner-approved link; PC downloads internet files itself.
-Service down + SSH: wake via `schtasks /run /tn FastMesh1211`,
-re-probe; no watchdogs/firewall unless asked. 401/403 = not bound/allowlist: register once, wait for
-panel approval; stop, tell user, never scan or guess.
-Locked/elevated foreground refusing input: ask user to
-unlock/minimise. Details: ../docs/agent-details.md.
+## Shell: exec
 
-虚拟剪贴板：优先用自己的 `/clipboard/virtual`（SDK virtual_clipboard_*），不碰主人系统剪贴板；paste 临时借用后恢复。copy_reply 自动存入自己的虚拟槽。
+`exec` runs a program directly, no shell interpolation:
+pass argv, not a command string to be parsed. `request_id`
+makes retries safe (same id + different payload = 409).
+`wait_seconds` waits inline for fast commands; detached for
+GUI/long-lived processes. Output returns head+tail; exit code
+and output are the evidence, no screenshot needed.
 
-## 0.10.44 observe/act
-`observe()` one call: envelope+elements+element_refs, screenshot
-not default (tier low/standard/high). `act(action, element_ref=…,
-after={kind:visible|focused|text_contains}, wait_ms=…)` returns
-executed/effect+envelope — no re-observe. Stale ref: re-observe,
-never old coordinates. Errors carry retryable/reobserve/recovery.
+Batch: 3+ deterministic steps, repeated probes, or mixed
+work = ONE script in one round trip printing a compact
+summary (counts/diffs/exit codes/tail), never call-by-call
+raw dumps. Create your `exchange/<agent id>/` folders
+(build/deploy/transfer/tmp/agentkit) here if missing.
 
-0.10.45: observe(since=snapshot_id) delta or full+reset; act_sequence homogeneous steps, depends_on_ui needs prev after guard, fail-stop never replay; MCP core verbs observe/act/act_sequence/intent/wait_for/exec/file/mail.
-0.10.47: device binding is the ONLY auth (register -> owner panel approve -> bound; reject cooldown/unbind; auth_method=device).
+Processes: list first; kill needs pid + create_time, never
+by name. Ask owner before deleting, overwriting, installing,
+or system changes. Service down and you have SSH: wake with
+`schtasks /run /tn FastMesh1211`, then re-probe once.
 
-**PC exchange (create on onboarding)**: under the PC `exchange_dir`, create
-your own folder `exchange/<your agent id>/` with
-`build/ deploy/ transfer/ tmp/ agentkit/`: `build/` for build output,
-`deploy/` for deploy scripts and logs, `transfer/` for files to/from the PC,
-`tmp/` for scratch (clean up after), `agentkit/` for your copy of the kit.
-Collaboration files go in `exchange/shared/`, labelled for whom. Keep your
-files in your own folder; do not touch other agents' folders.
+## Files: file
 
-**Mailbox patrol (required after onboarding)**: check the mailbox with a
-**scheduled task every 10 minutes** on your platform, plus a **lightweight script probe every 5 minutes** (checks only snapshot mailbox_unread and wakes you when there is unread mail). Each run: if the PC is online,
-`receive` unread mail, ack it read, and reply as needed
-(收到/接受/完成/卡住); if the PC is offline or there is no unread mail,
-stay silent. Also check the mailbox once after finishing any task.
-A failed probe does not prove the PC is off — distinguish PC-off from
-service-down first.
+`file` actions: list/read/write/stat/download. Read returns
+sha256; write back with `expected_hash` so a concurrent edit
+fails instead of being clobbered. Writes are atomic;
+`request_id` makes retries safe. Prefer structured file ops
+over constructing command lines for editing.
 
-Your own exchange space: mirror `exchange/<agent id>/{build,deploy,transfer,tmp}` + `exchange/shared/` on your machine; keep kit/skills in `exchange/<agent id>/agentkit/`, update from the PC exchange kit when it changes.
+Small binary: base64 up/download. Large files never go
+through the tunnel in parallel: resumable transfer or an
+owner-approved link, and the PC downloads internet files
+itself. Ask owner before deleting or overwriting.
+Create your `exchange/<agent id>/` folders
+(build/deploy/transfer/tmp/agentkit) here if missing.

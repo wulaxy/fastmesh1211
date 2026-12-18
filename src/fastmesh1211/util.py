@@ -1,7 +1,11 @@
 """Small shared helpers."""
 from __future__ import annotations
 
-MAX_OUTPUT = 100_000
+# Exec output returned inline is head+tail only (~2KB each side);
+# the full text stays in the per-task output file on disk.
+OUTPUT_HEAD_CHARS = 2048
+OUTPUT_TAIL_CHARS = 2048
+MAX_OUTPUT = OUTPUT_HEAD_CHARS + OUTPUT_TAIL_CHARS
 
 
 def decode_bytes(data: bytes) -> str:
@@ -11,7 +15,21 @@ def decode_bytes(data: bytes) -> str:
         return data.decode("gbk", errors="replace")
 
 
-def truncate(text: str):
-    if len(text) <= MAX_OUTPUT:
+def line_count(text: str) -> int:
+    if not text:
+        return 0
+    return text.count("\n") + (0 if text.endswith("\n") else 1)
+
+
+def truncate(text: str, head: int = OUTPUT_HEAD_CHARS,
+             tail: int = OUTPUT_TAIL_CHARS):
+    """(text, truncated): head+tail with an explicit omission
+    marker carrying total chars/lines, so a clipped middle is
+    never mistaken for the whole output."""
+    if len(text) <= head + tail:
         return text, False
-    return text[:MAX_OUTPUT] + f"\n...[truncated, total {len(text)} chars]", True
+    omitted = len(text) - head - tail
+    marker = (f"\n...[truncated {omitted} chars; "
+              f"total {len(text)} chars, {line_count(text)} lines; "
+              f"full output in stdout_file/stderr_file]...\n")
+    return text[:head] + marker + text[-tail:], True

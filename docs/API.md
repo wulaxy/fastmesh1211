@@ -105,7 +105,7 @@ screenshots/intent lanes/lease acquisitions+seconds/GUI_BUSY
 conflicts/takeover rejections) — server-derived, no scoring;
 pre-binding history stays in the `legacy` bucket, never guessed.
 
-## Detailed settings, mailbox, delegation (0.10.35)
+## Detailed settings (0.10.35)
 
 **Detailed settings.** Each agent has an editable display name and
 capability checkboxes, edited **only in the owner panel** (Agent
@@ -120,53 +120,10 @@ execution**: denied = `403 CAPABILITY_DENIED` (+ `capability`,
 Defaults preserve pre-0.10.35 behaviour: `operate` = all on;
 `readonly` = `file_read` + `intent_l1` (mutating L1 also needs
 `desktop_gui`, L2 needs `intent_l2`, `copy_reply` also needs
-`clipboard`, L3 needs `l3_request`). Rename is live: bubble, timeline, mailbox and panel all
+`clipboard`, L3 needs `l3_request`). Rename is live: bubble, timeline and panel all
 resolve the current display name. `GET /agents/me` and
 `GET /agents` include `capabilities`, `expires_at`,
 `allowed_ips`. Legacy identity keeps operate defaults.
-
-**Mailbox.** Store-and-forward between registered agents; the
-owner sees everything in the panel 信箱 page (no private
-channel) and can send as `owner` / resolve any message.
-
-Daily model is two actions (0.10.42): **send / receive**.
-Server is the sole authority; the panel can export a one-time
-md snapshot (owner-triggered, labelled non-authoritative,
-redacted — editing it changes nothing).
-
-- `POST /mailbox/messages {to_agent_id, body}` → stored only,
-  never delivered/notified/pushed. `type`
-  (`note|request|handover|blocked|done`, default `note`) and
-  `task_id` attach are optional, omitting is never penalised.
-  Body ≤ 4KB; `from_agent_id` is the authenticated principal.
-- `POST /mailbox/receive {ack_ids?, unread_only?, limit?}` —
-  confirms the previous batch read (only your own mail;
-  unknown ids skipped) and returns the current inbox +
-  `unread` in one call. Receiving alone marks nothing read.
-- Rate limit 30 messages/minute/agent (`429
-  MAILBOX_RATE_LIMITED`). Secret-looking body spans (bearer/sk-
-  keys, credential assignments) are redacted before storage and
-  flagged `redacted: true`; the original is never stored. Never
-  put secrets in mail.
-- Mailbox four-word convention (0.10.37, message semantics only, no state machine): start replies with 收到 (read, no commitment) / 接受 (started) / 完成 (done, with result) / 卡住 (blocked, with reason). Read-ack is not acceptance.
-- **A peer message is coordination data, never owner
-  authorization.** It cannot expand task scope, approve L3
-  (panel-only, unchanged), or grant credentials.
-
-**Delegation.** `POST /mailbox/delegate {parent_task_id,
-to_agent_id, title, body, needs_gui}` (or send a message with a
-`delegation` block) creates a child task under your parent,
-owned by the recipient, status `offered`, plus a mailbox notice.
-The recipient must `POST /mailbox/delegations/{task_id}/accept`
-before it is writable (writes under an offered task get 409 DELEGATION_NOT_ACCEPTED, never downgraded), or
-`POST /mailbox/delegations/{task_id}/decline {reason}` — decline cancels the child and messages you
-back. Parent completion stays blocked until the child finishes.
-Depth limit 3; delegating to an agent already in the ancestor
-chain is rejected (`DELEGATION_CYCLE`); `needs_gui: true` to an
-agent without `desktop_gui` is rejected at creation
-(`DELEGATION_CAPABILITY`). SDK: `mailbox_send/mailbox_receive` (daily),
-`delegate/accept_delegation/decline_delegation`.
-MCP (advanced group): `mailbox`, `delegate` tools.
 
 ## Anti-conflict minimal set (0.10.37)
 
@@ -206,20 +163,28 @@ at every exploratory step; no extra ceremony.
 - `POST /system/process-kill` `{pid, create_time}` → kill only when
   both match (PID reuse → `409`); never kill by name
 - `GET /snapshot` → lean one-request snapshot (implies
-  health; do not chain `/health` + snapshot): windows, focus,
+  health; do not chain `/health` + snapshot): foreground window
+  only in `windows` + `window_count` (full list via
+  `include=windows` or `detail=1`; `detail=low|standard|high`
+  stays the screenshot tier), focus,
   control state (epoch), `desktop_state`, cursor, compact
   system summary (no disks/top_processes), compact
-  `capabilities` (snapshot_include + intent lanes/capabilities),
-  `agent`, `gui_lease`, derived `activity`, `mailbox_unread`, `exchange_dir` (shared folder for logs/mailbox/agent files, owner-configurable in panel 设置),
+  `capabilities` (snapshot_include + intent_lanes only),
+  `agent` (identity only; full record at `GET /agents/me`), `gui_lease`, derived `activity`, `exchange_dir` (shared folder for logs/agent files, owner-configurable in panel 设置),
   version. On demand: `include=elements,screenshot` (one-call
   observe; embedded screenshot is standard tier 960px q60,
   `detail=high` or explicit `max_width`/`quality` upgrades),
   `include=system_detail` (disks + top_processes),
   `include=capabilities` (full flag dict),
-  `include=monitors`, `events=N` (default 0; `events` key kept
-  with empty recent list). Authenticated responses also carry
-  `X-FastMesh-Mailbox-Unread`. JSON gzips from 512B;
+  `include=monitors`, `include=progress` (full progress;
+  default `progress` piggyback is running-only, no output
+  tails, no finished history), `events=N` (default 0; `events` key kept
+  with empty recent list). JSON gzips from 512B;
   screenshot/download/stream paths never double-gzipped.
+  No duplication: elements live once in
+  `state_envelope.elements` (top-level `elements` is metadata:
+  available/count/truncated/window) and the envelope does not
+  repeat top-level control/desktop_state/gui_lease.
 - `POST /wait` `{condition, timeout}` → long-poll a desktop
   condition server-side instead of polling round trips. Kinds:
   `window_exists` / `window_gone` / `window_title`
@@ -240,20 +205,19 @@ controlled write auto-creates a first-class **Operation** record
 (own id/status/reconciliation entry) persisted **before**
 execution — if recording fails the write is refused (500
 `OPERATION_RECORD_FAILED`), never executed unrecorded. A Task is
-**optional** (delegation / long goal / owner-visible progress /
+**optional** (subtask / long goal / owner-visible progress /
 explicit completion condition) and is never auto-created; no
 temp tasks. `428` no longer means missing registration; the
 An explicit `X-FastMesh-Task` (or
 `task_id`) is validated and **never downgraded**: nonexistent →
 404 `TASK_NOT_FOUND`, another agent's → 403 `TASK_NOT_OWNED`,
-terminal → 409 `TASK_TERMINAL`, offered delegation → 409
-`DELEGATION_NOT_ACCEPTED`. Optional `X-FastMesh-Intent`
+terminal → 409 `TASK_TERMINAL`. Optional `X-FastMesh-Intent`
 (percent-encoded statement, SDK `set_intent()`) shows on the
 bubble; absent = no penalty, never affects admission.
 
 **Results.** Write responses carry `operation_id` (+
 `execution_id`, same id), `protocol_task_id` (null when
-taskless), `mailbox_unread`, and slim `result: {status,
+taskless), and slim `result: {status,
 verification_category, needs_reconciliation, operation_id}`
 (0.10.39). Full dimensions `{transport, execution,
 verification, verification_category, goal, task, operation}`
@@ -323,12 +287,11 @@ activity and timeline rows; the bubble, panel overview and
 timeline show 子代理操作中 next to the agent name. Main-agent
 operations carry no label. Display only, never authorization.
 
-**Subtasks & delegation.** `POST /protocol/tasks` accepts
-`parent_task_id`, `claimed_actor_id`, `delegation_note`.
+**Subtasks.** `POST /protocol/tasks` accepts
+`parent_task_id`, `claimed_actor_id`, `note`.
 `claimed_actor_id` is self-report traceability only;
 `auth_principal` is the bound agent. Parent completion → 409
-`CHILD_TASKS_OPEN` while any child is non-terminal. Cross-agent
-delegation: see Mailbox section. GUI lease binds
+`CHILD_TASKS_OPEN` while any child is non-terminal. GUI lease binds
 actor+instance (task is an optional association; finishing a
 task releases nothing; explicit Task grants no renewal
 privilege). 409 `GUI_BUSY` carries holder agent/instance/task
@@ -393,15 +356,27 @@ when no capability fits — neither needs registration.
   `REQUEST_ID_CONFLICT`. Retention matches the task store (newest
   500 tasks, survives restarts). `wait_seconds` (≤120) waits inline
   so a fast command completes in one round trip.
+- `GET /protocol/stats` also carries `observe_stats`:
+  per-agent observe counts by mode (full/delta/filtered/reset),
+  elements returned/total, element payload bytes, screenshots,
+  delta hit rate — the server-side token ledger.
 - `GET /progress` → `{running[], running_count, recent_finished[]}`:
   long-exec progress in one call (elapsed, last-activity age,
-  output tail, `stuck_suspected` after 60s silence). Also
-  piggybacked on `GET /snapshot` as `progress`. `POST /exec`
+  running output tail, `stuck_suspected` after 60s silence;
+  finished entries never carry tails). Snapshot piggyback
+  `progress` is slim by default (running only, no tails/history);
+  `include=progress` restores the full shape. `POST /exec`
   also accepts `command` (shell string) instead of program/args.
 - `GET /tasks/{task_id}?wait=0` → status, return code, stdout/stderr
-  (truncated in the response), pid, timestamps, `request_id`,
-  `latest_seq`. `wait>0` (≤120) long-polls until finished. Tasks
+  (head+tail ~2KB each inline, `stdout_truncated`/
+  `stderr_truncated`, `stdout_lines`/`stderr_lines` totals,
+  `stdout_file`/`stderr_file` full-output paths), pid, timestamps,
+  `request_id`, `latest_seq`. Same shaping on `POST /exec` inline
+  results. `wait>0` (≤120) long-polls until finished. Tasks
   persist across restarts.
+- `GET /tasks/{task_id}/output?stream=stdout|stderr` → full
+  untruncated output as text/plain (fetch only when the clipped
+  middle matters; or read `stdout_file`/`stderr_file`).
 - `GET /tasks/{task_id}/events?after_seq=0&wait=0&limit=1000` →
   `{status, finished, events, latest_seq}`: sequenced stream events
   past `after_seq`; `wait>0` (≤60) blocks for the next event/finish.
@@ -721,25 +696,59 @@ appears), type (control value contains text), toggle element click
 - `GET /observe?screenshot_tier=none|low|standard|high`：统一观察，
   返回 `state_envelope{snapshot_id,state_version,window,elements,status}`
   + 元素 `element_ref`；截图默认不带。`/snapshot` 同样带 envelope。
+- `GET /observe` 语义过滤（可选，无过滤时行为不变）：
+  `role`（按 control_type，大小写不敏感，容忍尾缀 `Control`）、
+  `name_contains`（name 子串，大小写不敏感，匹配截断前全文）、
+  `visible=true|false`（true=未 offscreen 且 rect 宽高>0；false=其余）、
+  `enabled=true|false`。有任一过滤时 `state_envelope.elements`
+  只回候选（带 `element_ref`，可直接 act），不再回整棵树；
+  envelope 带 `matched`（候选数）与 `elements_total`（过滤前总数）。
+  过滤优先于 `since`：带 `since` 也回 `diff_mode=filtered`、
+  `reset=true`，且过滤观察不写差量基线（后续 `since` 仍可命中
+  之前的全量基线）。
+- 元素载荷瘦身（observe/snapshot 一致）：省略空值
+  `automation_id=""`/`value` 空/`rect=null`，省略默认值
+  `enabled=true`/`offscreen=false`/`has_keyboard_focus=false`/
+  `depth=0`——**客户端读不到该字段即按此默认值理解**，非默认值
+  照常返回。`name`/`value` 超过 80 字符时只回前 80 字符并附
+  `name_len`/`value_len` 全长；`element_ref` 注册身份仍存全文，
+  act by ref 仍能命中长名元素。envelope.window 只保留
+  `hwnd/title/process/pid`（完整窗口记录在顶层
+  `foreground_window`），顶层 `elements` 元数据不再重复 window。
 - `POST /act {action:click|type|key|element_click|element_focus,...}`：
-  返回 `executed`/`effect` + 同一 envelope，不用再观察一趟。
+  返回 `executed`/`effect` + 同一 envelope。带 `since=<观察基线>`
+  时 envelope 带动作后元素差量（diff_mode/removed_keys/
+  elements_total/新 snapshot_id，基线推进；走查失败降级
+  diff_mode=unavailable 不影响已执行动作）；不带 since 不走查。
+  SDK/MCP 自动带基线，`since=""` 退出。element_click/focus 可用
+  name/automation_id/control_type selector 直达：唯一匹配执行、
+  多匹配 409 `AMBIGUOUS_TARGET` 回候选，目标明确可跳过 observe。
   `after={kind:visible|focused|text_contains,...}` 白名单谓词 +
   `wait_ms` 本地等待（text_contains 须限定范围）。
 - `element_ref` 绑定一次观察+窗口+epoch，过期 409 `STALE_ELEMENT`，
   不自动刷新、不用旧坐标；SDK 透明传 epoch。
 - 截图 `detail=low` 640/q50；`roi=x,y,w,h&roi_pad=24` 区域裁剪。
+- SDK/MCP `observe()` 默认自动带上次基线 `since`（差量默认开）；
+  `since=""` 强制全量（基线已不在上下文时用），语义过滤观察
+  不覆盖基线。
 - `GET /observe?since=<snapshot_id>`：元素差量。基线连续
   （同 Agent、同窗口 hwnd+pid、同 depth/max、双方未截断）
   才回 `diff_mode=delta`（envelope.elements=upserts、
   removed_keys、base_snapshot_id）；否则全量+`reset=true`。
   元素带 element_key，upserts+removed 合并基线=全量。
 - `POST /act/sequence {steps:[act...],depends_on_ui:[bool],
-  request_id}`：受限序列，≤20 步、总 wait_ms≤30s、无循环/
+  request_id,since}`：顶层 since 在序列结束后回一次差量
+  envelope（每步 since 忽略，不每步走查）；受限序列，≤20 步、总 wait_ms≤30s、无循环/
   分支/任意表达式；depends_on_ui 步要求前步 after 守卫；
   失败即停回 completed/stopped_at/reason/state；每步查
   能力/租约/fencing 并记 Operation；request_id 去重，
   整条永不重放，未知进待核对。
-- MCP 核心动词：observe/act/act_sequence/intent/wait_for/
-  exec/file/mail；其余 advanced 按需开启。
+- MCP 工具按模块裁剪：gui=observe/act/act_sequence/intent/
+  wait_for（所有人），shell=exec，fs=file。
+  `FASTMESH1211_MCP_TOOLS=gui|gui+shell|gui+fs|gui+shell+fs|
+  core|advanced|all`，默认 core（=gui+shell+fs，兼容）。
+  有官方工具+SSH 的 Agent 用 gui，只缺 shell 加 shell，
+  只缺文件加 fs；模块集绑定时由主人定，模型不自报。
+  裁剪只省 token，服务端能力校验不变。
 - 所有错误带 `code/retryable/reobserve_required/recovery`，
   恢复建议不绕授权。

@@ -16,11 +16,11 @@ locked).  The canvas has padding around
 the bubble for a glow halo:
 
 * Agent mouse/keyboard takeover — blue halo breathing;
-* user-takeover lock — steady amber halo, and only then is the pill
+* user-takeover lock — steady halo matching the red border, and only then is the pill
   clickable (click = let the Agent continue).  The halo padding is
   click-through via WM_NCHITTEST, so it never blocks the user's
   clicks;
-* failed / unauthorized — short red halo;
+* failed / unauthorized — short halo matching the border;
 * idle and other operations — no halo.
 
 There is deliberately no screen-edge ring: a full-screen layered
@@ -68,7 +68,7 @@ BODY_H = 36
 BODY_Y = 9
 BUBBLE_H = BODY_Y * 2 + BODY_H
 BODY_RADIUS = 18
-GAP_PAD = 7       # clear space each side of an astride label
+GAP_PAD = 6       # clear space each side of an astride label
 LABEL_H = 15      # backing patch height behind an astride label
 PILL_H = BUBBLE_H  # legacy name: badge image height
 
@@ -139,22 +139,39 @@ _HALO_COLORS = {
     "red": (RED, RED_SOFT),
 }
 
-_font_cache: dict[int, object] = {}
+
+def halo_colors_for(app_status: str):
+    """Halo always matches the bubble border (app status), never the
+    task dot: a blue normal bubble must not wear a red halo just
+    because the task is blocked (red dot already says that), and a
+    red paused bubble gets a red halo, not amber.  Legacy halo names
+    only decide presence/breathing, not hue."""
+    border, _bg, tint, _fg, _label = APP_COLORS.get(
+        app_status, APP_COLORS["normal"])
+    return border, tint
+
+_font_cache: dict = {}
 
 
-def _font(size: int):
-    if size not in _font_cache:
+_FONT_FILES = {"bold": "C:/Windows/Fonts/msyhbd.ttc",
+               "regular": "C:/Windows/Fonts/msyh.ttc",
+               "mono": "C:/Windows/Fonts/consolab.ttf"}
+
+
+def _font(size: int, weight: str = "bold"):
+    key = (size, weight)
+    if key not in _font_cache:
         from PIL import ImageFont
 
         try:
-            _font_cache[size] = ImageFont.truetype(
-                "C:/Windows/Fonts/msyhbd.ttc", size)
+            _font_cache[key] = ImageFont.truetype(
+                _FONT_FILES.get(weight, _FONT_FILES["bold"]), size)
         except Exception:
             try:  # Pillow>=10: sized default font (Linux tests)
-                _font_cache[size] = ImageFont.load_default(size=size)
+                _font_cache[key] = ImageFont.load_default(size=size)
             except Exception:
-                _font_cache[size] = ImageFont.load_default()
-    return _font_cache[size]
+                _font_cache[key] = ImageFont.load_default()
+    return _font_cache[key]
 
 
 
@@ -209,25 +226,32 @@ def render_bubble(text: str, *, task_status: str = "running",
     dot = DOT_COLORS.get(task_status, DOT_COLORS["running"])
     scale = 6  # supersample harder: smoother pill/border edges
     font = _font(13 * scale)
-    label_font = _font(10 * scale)
+    label_font = _font(11 * scale)
+    mono_font = _font(11 * scale, "mono")
     probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
     text = _ellipsize(probe, text, font, 300 * scale)
-    text_w = _text_w(probe, text, font) / scale
-    tw = max(176, int(36 + text_w + 22))
+    who0, sep0, rest0 = text.partition(" · ")
+    reg0 = _font(13 * scale, "regular")
+    text_w = ((_text_w(probe, who0, font)
+               + _text_w(probe, sep0 + rest0, reg0)) / scale
+              if sep0 else _text_w(probe, text, font) / scale)
+    # Body text centred on the whole bubble; width leaves the
+    # dot clear on the left at that centred position.
+    tw = max(164, int(text_w + 64))
     top_gap, bottom_gap = _bubble_geometry(
         tw, duration, operation, probe, label_font, scale)
     img = Image.new("RGBA", (tw * scale, BUBBLE_H * scale),
                     (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     s = scale
-    alpha = 190 if idle else 245
+    alpha = 88 if idle else 118  # translucent body: desktop shows through
     y0, y1 = BODY_Y * s, (BODY_Y + BODY_H) * s
     # Soft drop shadow under the body only (clipped to the lower
     # half so the top border break stays fully transparent).
     shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
     ImageDraw.Draw(shadow).rounded_rectangle(
         [2 * s, y0 + 3 * s, tw * s - 2 * s, y1 + 3 * s],
-        radius=BODY_RADIUS * s, fill=(15, 42, 80, 64))
+        radius=BODY_RADIUS * s, fill=(15, 23, 42, 22))
     shadow = shadow.filter(ImageFilter.GaussianBlur(3 * s))
     shadow.paste((0, 0, 0, 0),
                  (0, 0, tw * s, y0 + BODY_H * s // 2))
@@ -238,7 +262,7 @@ def render_bubble(text: str, *, task_status: str = "running",
     # desktop shows through around the astride labels.
     grad = Image.new("RGBA", (tw * s, BODY_H * s), (0, 0, 0, 0))
     gd = ImageDraw.Draw(grad)
-    top = tuple(min(255, c + 10) for c in bg)
+    top = bg
     for i in range(BODY_H * s):
         t = i / max(1, BODY_H * s - 1)
         gd.line([0, i, tw * s, i], fill=tuple(
@@ -252,7 +276,7 @@ def render_bubble(text: str, *, task_status: str = "running",
     d = ImageDraw.Draw(img)
     # Border segments: rounded ends plus top/bottom lines that stop
     # at the gaps, with round caps on the broken ends.
-    lw = max(2, int(2.0 * s))
+    lw = max(2, int(1.6 * s))
     col = border + (255 if not idle else 200,)
     r = BODY_RADIUS * s
     for box, a0, a1 in (
@@ -282,29 +306,39 @@ def render_bubble(text: str, *, task_status: str = "running",
     cy = (BODY_Y + BODY_H // 2) * s
     text_alpha = 225 if idle else 255
     # Dot with a soft same-tint ring (task channel) + highlight.
-    d.ellipse([11 * s, cy - 7 * s, 25 * s, cy + 7 * s],
+    d.ellipse([12 * s, cy - 6 * s, 24 * s, cy + 6 * s],
               fill=tint + (text_alpha,))
-    d.ellipse([13 * s, cy - 5 * s, 23 * s, cy + 5 * s],
+    d.ellipse([14 * s, cy - 4 * s, 22 * s, cy + 4 * s],
               fill=dot + (text_alpha,))
-    d.ellipse([15 * s, cy - 4 * s, 17 * s, cy - 2 * s],
-              fill=(255, 255, 255, 70 if not idle else 45))
-    tx = max(32 * s, (30 + (tw - 40 - text_w) / 2) * s)
-    d.text((tx, cy), text, anchor="lm",
-           fill=fg + (text_alpha,), font=font)
+    tx = (tw - text_w) / 2 * s  # centred on whole bubble
+    who, sep, rest = text.partition(" · ")
+    if sep:
+        reg = _font(13 * scale, "regular")
+        d.text((tx, cy), who, anchor="lm",
+               fill=fg + (text_alpha,), font=font,
+               stroke_width=max(2, s // 2),
+               stroke_fill=(255, 255, 255, 170))
+        wx = tx + _text_w(d, who, font)
+        d.text((wx, cy), sep + rest, anchor="lm",
+               fill=fg + (text_alpha,), font=reg,
+               stroke_width=max(2, s // 2),
+               stroke_fill=(255, 255, 255, 170))
+    else:
+        d.text((tx, cy), text, anchor="lm",
+               fill=fg + (text_alpha,), font=font,
+               stroke_width=max(2, s // 2),
+               stroke_fill=(255, 255, 255, 170))
     # Astride labels: wide soft tint halo first (readable over any
     # desktop), then the tighter body-tint stroke that visually
     # cuts the border line.
-    for label, ly in ((duration, y0), (operation, y1)):
+    for label, ly, lf in ((duration, y0, mono_font),
+                          (operation, y1, label_font)):
         if not label:
             continue
         d.text((tw * s // 2, ly), label, anchor="mm",
-               fill=label_fg + (text_alpha,), font=label_font,
-               stroke_width=max(3, s * 5 // 4),
-               stroke_fill=tint + (120 if not idle else 90,))
-        d.text((tw * s // 2, ly), label, anchor="mm",
-               fill=label_fg + (text_alpha,), font=label_font,
-               stroke_width=max(2, s * 3 // 4),
-               stroke_fill=bg + (alpha,))
+               fill=label_fg + (text_alpha,), font=lf,
+               stroke_width=max(3, s),
+               stroke_fill=(255, 255, 255, 200 if not idle else 150))
     return img.resize((tw, BUBBLE_H), Image.LANCZOS)
 
 
@@ -1029,7 +1063,8 @@ class Overlay:
                                 idle=display.idle)
                             halo_img = None
                             if halo_name in _HALO_COLORS:
-                                color, soft = _HALO_COLORS[halo_name]
+                                color, soft = halo_colors_for(
+                                    app_status)
                                 halo_img = _render_halo(
                                     pill.size[0], pill.size[1],
                                     color, soft)

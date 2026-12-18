@@ -228,3 +228,12 @@ def test_render_bubble_border_breaks_and_channels():
     edge = paused.getpixel((40, BODY_Y))[:3]
     want = APP_COLORS["paused"][0]
     assert all(abs(a - b) < 40 for a, b in zip(edge, want))
+
+
+def test_halo_matches_border_not_task_dot():
+    from fastmesh1211.overlay import APP_COLORS, halo_colors_for
+    # Blue normal bubble (blocked task = red dot) -> blue halo.
+    assert halo_colors_for("normal")[0] == APP_COLORS["normal"][0]
+    # Red paused bubble -> red halo, not amber.
+    assert halo_colors_for("paused")[0] == APP_COLORS["paused"][0]
+    assert halo_colors_for("recovered")[0] == APP_COLORS["recovered"][0]

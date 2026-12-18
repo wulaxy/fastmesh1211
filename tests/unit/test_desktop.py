@@ -388,32 +388,68 @@ def test_refresh_settings_mtime_gate(monkeypatch, tmp_path):
 
 
 def test_export_agentkit_is_secret_free(tmp_path, monkeypatch):
-    """Skill package never carries secrets/config/IP."""
+    """Four module kits render from one source, secret-free;
+    gui kit carries no shell/fs guidance."""
+    import json
     import zipfile
 
-    from fastmesh1211 import desktop
+    from fastmesh1211 import __version__, desktop
 
     api = desktop.PanelApi.__new__(desktop.PanelApi)
     monkeypatch.setattr(api, "_exchange_dir",
                         lambda: tmp_path / "exchange", raising=False)
     result = api.export_agentkit()
     assert result["ok"] is True
-    assert result["path"] == str(tmp_path / "exchange"
-                                 / "FastMesh-AgentKit.zip")
-    with zipfile.ZipFile(result["path"]) as z:
-        names = z.namelist()
-        blob = b"".join(z.read(n) for n in names)
-    assert not any(n.endswith(("connection.json", ".env", "token.txt"))
-                   for n in names)
-    assert b"X-FastMesh-Token" not in blob
-    import json
-
-    from fastmesh1211 import __version__
-
-    with zipfile.ZipFile(result["path"]) as z:
-        manifest = json.loads(z.read("FastMesh-AgentKit/manifest.json"))
-    assert manifest["version"] == __version__
-    assert manifest["min_service_version"] == __version__
-    assert any(n.endswith("CONNECT.md") for n in names)
-    assert any("/skills/" in n for n in names)
-    assert "kit-config" not in desktop.PANEL_HTML
+    assert result["variants"] == ["gui", "gui-shell", "gui-fs",
+                                   "full"]
+    expected = {
+        "gui": ("FastMesh-AgentKit-GUI.zip",
+                "FastMesh-AgentKit-GUI", ["gui"]),
+        "gui-shell": ("FastMesh-AgentKit-GUI+Shell.zip",
+                      "FastMesh-AgentKit-GUI+Shell",
+                      ["gui", "shell"]),
+        "gui-fs": ("FastMesh-AgentKit-GUI+FS.zip",
+                   "FastMesh-AgentKit-GUI+FS", ["gui", "fs"]),
+        "full": ("FastMesh-AgentKit-Full.zip",
+                 "FastMesh-AgentKit-Full",
+                 ["gui", "shell", "fs"]),
+    }
+    skills = {}
+    for key, (zip_name, folder, modules) in expected.items():
+        path = tmp_path / "exchange" / zip_name
+        assert str(path) in result["paths"]
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            blob = b"".join(z.read(n) for n in names)
+            manifest = json.loads(z.read(f"{folder}/manifest.json"))
+            skill = z.read(f"{folder}/SKILL.md").decode()
+            start = z.read(f"{folder}/START-HERE.md")
+        skills[key] = skill
+        assert not any(n.endswith(("connection.json", ".env",
+                                   "token.txt", "VARIANT.md"))
+                       for n in names)
+        assert b"X-FastMesh-Token" not in blob
+        assert b"mailbox" not in blob.lower()
+        assert manifest["name"] == folder
+        assert manifest["kit"] == key
+        assert manifest["modules"] == modules
+        assert manifest["version"] == __version__
+        assert manifest["min_service_version"] == __version__
+        assert "device/register" in skill
+        if key == "gui":
+            assert len(start) + len(skill.encode()) <= 4096
+            for banned in ("`exec`", "## Shell", "## Files"):
+                assert banned not in skill
+    assert "## Shell" in skills["gui-shell"]
+    assert "## Files" not in skills["gui-shell"]
+    assert "## Files" in skills["gui-fs"]
+    assert "## Shell" not in skills["gui-fs"]
+    # Single-kit export, official alias, unknown kit.
+    one = api.export_agentkit("full")
+    assert one["ok"] is True and one["variants"] == ["full"]
+    assert one["path"].endswith("FastMesh-AgentKit-Full.zip")
+    alias = api.export_agentkit("official")
+    assert alias["ok"] is True and alias["variants"] == ["gui"]
+    assert api.export_agentkit("nope")["ok"] is False
+    assert "导出 GUI 版" in desktop.PANEL_HTML
+    assert "导出全量版" in desktop.PANEL_HTML

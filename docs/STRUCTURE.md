@@ -26,7 +26,7 @@ fastmesh1211/
 │   ├── agent-details.md    Agent 细节（按需读）
 │   ├── THIRD_PARTY_NOTICES.md 第三方声明
 │   └── config.example.json 配置示例（真实 config 不进仓库）
-├── agentkit/              接入包源文件（CONNECT/START-HERE/install.py）
+├── agentkit/              接入包一份源 SOURCE.md + render.py 渲染四份
 ├── examples/              Python / curl / MCP / 工具 JSON 接入示例
 ├── installer/
 │   ├── entry.py           PyInstaller 入口
@@ -34,7 +34,7 @@ fastmesh1211/
 │   ├── fastmesh1211.iss   Inno Setup 安装包脚本
 │   └── install-task.ps1 / uninstall-task.ps1   计划任务注册/注销
 ├── scripts/               app.py/launcher.py/run.bat 薄入口 + requirements.txt
-├── skills/                SKILL.md 总技能 + setup/desktop/host-io 三份
+├── skills/                由 SOURCE.md 渲染（render.py --write-skills）
 ├── src/fastmesh1211/      全部源码（见下）
 └── tests/
     ├── unit/              单元测试（pytest 默认跑这个）
@@ -58,7 +58,6 @@ fastmesh1211/
 | `core.py` | 全局 settings、审计日志（轮转 2MB×3）、psutil 可选导入 |
 | `security.py` | 设备绑定鉴权→Agent 身份、日志脱敏（参数/查询串打码） |
 | `agents.py` | 多 Agent 注册表（身份/能力/设备绑定，旧凭据字段迁移剥除）、详细设置（显示名/能力勾选，面板改、服务端执行前拦截）、在场事实、GUI 租约仲裁 |
-| `mailbox.py` | Agent 信箱（存转发、限速、密钥打码、主人全可见）与跨 Agent 委派（offered 子任务、接受/拒绝、深度与循环限制） |
 | `errors.py` | 统一错误体 `{detail, code, message}` |
 | `tasks.py` | 命令执行：`/exec` 后台任务、`/exec/stream` NDJSON 流式、任务落盘、超时杀进程树 |
 | `files.py` | 文件上传/下载/列表/压缩包，分片断点续传会话，Range 下载 |
@@ -117,7 +116,7 @@ clipboard）不依赖 FastAPI，可以单独测。Windows 专属代码只在调�
   `fastmesh1211` 命令。计划任务登录自启走 `--tray`、普通权限
   运行（不要提权：UAC 安全桌面和管理员窗口本来就该由人确认）。
 - **便携 exe**：PyInstaller onedir 文件夹（`FastMesh.exe` + `_internal/`，单文件每次启动解压太慢已弃用），无控制台
-  窗口，运行数据（config/身份/信箱/日志/任务/钩子）全在 `data/`，`exchange/` 与 exe 同级；旧版根目录数据首次启动自动迁入 `data/`。
+  窗口，运行数据（config/身份/日志/任务/钩子）全在 `data/`，`exchange/` 与 exe 同级；旧版根目录数据首次启动自动迁入 `data/`。
 - **安装包**：Inno Setup 编译的 per-user 安装包（免管理员），
   桌面/开始菜单快捷方式、可选开机自启；卸载停服务、删计划
   任务，并询问是否保留配置/身份绑定/日志。产物未做代码签名，

@@ -1,5 +1,5 @@
 """Panel human redesign: device binding is the only access
-path (no credential copy/reset UI); nav is 8 pages with badges;
+path (no credential copy/reset UI); nav is 7 pages with badges;
 overview answers 需要你处理/谁在做什么."""
 from fastmesh1211.desktop import PANEL_HTML, dedupe_events, human_event
 
@@ -14,13 +14,13 @@ def test_no_credential_ui_device_binding_only():
         assert text in PANEL_HTML
 
 
-def test_nav_eight_pages_with_badges():
-    assert PANEL_HTML.count("data-page=") == 8
-    for page in ("home", "agents", "timeline", "mailbox",
+def test_nav_seven_pages_with_badges():
+    assert PANEL_HTML.count("data-page=") == 7
+    for page in ("home", "agents", "timeline",
                  "listeners", "settings", "logs", "about"):
         assert f'data-page="{page}"' in PANEL_HTML
     assert 'id="badge-timeline"' in PANEL_HTML
-    assert 'id="badge-mailbox"' in PANEL_HTML
+    assert 'data-page="mailbox"' not in PANEL_HTML
     assert 'data-page="agent"' not in PANEL_HTML
     # 关于 is its own page (0.11.0), not inside 设置.
     assert 'id="page-about"' in PANEL_HTML
@@ -39,7 +39,9 @@ def test_no_manual_agent_add_active_register_only():
     for gone in ("建身份</div>", "创建身份", "createAgent",
                  "new-agent-id", "wizardTier"):
         assert gone not in PANEL_HTML
-    for text in ("接入新 Agent", "导出接入包",
+    for text in ("接入新 Agent", "导出 GUI 版", "导出全量版",
+                 "FastMesh-AgentKit-GUI.zip",
+                 "FastMesh-AgentKit-Full.zip",
                  "设备绑定申请", "新建 Agent", "绑定已有 Agent",
                  "新建并绑定", "绑定到这个 Agent", "approve-grid"):
         assert text in PANEL_HTML
@@ -62,12 +64,6 @@ def test_settings_single_network_save():
     settings = PANEL_HTML.split('id="page-settings"')[1] \
         .split('id="page-logs"')[0]
     assert "about-ver" not in settings
-
-
-def test_mailbox_chinese_states():
-    for text in ("未读", "已读", "已解决", "委派等待接受",
-                 "委派已接受", "委派已拒绝"):
-        assert text in PANEL_HTML
 
 
 def test_human_event_no_raw_type_or_path():

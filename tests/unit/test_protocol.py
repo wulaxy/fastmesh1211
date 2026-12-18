@@ -1,4 +1,5 @@
 """0.10.29 batch1: Task/Execution/Evidence protocol + timeline."""
+import sys
 import time
 
 from fastapi.testclient import TestClient
@@ -15,7 +16,7 @@ def test_task_lifecycle_and_timeline():
                     headers=H)
     assert r.status_code == 200
     tid = r.json()["task"]["id"]
-    r = client.post("/exec", json={"program": "python3",
+    r = client.post("/exec", json={"program": sys.executable,
                                    "args": ["-c", "pass"],
                                    "wait_seconds": 5},
                     headers={**H, "X-FastMesh-Task": tid})
@@ -38,7 +39,7 @@ def test_task_lifecycle_and_timeline():
 def test_taskless_write_creates_operation_not_task():
     """0.10.38: no auto temp Task; a first-class Operation."""
     before = len(store.list_tasks(200))
-    r = client.post("/exec", json={"program": "python3",
+    r = client.post("/exec", json={"program": sys.executable,
                                    "args": ["-c", "pass"],
                                    "wait_seconds": 5}, headers=H)
     assert r.status_code == 200

@@ -1,4 +1,4 @@
-"""0.10.31 P1: subtask tree, delegation metadata, conflict hint,
+"""0.10.31 P1: subtask tree, actor metadata, conflict hint,
 trusted stats, SDK auto-injection."""
 import pytest
 from fastapi import HTTPException
@@ -17,7 +17,7 @@ def test_subtask_tree_and_parent_block(store):
     parent = store.create_task("父", claimed_actor_id="main")
     child = store.create_task("子", parent_task_id=parent["id"],
                               claimed_actor_id="sub-1",
-                              delegation_note="派活")
+                              note="派活")
     assert child["depth"] == 1
     assert child["claimed_actor_id"] == "sub-1"
     assert child["auth_principal"] == "legacy"  # history bucket (no owner passed)

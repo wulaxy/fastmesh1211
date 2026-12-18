@@ -334,8 +334,12 @@ def _find_element(req: ElementAction):
         raise HTTPException(status_code=404, detail="element not found")
     if len(found) > 1:
         raise HTTPException(status_code=409, detail={
+            "ok": False, "code": "AMBIGUOUS_TARGET",
             "message": f"{len(found)} elements match; refine the criteria",
             "candidates": [info for info, _ in found[:20]],
+            "recovery": "pick from candidates by refining "
+                        "name/automation_id/control_type; "
+                        "never guess among matches",
         })
     # Value pattern is only fetched for the single matched element,
     # not for every node in the tree.
@@ -420,10 +424,13 @@ def gui_element_click(req: ElementAction):
     if method is None:
         rect = info.get("rect") or {}
         if not rect.get("width") or not rect.get("height"):
-            raise HTTPException(
-                status_code=422,
-                detail="element has no invokable pattern and no "
-                       "clickable rectangle")
+            raise HTTPException(status_code=422, detail={
+                "ok": False, "code": "NOT_INVOKABLE",
+                "message": "element has no invokable pattern "
+                           "and no clickable rectangle",
+                "recovery": "observe again; use a parent/"
+                            "sibling control or keyboard "
+                            "navigation instead"})
         x = rect["x"] + rect["width"] // 2
         y = rect["y"] + rect["height"] // 2
         win_input.click(x, y)
@@ -477,9 +484,11 @@ def gui_element_focus(req: ElementAction):
     try:
         control.SetFocus()
     except Exception as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=f"element refused keyboard focus: {exc}") from exc
+        raise HTTPException(status_code=422, detail={
+            "ok": False, "code": "FOCUS_REFUSED",
+            "message": f"element refused keyboard focus: {exc}",
+            "recovery": "observe again; click the element or "
+                        "use Tab navigation instead"}) from exc
     logger.info("gui element focus hwnd=%d name=%r type=%s",
                 window["hwnd"], info["name"][:60], info["control_type"])
     from . import state as state_mod

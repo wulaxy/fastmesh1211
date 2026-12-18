@@ -185,7 +185,7 @@ def _parse_ips(value: object) -> list[str]:
 
 def capability_for_route(method: str, path: str) -> str | None:
     """Route -> required capability (None = observation / task
-    management / mailbox, allowed for every authenticated agent).
+    management, allowed for every authenticated agent).
     Enforced in ProtocolMiddleware BEFORE execution."""
     method = method.upper()
     if path in ("/exec", "/exec/stream", "/system/process-kill"):

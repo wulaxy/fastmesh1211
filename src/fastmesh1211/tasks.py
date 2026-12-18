@@ -27,14 +27,14 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
 from .activity import EXEC
 from .activity import manager as activity
 from .core import logger, psutil, settings
 from .security import redact_args, require_auth
-from .util import decode_bytes, truncate
+from .util import decode_bytes, line_count, truncate
 
 router = APIRouter()
 
@@ -191,7 +191,10 @@ class TaskInfo:
             self._cond.notify_all()
         self.done_event.set()
 
-    def progress(self) -> dict:
+    def output_file(self, stream: str):
+        return settings.tasks_dir / f"{self.task_id}.{stream}.txt"
+
+    def progress(self, tails: bool = True) -> dict:
         now = time.monotonic()
         started = self.started_mono
         last = self.last_activity_mono or started
@@ -202,8 +205,11 @@ class TaskInfo:
             "last_activity_at": self.last_activity_at,
             "last_activity_age_seconds": idle,
             "output_bytes": len(self.stdout.encode()) + len(self.stderr.encode()),
-            "stdout_tail": self.stdout[-500:],
-            "stderr_tail": self.stderr[-500:],
+            # Tails only where they are the point (running-task
+            # progress); finished responses carry stdout/stderr
+            # themselves, repeating tails there is pure duplication.
+            **({"stdout_tail": self.stdout[-500:],
+                "stderr_tail": self.stderr[-500:]} if tails else {}),
             # No output for 60s while running: probably stuck or
             # waiting on something invisible; say so, don't guess.
             "stuck_suspected": bool(running and idle is not None and idle > 60),
@@ -225,6 +231,12 @@ class TaskInfo:
             "stderr": err,
             "stdout_truncated": out_trunc,
             "stderr_truncated": err_trunc,
+            # Inline output is head+tail ~2KB each; totals + the
+            # full-output files (also GET /tasks/{id}/output).
+            "stdout_lines": line_count(self.stdout),
+            "stderr_lines": line_count(self.stderr),
+            "stdout_file": str(self.output_file("stdout")),
+            "stderr_file": str(self.output_file("stderr")),
             "error": self.error,
             "created_at": self.created_at,
             "finished_at": self.finished_at,
@@ -232,7 +244,7 @@ class TaskInfo:
             "detached": self.detached,
             "request_id": self.request_id,
             "latest_seq": self.latest_seq,
-            "progress": self.progress(),
+            "progress": self.progress(tails=False),
         }
 
     def save(self):
@@ -397,10 +409,12 @@ def _finalize_task(task: TaskInfo) -> None:
     if task.status != "detached":
         task.finished_at = datetime.now(UTC).isoformat()
         try:
-            (settings.tasks_dir / f"{task.task_id}.stdout.txt").write_text(
-                task.stdout, encoding="utf-8")
-            (settings.tasks_dir / f"{task.task_id}.stderr.txt").write_text(
-                task.stderr, encoding="utf-8")
+            # write_bytes: text mode would translate \n to \r\n on
+            # Windows, doubling the \r already in captured output.
+            (settings.tasks_dir / f"{task.task_id}.stdout.txt").write_bytes(
+                task.stdout.encode("utf-8", errors="replace"))
+            (settings.tasks_dir / f"{task.task_id}.stderr.txt").write_bytes(
+                task.stderr.encode("utf-8", errors="replace"))
         except Exception:
             pass
     else:
@@ -511,11 +525,14 @@ def run_task(task: TaskInfo):
 def _exec_response(task: TaskInfo, created: bool) -> dict:
     out = {"task_id": task.task_id, "status": task.status,
            "deduplicated": not created, "request_id": task.request_id,
-           "progress": task.progress()}
+           "progress": task.progress(
+               tails=task.status not in _FINISHED)}
     if task.status in _FINISHED:
         full = task.to_dict()
         for key in ("returncode", "stdout", "stderr", "error",
-                    "stdout_truncated", "stderr_truncated", "pid",
+                    "stdout_truncated", "stderr_truncated",
+                    "stdout_lines", "stderr_lines",
+                    "stdout_file", "stderr_file", "pid",
                     "latest_seq"):
             out[key] = full[key]
     return out
@@ -551,6 +568,27 @@ def get_task(task_id: str,
     return task.to_dict()
 
 
+@router.get("/tasks/{task_id}/output", dependencies=[Depends(require_auth)])
+def get_task_output(task_id: str,
+                    stream: str = Query(default="stdout")):
+    """Full (untruncated) stdout/stderr as text/plain. Inline
+    exec/task responses carry head+tail only; fetch this (or read
+    stdout_file/stderr_file) only when the middle matters."""
+    if stream not in ("stdout", "stderr"):
+        raise HTTPException(status_code=400,
+                            detail="stream must be stdout or stderr")
+    with TASKS_LOCK:
+        task = TASKS.get(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    text = task.stdout if stream == "stdout" else task.stderr
+    if not text:  # detached / evicted-from-memory: file is truth
+        path = task.output_file(stream)
+        if path.is_file():
+            text = path.read_bytes().decode("utf-8", errors="replace")
+    return PlainTextResponse(text)
+
+
 @router.get("/tasks/{task_id}/events", dependencies=[Depends(require_auth)])
 def get_task_events(task_id: str,
                     after_seq: int = Query(default=0, ge=0),
@@ -571,24 +609,33 @@ def get_task_events(task_id: str,
             "events": events, "latest_seq": task.latest_seq}
 
 
-def progress_summary(limit: int = 10) -> dict:
+def progress_summary(limit: int = 10, *,
+                     include_finished: bool = True,
+                     tails: bool = True) -> dict:
     """One-call long-operation progress: running exec tasks with
-    elapsed/last-activity/stuck fields + recent finishes."""
+    elapsed/last-activity/stuck fields + recent finishes.
+
+    Token discipline: finished tasks never carry output tails
+    (their result was already returned once; repeating the tail
+    in every piggybacked snapshot is pure duplication).
+    ``include_finished=False, tails=False`` is the snapshot
+    piggyback shape: running state only, no history."""
     with TASKS_LOCK:
         tasks = sorted(TASKS.values(), key=lambda t: t.created_at,
                        reverse=True)
     running = [t for t in tasks if t.status in ("queued", "running")]
-    recent = [t for t in tasks if t.status in _FINISHED][:limit]
-    def slim(t):
+    recent = [t for t in tasks if t.status in _FINISHED][:limit] \
+        if include_finished else []
+    def slim(t, with_tails):
         return {"task_id": t.task_id, "status": t.status,
                 "program": t.program, "pid": t.pid,
                 "returncode": t.returncode, "error": t.error,
                 "created_at": t.created_at,
                 "finished_at": t.finished_at,
-                "progress": t.progress()}
-    return {"running": [slim(t) for t in running],
+                "progress": t.progress(tails=with_tails)}
+    return {"running": [slim(t, tails) for t in running],
             "running_count": len(running),
-            "recent_finished": [slim(t) for t in recent]}
+            "recent_finished": [slim(t, False) for t in recent]}
 
 
 @router.get("/progress", dependencies=[Depends(require_auth)])

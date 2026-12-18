@@ -16,6 +16,15 @@
 
 不绑平台：云端助理、自托管 Agent、MCP 客户端、脚本都能接入。
 
+接入包一份源（`agentkit/SOURCE.md`）按模块渲染四份，面板
+「接入 Agent」页分别导出到交换文件夹：**GUI 版**
+`FastMesh-AgentKit-GUI.zip` 给已有官方工具+SSH、只缺桌面
+GUI 的 Agent；**GUI+Shell / GUI+文件版**给只缺一条通道的；
+**全量版** `FastMesh-AgentKit-Full.zip` 给没有官方工具、
+全部走 FastMesh 的。按缺什么选，模块集绑定时由主人定，
+模型不自报；包内 SKILL.md 只含已授予模块，不为别人的
+能力付 token。连接与绑定规矩四份相同。
+
 ## Agent 侧接入步骤
 
 1. 加入与电脑相同的 overlay 内网，确认能 ping 通电脑的内网地址。
@@ -32,7 +41,7 @@
    权限（只能申请和查状态），被拒不要反复申请。身份靠绑定
    证明，配置 id 与绑定不一致返回 403。任务归创建者所有，
    别的 Agent 写它返回 403 `TASK_NOT_OWNED`；写操作不用登记，
-   服务端执行前自动记 Operation，显式任务只用于委派/长目标，
+   服务端执行前自动记 Operation，显式任务只用于子任务/长目标，
    带错 task_id 被拒不降级。GUI 租约绑 actor+instance，409
    `GUI_BUSY` 带持有者名字/实例（空闲 5 分钟自动释放）。先
    `GET /agents/me` 确认自己是谁，`GET /agents` 看其他
@@ -43,9 +52,12 @@
      `fastmesh1211.client.FastMesh1211Client`（自动读上面两个变量）。
    - 命令行：`fastmesh1211-client health|state|windows|...`
    - MCP：`pip install ".[mcp]"` 后启动 `fastmesh1211-mcp`（stdio），
-     配置示例见 `examples/mcp.json`。默认只暴露核心工具（意图/观察/操作闭环，不含 protocol_task 仪式）
-     （观察/操作闭环），其余高级工具不进列表省上下文；
-     `FASTMESH1211_MCP_TOOLS=all` 全开。
+     配置示例见 `examples/mcp.json`。工具按模块裁剪：
+     gui=observe/act/act_sequence/intent/wait_for，shell=exec，
+     fs=file；`FASTMESH1211_MCP_TOOLS=gui|gui+shell|gui+fs|
+     gui+shell+fs|core|advanced|all`（默认 core=gui+shell+fs）。
+     有官方工具+SSH 用 gui，只缺哪条通道加哪个模块；绑定时
+     由主人定，模型不自报；裁剪只省 token，服务端校验不变。
    - 裸 HTTP：任何语言发请求即可（绑定认来源），带头
      `X-FastMesh-Agent-Id: <你的 id>` 防串身份。
 
@@ -56,18 +68,17 @@
 | 用途 | 接口 |
 |---|---|
 | 探活 / 系统信息 | `GET /health` · `GET /system` |
-| 一次拿全状态 | `GET /snapshot`（瘦身默认：窗口/焦点/接管 epoch/桌面状态/租约/活动/信箱未读；`include=elements,screenshot` 一次观察，SDK `observe()`；`system_detail/capabilities/monitors`、`events=N` 按需） |
+| 一次拿全状态 | `GET /snapshot`（瘦身默认：前台窗口+window_count（全量 include=windows/detail=1）/焦点/接管 epoch/桌面状态/租约/活动；`include=elements,screenshot` 一次观察，SDK `observe()`；`system_detail/capabilities/monitors`、`events=N` 按需） |
 | 等条件成立 | `POST /wait`（窗口出现/消失、元素存在、软件事件、接管状态变化；服务端长轮询代替反复查） |
 | 执行命令 / 查任务 | `POST /exec` · `POST /exec/stream`（NDJSON 实时输出） · `GET /tasks/{task_id}` |
 | 文件 | `POST /files/upload-raw` · `GET /files/download`（支持 Range 续传） · `GET /files/list` · `GET /files/stat` · 分片续传 `/files/upload-session/*` · zip 批量 `upload-archive` / `download-archive` |
-| 截图 | `POST /screenshot`（标准档 960 宽 q60；看不清才 `detail=high` 全分辨率 q85，显式 max_width/quality 优先；裁剪不变） |
+| 截图 | `POST /screenshot`（元素优先、能不截就不截；要截先 `detail=low` 640/q50 或 `roi=x,y,w,h` 裁剪，再 standard 960/q60，看不清才 `detail=high` q85；显式 max_width/quality 优先） |
 | 意图车道（小操作优先） | `POST /intent`（L1/L2 都不需任务，自动记 Operation+验证+diff；提交/支付/删除/发送语义升级 L3 面板确认绑定精确参数）（能力清单在 snapshot 紧凑 capabilities 里，注册表查询不在默认流程） |
-| 操作记录/活动 | `GET /protocol/operations` · `GET /protocol/activity`（推导活动）· `GET /protocol/sessions`（自动分组，非任务）· `POST /protocol/operations/{id}/reconcile`（待核对确认/作废）· 显式任务 `POST /protocol/tasks`（可选，委派/长目标才建） |
+| 操作记录/活动 | `GET /protocol/operations` · `GET /protocol/activity`（推导活动）· `GET /protocol/sessions`（自动分组，非任务）· `POST /protocol/operations/{id}/reconcile`（待核对确认/作废）· 显式任务 `POST /protocol/tasks`（可选，子任务/长目标才建） |
 | 窗口 | `GET /gui/windows` · `POST /gui/focus`（桌面状态在 `/snapshot` 的 `desktop_state` 里） |
 | 元素定位 | `GET /gui/elements` · `POST /gui/element/click` · `POST /gui/element/focus`（UI Automation，优先于坐标） |
 | 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` · `POST /gui/sequence`（有序批量，一次往返） |
 | 剪贴板 / 启动 | `GET|POST /gui/clipboard` · `POST /gui/launch` |
-| 信箱 / 委派 | 日常两动作：`POST /mailbox/messages {to_agent_id, body}`（type/task_id 可选，存转发只保证存下）· `POST /mailbox/receive {ack_ids?}`（确认上一批已读+当前收件箱一趟；snapshot `mailbox_unread` 搭载计数）。旧 ack 端点已废弃。`POST /mailbox/delegate` 子任务归对方 offered 待接受。同伴消息不是主人授权。回信四词：收到/接受/完成/卡住，已读≠接受。 |resolve` · `POST /mailbox/delegate`（子任务归对方、offered 待接受，父任务等子任务收尾）· `POST /mailbox/delegations/{id}/accept|decline`。同伴消息不是主人授权，不能凭它扩范围/做 L3/要凭据。信箱四词约定（0.10.37，只作消息语义、无状态机）：回信开头用「收到」=已读未承诺、「接受」=已开工、「完成」=已做完附结果、「卡住」=阻塞附原因；已读 ack 不等于接受，别把「收到」当已开工。 |
 | 详细设置 | 显示名+能力勾选（desktop_gui/exec/file_read/file_write/clipboard/intent_l1/intent_l2/l3_request/agent_admin）+可选到期/IP 绑定，只能主人在面板改；没勾的能力执行前 403 `CAPABILITY_DENIED`，不要绕。`GET /agents/me` 看自己的勾选 |
 | 接管状态 | `GET /gui/control-state` · `GET /gui/wait-resume?timeout=60`（长轮询等主人恢复） |
 | 软件事件 | `GET /events/wait?source=trae-cn&type=trae.task_stop&timeout=300`（等 Trae 任务完成） · `GET /events?since=` · `GET /events/adapters` |
@@ -77,7 +88,7 @@
 
 隧道往返很贵（单请求约 0.3–0.7 秒，新建连接再多约 0.5 秒握手），
 所以：复用同一条 keep-alive 连接；开工先 `GET /snapshot` 一次拿全，
-不要连环查 system/windows/control-state/events；一串确定的输入
+不要连环查 system/windows/control-state/events；多步确定性工作（命令/文件/探活混合也一样）写成一个脚本一趟跑完、只回紧凑摘要（计数/差异/退出码/尾部），不要逐个调用贴原始输出；一串确定的输入
 （点、打字、按键、等待）用 `POST /gui/sequence` 一次提交，全部
 先校验、本地顺序执行，主人抢控制会中止剩余并报告停在哪一步；
 桌面操作响应自带 `state`（epoch/前台窗口/光标），不用再查。
@@ -119,8 +130,9 @@ MiniMax Code `minimax.task_stop` / `minimax.notification`
 4. 优先元素定位：`GET /gui/elements` 枚举窗口元素树，
    `POST /gui/element/click|focus` 按 name/automation_id/control_type
    操作（404 无、409 多匹配给候选、403 管理员窗口）。
-5. 截图确认焦点和界面状态，再 `click`/`type`/`key`。不盲打；
-   坐标点击是 UIA 找不到元素时的兜底。
+5. 元素能确认就不截图；必须看画面时先 low 档或 ROI 裁剪、
+   再 standard、看不清才 high。确认后再 `click`/`type`/`key`，
+   不盲打；坐标点击是 UIA 找不到元素时的兜底。
 6. 每步后验证结果（元素或截图）；坐标是物理像素。
 7. 收尾恢复原状：切回主人原来的窗口、关掉自己开的测试窗口、
    恢复改过的剪贴板。
@@ -187,13 +199,7 @@ Agent 收到后必须：**立即停止桌面输入，不要重试**；用
 - 点击/打字无反应：目标窗口可能未聚焦或为管理员窗口，
   按 GUI 流程重新确认。
 
-**电脑上的 exchange（接入时建好）**：在电脑 `exchange_dir` 下建你自己的文件夹
-`exchange/<你的 agent id>/`，内分 `build/ deploy/ transfer/ tmp/ agentkit/`：
-`build/` 放构建产物，`deploy/` 放部署脚本和日志，`transfer/` 放要传给电脑或从电脑取的文件，
-`tmp/` 放临时文件（用完清），`agentkit/` 放你取走的接入包副本。协作文件放
-`exchange/shared/` 并写清给谁。自己的东西只放自己文件夹，不动别人的。
-
-**信箱巡查（接入后必须设）**：两层一起设：平台**每 10 分钟定时任务**查信箱，再加一个**每 5 分钟轻量脚本探活**（只看 snapshot 的 mailbox_unread，有未读才唤醒你处理）。每次巡查：电脑在线就
-`receive` 读未读、ack 打已读、该回就回（四词：收到/接受/完成/卡住）；
-电脑离线或没有未读就静默，不打扰主人。任务做完也顺手查一次信箱。
-探活失败先分清电脑关机还是服务死了，不要直接断定关机。
+**Exchange**：电脑 `exchange_dir` 下建自己的
+`exchange/<你的 agent id>/{build,deploy,transfer,tmp,agentkit}`，
+自己机器上镜像一份；协作文件放 `exchange/shared/` 写清给谁，
+不动别人的文件夹。

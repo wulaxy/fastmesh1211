@@ -1,6 +1,6 @@
 """0.10.39 efficiency five items (design section 16):
 screenshot dual tier, timeline/stats slim, snapshot on-demand,
-fewer serial round trips (observe one-call + mailbox piggyback),
+fewer serial round trips (observe one-call),
 slim write result, activity-note deprecation."""
 import inspect
 import json
@@ -10,7 +10,6 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from fastmesh1211.app import create_app
-from fastmesh1211.mailbox import store as mailbox_store
 from fastmesh1211.protocol import store
 from fastmesh1211.screenshot import resolve_screenshot_params
 
@@ -160,9 +159,10 @@ def test_snapshot_lean_defaults_and_on_demand():
         assert "top_processes" not in body["system"]
         assert "cpu_percent" in body["system"]
     caps = body["capabilities"]
-    assert caps["intent_capabilities"]  # lanes listed, no query
+    assert caps["intent_lanes"] == ["L1", "L2", "L3"]
+    assert "intent_capabilities" not in caps  # static list: tool desc carries it
     assert "condition_wait" not in caps  # compact
-    assert isinstance(body["mailbox_unread"], int)
+    assert "mailbox_unread" not in body
     for key in ("windows", "foreground_window", "control",
                 "desktop_state", "gui_lease", "activity",
                 "agent", "version"):
@@ -176,21 +176,6 @@ def test_snapshot_lean_defaults_and_on_demand():
         assert "top_processes" in rich["system"]
     assert rich["capabilities"]["condition_wait"] is True
     assert "monitors" in rich
-
-
-def test_mailbox_unread_piggyback_field_and_header():
-    msg = mailbox_store.send(from_agent_id="owner",
-                             to_agent_id="unit-test",
-                             body="效率测试")
-    try:
-        resp = client.get("/snapshot", headers=H)
-        assert resp.json()["mailbox_unread"] >= 1
-        assert int(resp.headers["x-fastmesh-mailbox-unread"]) >= 1
-        # Any authenticated response carries the header.
-        resp2 = client.get("/protocol/stats", headers=H)
-        assert int(resp2.headers["x-fastmesh-mailbox-unread"]) >= 1
-    finally:
-        mailbox_store.ack(msg["id"], "unit-test")
 
 
 def test_gzip_json_over_512_and_write_injection_survives(tmp_path):
@@ -210,7 +195,7 @@ def test_gzip_json_over_512_and_write_injection_survives(tmp_path):
     body = r.json()
     assert body["operation_id"]
     assert body["result"]["operation_id"] == body["operation_id"]
-    assert "mailbox_unread" in body
+    assert "mailbox_unread" not in body
 
 
 def test_screenshot_path_not_gzipped():
@@ -250,14 +235,13 @@ def test_client_observe_one_call_and_defaults():
         c.protocol_task).parameters
 
 
-def test_client_captures_mailbox_unread_header():
+def test_client_has_no_mailbox_surface():
     from fastmesh1211.client import FastMesh1211Client
-
     c = FastMesh1211Client("http://127.0.0.1:9", proxy="")
-    c._send_once = lambda *a, **kw: (
-        200, {"x-fastmesh-mailbox-unread": "3"}, b'{"ok": true}')
-    assert c.snapshot()["ok"] is True
-    assert c.mailbox_unread == 3
+    for gone in ("mailbox", "mailbox_send", "mailbox_receive",
+                 "mail", "delegate", "accept_delegation",
+                 "decline_delegation", "mailbox_unread"):
+        assert not hasattr(c, gone), gone
 
 
 # ------------------------------------------ slim result + deprecate

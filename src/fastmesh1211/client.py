@@ -137,10 +137,6 @@ class FastMesh1211Client:
                                 "FASTMESH1211_INSTANCE_ID")
                             or uuid.uuid4().hex[:16])
         self.protocol_task_id: str | None = None
-        # Last piggybacked mailbox unread count (0.10.39):
-        # updated from X-FastMesh-Mailbox-Unread on every
-        # authenticated response; None until first response.
-        self.mailbox_unread: int | None = None
         # Optional intent statement for the bubble (0.10.38):
         # display only, absent = no penalty. set_intent() once
         # and writes carry it; per-call intent_text= overrides.
@@ -338,13 +334,6 @@ class FastMesh1211Client:
                 if not idempotent:
                     break
                 continue
-            _unread = _resp_headers.get(
-                "x-fastmesh-mailbox-unread")
-            if _unread is not None:
-                try:
-                    self.mailbox_unread = int(_unread)
-                except ValueError:
-                    pass
             if (status in _RETRY_STATUSES and idempotent
                     and attempt < attempts - 1):
                 continue
@@ -391,6 +380,34 @@ class FastMesh1211Client:
         out["control"] = snap.get("control")
         out["monitors"] = snap.get("monitors")
         return out
+    def _auto_since(self, since, filtered=False):
+        """Delta by default: reuse the last observation baseline
+        so repeat observes return only changed elements.
+        Explicit ``since`` wins; ``since=""`` forces a full
+        observation (baseline lost / context compacted);
+        semantic-filtered observes never delta."""
+        if since is not None:
+            return since or None
+        if filtered:
+            return None
+        ctx = getattr(self, "_observe_ctx", None) or {}
+        return ctx.get("snapshot_id")
+
+    def _remember_ctx(self, out, baseline_ok=True):
+        env = out.get("state_envelope") or {}
+        control = out.get("control") or env.get("control") or {}
+        ctx = dict(getattr(self, "_observe_ctx", None) or {})
+        if control.get("epoch") is not None:
+            ctx["epoch"] = control["epoch"]
+        # A filtered observation is not a server-side baseline;
+        # keep the previous one so the next plain observe can
+        # still delta against it.
+        if baseline_ok and env.get("diff_mode") in (
+                None, "full", "delta") \
+                and env.get("snapshot_id"):
+            ctx["snapshot_id"] = env["snapshot_id"]
+        self._observe_ctx = ctx
+
     def windows(self): return self.request("GET", "/gui/windows", timeout=min(self.timeout, 30))
     def screen(self): return self.request("GET", "/gui/screen", timeout=min(self.timeout, 30))
     def system(self): return self.request("GET", "/system", timeout=min(self.timeout, 30))
@@ -402,14 +419,26 @@ class FastMesh1211Client:
                  elements_depth: int = 6, elements_max: int = 300,
                 since: str | None = None):
         """Lean snapshot in ONE request (implies health):
-        windows/focus/control(epoch)/desktop_state/lease/
-        activity/agent/version + compact system/capabilities +
-        mailbox_unread. Heavy sections on demand:
+        foreground window + window_count/focus/control(epoch)/
+        desktop_state/lease/activity/agent/version + compact
+        system/capabilities. Heavy sections on
+        demand: include="windows" (full list; or detail="1"),
         include="elements,screenshot" (standard screenshot tier
         960px q60; detail="high" or explicit max_width/quality
         upgrades), "system_detail" (disks/top_processes),
-        "capabilities" (full flags), "monitors". events=N adds
-        recent events (default 0)."""
+        "capabilities" (full flags), "monitors", "progress"
+        (full progress; default piggyback is running-only, no
+        tails/history). events=N adds recent events (default 0).
+        With include="elements", repeat calls delta against the
+        last baseline automatically; since="" forces full."""
+        parts = {p.strip() for p in
+                 (",".join(include) if isinstance(
+                     include, (list, tuple)) else (include or "")
+                  ).split(",") if p.strip()}
+        if "elements" in parts:
+            since = self._auto_since(since)
+        elif since == "":
+            since = None
         params = {"events": events, "screenshot": int(screenshot),
                   "elements_depth": elements_depth,
                   "elements_max": elements_max}
@@ -423,70 +452,110 @@ class FastMesh1211Client:
                                  if isinstance(include, (list, tuple))
                                  else include)
         query = urllib.parse.urlencode(params)
-        return self.request("GET", f"/snapshot?{query}",
-                            timeout=min(self.timeout, 60))
+        out = self.request("GET", f"/snapshot?{query}",
+                           timeout=min(self.timeout, 60))
+        self._remember_ctx(out, baseline_ok="elements" in parts)
+        return out
 
     def observe(self, screenshot_tier: str = "none",
                 detail: str | None = None,
                 max_width: int | None = None,
                 quality: int | None = None, events: int = 0,
                 elements_depth: int = 6, elements_max: int = 300,
-                since: str | None = None):
+                since: str | None = None,
+                include: str | list | None = None,
+                role: str | None = None,
+                name_contains: str | None = None,
+                visible: bool | None = None,
+                enabled: bool | None = None):
         """Unified one-call observe (0.10.44): state envelope +
         elements with element_refs; screenshot NOT default
         (screenshot_tier=low|standard|high on demand; legacy
-        detail= also accepted). Remembers snapshot context
+        detail= also accepted). Semantic filters role/name_contains/
+        visible/enabled return candidates only. Repeat observes
+        delta against the last baseline automatically
+        (diff_mode="delta": elements = changed only, plus
+        removed_keys); since="" forces full when the baseline
+        is no longer in context. Remembers snapshot context
         transparently for act(); never auto-refreshes refs."""
+        filtered = any(v is not None for v in
+                       (role, name_contains, visible, enabled))
+        since = self._auto_since(since, filtered=filtered)
         tier = detail or screenshot_tier
         params = {"screenshot_tier": tier,
                   "elements_depth": elements_depth,
                   "elements_max": elements_max}
         for k, v in (("max_width", max_width), ("quality", quality),
-                     ("since", since)):
+                     ("since", since), ("role", role),
+                     ("name_contains", name_contains),
+                     ("visible", visible), ("enabled", enabled)):
             if v is not None:
                 params[k] = v
+        if include:
+            params["include"] = (",".join(include)
+                                 if isinstance(include, (list, tuple))
+                                 else include)
         out = self.request(
             "GET", "/observe?" + urllib.parse.urlencode(params),
             timeout=min(self.timeout, 60))
-        env = out.get("state_envelope") or {}
-        self._observe_ctx = {
-            "snapshot_id": env.get("snapshot_id"),
-            "epoch": ((env.get("control") or {}).get("epoch")),
-        }
+        self._remember_ctx(out)
         return out
 
     def act(self, action: str, after: dict | None = None,
             wait_ms: int = 0, **params):
         """Unified act: click|type|key|element_click|
         element_focus; returns executed/effect + envelope.
-        Passes observed epoch transparently; stale refs fail
-        explicitly server-side (no auto-refresh/replay)."""
+        Passes observed epoch and baseline transparently: with a
+        prior observe, the envelope carries the post-act element
+        delta (no follow-up observe round trip); since="" opts
+        out. Stale refs fail explicitly (no auto-refresh)."""
         body = {"action": action, "after": after,
                 "wait_ms": wait_ms, **params}
-        if body.get("expected_epoch") is None:
-            ctx = getattr(self, "_observe_ctx", None) or {}
-            if ctx.get("epoch") is not None:
-                body["expected_epoch"] = ctx["epoch"]
+        ctx = getattr(self, "_observe_ctx", None) or {}
+        if body.get("expected_epoch") is None \
+                and ctx.get("epoch") is not None:
+            body["expected_epoch"] = ctx["epoch"]
+        if body.get("since") is None and ctx.get("snapshot_id"):
+            body["since"] = ctx["snapshot_id"]
+        elif body.get("since") == "":
+            del body["since"]
         if action in ("click", "type") and not body.get("request_id"):
             body["request_id"] = self._rid(None)
-        return self.request("POST", "/act", body,
-                            timeout=max(self.timeout, wait_ms / 1000 + 30))
+        out = self.request("POST", "/act", body,
+                           timeout=max(self.timeout,
+                                       wait_ms / 1000 + 30))
+        if isinstance(out, dict) and (
+                out.get("state_envelope") or {}
+        ).get("diff_mode") in ("full", "delta"):
+            self._remember_ctx(out)
+        return out
     def act_sequence(self, steps: list, depends_on_ui=None,
-                     request_id: str | None = None):
+                     request_id: str | None = None,
+                     since: str | None = None):
         """Restricted sequence: homogeneous act steps, one round
         trip. depends_on_ui[i]=true requires step i-1 after guard.
-        Fail stops; whole sequence never replayed (request_id)."""
+        Fail stops; whole sequence never replayed (request_id).
+        With a prior observe baseline, one delta envelope comes
+        back after the sequence; since="" opts out."""
         body = {"steps": steps,
                 "request_id": self._rid(request_id)}
         if depends_on_ui is not None:
             body["depends_on_ui"] = depends_on_ui
+        since = self._auto_since(since)
+        if since:
+            body["since"] = since
         total_wait = sum(max(0, s.get("wait_ms") or 0)
                          for s in steps)
-        return self.request(
+        out = self.request(
             "POST", "/act/sequence", body,
             timeout=max(self.timeout, total_wait / 1000 + 60))
+        if isinstance(out, dict) and (
+                out.get("state_envelope") or {}
+        ).get("diff_mode") in ("full", "delta"):
+            self._remember_ctx(out)
+        return out
 
-    # Model-side verbs (0.10.45): observe/act/exec/file/mail.
+    # Model-side verbs (0.10.45): observe/act/exec/file.
     # exec and GUI stay separate (different risk/permission).
     def file(self, action: str, path: str, **kw):
         if action == "list":
@@ -501,14 +570,6 @@ class FastMesh1211Client:
         if action == "download":
             return self.file_download(path)
         raise ValueError(f"unknown file action: {action}")
-
-    def mail(self, action: str = "receive", **kw):
-        if action == "send":
-            return self.mailbox_send(kw.pop("to_agent_id"),
-                                     kw.pop("body"), **kw)
-        if action == "receive":
-            return self.mailbox_receive(**kw)
-        raise ValueError(f"unknown mail action: {action}")
 
     def _rid(self, request_id):
         return request_id or uuid.uuid4().hex
@@ -594,10 +655,21 @@ class FastMesh1211Client:
         return self.request("POST", "/clipboard/virtual/paste", {"expected_epoch": expected_epoch})
     def exec(self, program: str, args: list[str] | None = None, cwd: str | None = None, timeout: int = 300, detached: bool = False, request_id: str | None = None, wait_seconds: float = 0.0):
         """request_id: safe-retry idempotency key.  wait_seconds:
-        wait inline for completion (one round trip for fast cmds)."""
+        wait inline for completion (one round trip for fast cmds).
+        Inline stdout/stderr are head+tail ~2KB each with
+        stdout_lines/stderr_lines totals; full text via
+        stdout_file/stderr_file or task_output()."""
         return self.request("POST", "/exec", {"program": program, "args": args or [], "cwd": cwd, "timeout": timeout, "detached": detached, "request_id": self._rid(request_id), "wait_seconds": wait_seconds}, timeout=max(self.timeout, wait_seconds + 30))
     def task(self, task_id: str, wait: float = 0.0):
         return self.request("GET", f"/tasks/{task_id}?wait={wait}", timeout=max(min(self.timeout, 30), wait + 30))
+    def task_output(self, task_id: str, stream: str = "stdout") -> str:
+        """Full untruncated stdout/stderr (inline exec/task
+        responses carry head+tail only)."""
+        query = urllib.parse.urlencode({"stream": stream})
+        data = self.request("GET", f"/tasks/{task_id}/output?{query}",
+                            raw=True)
+        return data.decode("utf-8", errors="replace") \
+            if isinstance(data, (bytes, bytearray)) else str(data)
     def task_events(self, task_id: str, after_seq: int = 0, wait: float = 0.0, limit: int = 1000):
         query = urllib.parse.urlencode({"after_seq": after_seq, "wait": wait, "limit": limit})
         return self.request("GET", f"/tasks/{task_id}/events?{query}", timeout=max(min(self.timeout, 30), wait + 30))
@@ -760,9 +832,9 @@ class FastMesh1211Client:
                       status: str | None = None,
                       parent_task_id: str | None = None,
                       claimed_actor_id: str = "",
-                      delegation_note: str = "",
+                      note: str = "",
                       requires_gui: bool = False):
-        """OPTIONAL explicit Task (delegation / long goal /
+        """OPTIONAL explicit Task (subtask / long goal /
         owner-visible progress / explicit completion only).
         Ordinary writes need NO task — the server auto-records an
         Operation before execution. start remembers the id so
@@ -773,7 +845,7 @@ class FastMesh1211Client:
                                {"title": title or "未命名任务",
                                 "parent_task_id": parent_task_id,
                                 "claimed_actor_id": claimed_actor_id,
-                                "delegation_note": delegation_note,
+                                "note": note,
                                 "requires_gui": requires_gui})
             self.protocol_task_id = out["task"]["id"]
             return out
@@ -891,62 +963,8 @@ class FastMesh1211Client:
     def task_tree(self, limit: int = 100):
         return self.request("GET", f"/protocol/tree?limit={limit}")
 
-    # ------------------------------------------ mailbox/delegation
-    def mailbox(self, action: str = "receive", **kwargs):
-        """Action dispatcher mirroring the MCP mailbox tool.
-        Two actions: send / receive (ack_ids confirms
-        the previous batch)."""
-        if action == "send":
-            return self.mailbox_send(**kwargs)
-        if action == "receive":
-            return self.mailbox_receive(**kwargs)
-        raise ValueError(f"unknown mailbox action: {action}")
-
-    def mailbox_send(self, to_agent_id: str, body: str,
-                     msg_type: str = "note",
-                     task_id: str | None = None):
-        """Send: mailbox_send("muse-1", "收到，开始干").
-        type/task_id optional. Stored only — they see it next
-        time they receive. Peer mail is NOT owner authorization."""
-        return self.request("POST", "/mailbox/messages", {
-            "to_agent_id": to_agent_id, "type": msg_type or "note",
-            "body": body, "task_id": task_id})
-
-    def mailbox_receive(self, ack_ids=None,
-                        unread_only: bool = False,
-                        limit: int = 100):
-        """Receive: mailbox_receive() first time; next time
-        mailbox_receive(ack_ids=[ids from last batch]) confirms
-        those read and returns the current inbox in one call."""
-        return self.request("POST", "/mailbox/receive", {
-            "ack_ids": list(ack_ids or []),
-            "unread_only": unread_only, "limit": limit})
-
-    def delegate(self, to_agent_id: str, title: str, body: str = "",
-                 parent_task_id: str | None = None,
-                 needs_gui: bool = False):
-        """Offer a child task to another agent (owned by them,
-        offered until accepted). Parent = current task by
-        default; parent completion blocks until child finishes."""
-        return self.request("POST", "/mailbox/delegate", {
-            "parent_task_id": parent_task_id
-            or self.protocol_task_id,
-            "to_agent_id": to_agent_id, "title": title,
-            "body": body, "needs_gui": needs_gui})
-
-    def accept_delegation(self, task_id: str):
-        out = self.request(
-            "POST", f"/mailbox/delegations/{task_id}/accept", {})
-        self.protocol_task_id = task_id
-        return out
-
-    def decline_delegation(self, task_id: str, reason: str = ""):
-        return self.request(
-            "POST", f"/mailbox/delegations/{task_id}/decline",
-            {"reason": reason})
-
     def subtask(self, title: str, claimed_actor_id: str = "",
-                delegation_note: str = "",
+                note: str = "",
                 requires_gui: bool = False):
         """Register a child of the current task and switch to it.
         Returns a context manager: clean exit completes the child
@@ -958,15 +976,15 @@ class FastMesh1211Client:
         out = self.protocol_task(
             "start", title=title, parent_task_id=parent,
             claimed_actor_id=claimed_actor_id,
-            delegation_note=delegation_note,
+            note=note,
             requires_gui=requires_gui)
         return _TaskScope(self, out["task"]["id"], parent)
 
     def task_scope(self, title: str, claimed_actor_id: str = "",
                    parent_task_id: str | None = None,
-                   delegation_note: str = "",
+                   note: str = "",
                    requires_gui: bool = False):
-        """OPTIONAL explicit-Task context (delegation/long/
+        """OPTIONAL explicit-Task context (subtask/long/
         owner-visible): with client.task_scope("..."): writes.
         Clean exit completes; exception leaves it open honestly
         (never auto-complete on crash). Plain writes without a
@@ -974,7 +992,7 @@ class FastMesh1211Client:
         out = self.protocol_task(
             "start", title=title, parent_task_id=parent_task_id,
             claimed_actor_id=claimed_actor_id,
-            delegation_note=delegation_note,
+            note=note,
             requires_gui=requires_gui)
         return _TaskScope(self, out["task"]["id"],
                           parent_task_id)

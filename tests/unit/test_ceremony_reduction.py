@@ -10,8 +10,8 @@
 3. Owner visibility: bubble/panel agent+derived+intent, session
    grouping display-only.
 
-Backward compat kept: explicit task, delegation, L3 panel-only,
-GUI fencing, identity-card capabilities, mailbox four words,
+Backward compat kept: explicit task, L3 panel-only,
+GUI fencing, identity-card capabilities,
 requires_gui, instance_id (covered here + existing suites).
 """
 import sys
@@ -63,7 +63,7 @@ def test_write_without_registration_creates_operation(tmp_path):
         "status": "done", "verification_category": "success",
         "needs_reconciliation": False,
         "operation_id": body["operation_id"]}
-    assert body["mailbox_unread"] == 0
+    assert "mailbox_unread" not in body
     assert store.list_tasks(10) == []  # no auto Task
     op = store.get_operation(body["operation_id"])
     assert op["title"] == "写入文本文件"
@@ -389,6 +389,9 @@ def test_timeline_and_agents_carry_activity(tmp_path):
     agents = client.get("/agents", headers=H).json()
     assert "legacy" not in agents
     snap = client.get("/snapshot", headers=H).json()
-    assert snap["capabilities"]["operation_first"] is True
-    assert snap["capabilities"]["task_optional"] is True
+    assert "operation_first" not in snap["capabilities"]  # compact
+    full_caps = client.get(
+        "/snapshot?include=capabilities", headers=H).json()
+    assert full_caps["capabilities"]["operation_first"] is True
+    assert full_caps["capabilities"]["task_optional"] is True
     assert snap["activity"]["phrase"] == "最近执行"

@@ -55,11 +55,17 @@ _RECOVERY = {
     "AMBIGUOUS_TARGET": (False, True,
                          "refine the target using the candidates, "
                          "or observe again"),
+    "NOT_INVOKABLE": (False, True,
+                      "observe again; use a parent/sibling "
+                      "control or keyboard navigation"),
+    "FOCUS_REFUSED": (False, True,
+                      "observe again; click the element or "
+                      "use Tab navigation"),
     "HWND_REUSED": (False, True,
                     "window handle recycled; re-observe windows"),
     "TASK_NOT_OWNED": (False, False,
                        "task belongs to another agent; read-only "
-                       "for you — ask its owner or delegate"),
+                       "for you — ask its owner"),
     "unauthorized": (False, False,
                      "device not bound or not allowlisted; "
                      "stop and tell the owner"),

@@ -47,6 +47,24 @@ def redact_args(args: list | None) -> list[str]:
     return out
 
 
+_SECRET_BODY_PATTERNS = [
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9_\-\.]{12,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"(?i)\b(token|secret|password|passwd|api[_-]?key|"
+               r"credential)\s*[:=]\s*\S+"),
+]
+
+
+def redact_body(body: str) -> tuple[str, bool]:
+    """Mask secret-looking spans in free text; flag if hit.
+    Used for the virtual-clipboard panel preview."""
+    out, hit = body, False
+    for pattern in _SECRET_BODY_PATTERNS:
+        out, n = pattern.subn("[已打码]", out)
+        hit = hit or bool(n)
+    return out, hit
+
+
 def redact_query(qs: str) -> str:
     if not qs:
         return ""

@@ -43,7 +43,7 @@ def test_isolation_own_only(http_env):
     r = client.post("/clipboard/virtual", json={"text": "Muse的"},
                     headers=_h(tok_x))
     assert r.status_code == 200, r.text
-    assert r.json()["chars"] == 3
+    assert r.json()["chars"] == 5  # "Muse的"
     client.post("/clipboard/virtual", json={"text": "大肥鱼的长一点"},
                 headers=_h(tok_m))
     assert client.get("/clipboard/virtual",
