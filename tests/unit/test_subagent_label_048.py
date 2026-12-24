@@ -14,8 +14,7 @@ def _op(store, task_id, agent="agent-a"):
           "task_id": task_id, "title": "执行命令",
           "status": "running", "started_at": 9999999999.0,
           "finished_at": None, "intent": "", "instance_id": "i1",
-          "session_id": "s1", "verification_category": None,
-          "reconciliation": {"state": "none"}}
+          "session_id": "s1", "verification_category": None}
     store._operations[op["id"]] = op
     return op
 

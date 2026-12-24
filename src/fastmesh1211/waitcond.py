@@ -115,12 +115,40 @@ def _check(cond: dict) -> tuple[bool, dict]:
         detail=f"unknown condition kind: {kind!r} (want one of {_KINDS})")
 
 
-def wait_for(cond: dict, timeout: float) -> dict:
-    """Block until cond holds or timeout; shared by route + tests."""
+def validate_condition(cond) -> dict:
+    """Shape-check a condition without touching the desktop.
+    Shared by POST /wait and composite act_sequence wait steps."""
     if not isinstance(cond, dict) or cond.get("kind") not in _KINDS:
         raise HTTPException(
             status_code=400,
             detail=f"condition.kind must be one of {_KINDS}")
+    kind = cond["kind"]
+    if kind in ("window_exists", "window_title", "window_gone"):
+        if not (cond.get("title_contains") or cond.get("process")
+                or cond.get("hwnd") is not None):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{kind} needs title_contains, process or hwnd")
+    elif kind == "element_exists":
+        if not (cond.get("name") or cond.get("automation_id")
+                or cond.get("control_type")):
+            raise HTTPException(
+                status_code=400,
+                detail="element_exists needs name, automation_id "
+                       "or control_type")
+    elif kind == "control_state":
+        if cond.get("state") not in ("normal", "user_takeover",
+                                     "resuming"):
+            raise HTTPException(
+                status_code=400,
+                detail="control_state.state must be normal, "
+                       "user_takeover or resuming")
+    return cond
+
+
+def wait_for(cond: dict, timeout: float) -> dict:
+    """Block until cond holds or timeout; shared by route + tests."""
+    validate_condition(cond)
     timeout = max(0.0, min(120.0, float(timeout)))
     t0 = time.monotonic()
     deadline = t0 + timeout

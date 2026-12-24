@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import sys
+import threading
+from itertools import count
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from .config import load_settings
 
@@ -41,3 +45,56 @@ if not logger.handlers:
     _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(_handler)
     logger.propagate = False
+
+
+class _ConnectionResetFilter(logging.Filter):
+    """Suppress WinError 10054 asyncio callback tracebacks (240+
+    identical stacks observed in service-console.log)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not ("ConnectionResetError" in msg
+                    or "WinError 10054" in msg)
+
+
+def install_log_hygiene() -> None:
+    """Route asyncio loop warnings into agent.log and drop the
+    connection-reset stack spam instead of flooding stderr."""
+    aio = logging.getLogger("asyncio")
+    if not any(isinstance(f, _ConnectionResetFilter)
+               for f in aio.filters):
+        aio.addFilter(_ConnectionResetFilter())
+    for handler in logger.handlers:
+        if handler not in aio.handlers:
+            aio.addHandler(handler)
+    aio.propagate = False
+
+
+install_log_hygiene()
+
+
+def file_stamp(path: Path) -> tuple[int, int] | None:
+    """Cross-process change fingerprint: nanosecond mtime + size.
+
+    Second-level st_mtime misses two writes within the same second
+    between the service and panel processes. Returns None when absent.
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+_tmp_seq = count(1)
+
+
+def atomic_tmp(path: Path) -> Path:
+    """Process+thread+call unique temp path for atomic replace().
+
+    A fixed ``*.json.tmp`` name lets two processes clobber each
+    other's in-flight write.
+    """
+    return path.with_name(
+        f".{path.name}.{os.getpid()}.{threading.get_ident()}."
+        f"{next(_tmp_seq)}.tmp")

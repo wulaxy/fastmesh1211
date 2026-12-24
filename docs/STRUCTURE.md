@@ -19,7 +19,8 @@ fastmesh1211/
 ├── LICENSE / AGENTS.md    许可证识别 / Agent 工具约定（必须在根目录）
 ├── assets/                图标 icon.svg / icon.png / icon.ico
 ├── docs/
-│   ├── API.md             全部 HTTP 接口清单
+│   ├── API.md             全部 HTTP 接口清单（紧凑版）
+│   ├── API-details.md     Operation 协议/intent 车道长文与历史节
 │   ├── AGENTS.md           Agent 侧接入指南（中文）
 │   ├── STRUCTURE.md       本文件
 │   ├── CHANGELOG.md       每版改了什么
@@ -34,6 +35,7 @@ fastmesh1211/
 │   ├── fastmesh1211.iss   Inno Setup 安装包脚本
 │   └── install-task.ps1 / uninstall-task.ps1   计划任务注册/注销
 ├── scripts/               app.py/launcher.py/run.bat 薄入口 + requirements.txt
+│                            + prune_task_backlog.py（积压清理）+ bench_token.py（字节基准）
 ├── skills/                由 SOURCE.md 渲染（render.py --write-skills）
 ├── src/fastmesh1211/      全部源码（见下）
 └── tests/
@@ -65,7 +67,8 @@ fastmesh1211/
 | `gui.py` | GUI 路由层：move/click/type/key/scroll/drag/focus/windows/clipboard/launch/sequence，只做校验和日志；桌面状态逻辑 `desktop_state()` 供 snapshot 用 |
 | `lifecycle.py` | GUI 串行调度锁 + sequence/launch 的 request_id 幂等注册表（落盘，unknown 状态诚实报告） |
 | `waitcond.py` | `POST /wait` 条件长轮询：窗口/元素/事件/接管状态 |
-| `snapshot.py` | `GET /snapshot` 一次拿全状态，include=elements,screenshot 组合重型部分 |
+| `snapshot.py` | `GET /snapshot` 一次拿全状态，include=elements,screenshot 组合重型部分；`/observe` 语义过滤、`since` 差量、`probe=1` L0 未变短路、`brief=1` 摘要 |
+| `results.py` | 工具结果存储：`brief` 观察/截图的内存载荷（TTL 10 分钟、8MB/条、48MB 总量），`GET /results/{result_id}` 按身份取回 |
 | `win_input.py` | 原生 Win32 输入（ctypes SendInput）：鼠标、滚轮、拖拽、按键、Unicode 打字；移动走 SendInput 带 injected 标记，可中断拖拽/打字 |
 | `windows.py` | 窗口枚举、激活/聚焦、桌面状态（锁屏/UAC 检测）、DPI |
 | `clipboard.py` | 剪贴板文本读写、剪贴板粘贴打字兜底 |
@@ -74,7 +77,7 @@ fastmesh1211/
 | `events.py` | 软件事件总线：环形缓冲 + `events.jsonl` 落盘、摄入（仅本机来源、限速、文件投递兜底）、`GET /events` 查询与 `/events/wait` 长轮询 |
 | `adapters.py` | 钩子适配器注册表（声明式、内置，不加载任意插件代码）：检测/安装/卸载/冲突报告/事件映射；Trae CN、Claude Code、Codex、Cursor、WorkBuddy、MiniMax Code、OpenCode 适配器，只合并自己标记的条目；Codex notify 被占用时链式转发、关闭恢复 |
 | `client.py` | Python 客户端库：长连接复用、gzip、幂等重试、断点续传 |
-| `cli.py` | `fastmesh1211-client` 命令行 |
+| `cli.py` | `fastmesh1211-client` 命令行；紧凑 `snapshot`/`observe`/`act`/`act-sequence` 与按 agent+session 的原子差量状态文件 |
 | `mcp_server.py` | MCP 适配器（可选依赖）：核心/高级工具分组，默认只暴露核心集省上下文，stdio |
 | `activity.py` | 活动状态机：请求分类（查看/文件/命令/接管…）、气泡显示优先级与保持、用户抢鼠标键盘的锁定（423 USER_TAKEOVER）、wait-resume 长轮询；纯逻辑可单测 |
 | `overlay.py` | 顶部气泡 + 气泡光晕（单个小分层窗口，事件驱动，不进截图）与低级鼠标/键盘钩子（忽略 injected 事件）；气泡仅锁定态可点 |

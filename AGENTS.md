@@ -18,10 +18,12 @@ click/type 永远不是 L1。显式 Task（`protocol_task` start）只
 用于子任务/长目标/主人看进度；带错 task_id 被拒不降级。可选
 `set_intent` 一句话上气泡，不带不罚。读 result 维度与
 verification_category，HTTP 200 不等于成功，验证不足不是确认；
-未知结果进 Operation 待核对、只拦该操作重放，先核对再
-confirm/void，不盲重试。活动由服务端从操作推导，状态只报能
+结果不明时自己观察实际界面／文件确认，不盲目重试，只在时间线
+留一条普通记录。活动由服务端从操作推导，状态只报能
 证明的，不编造「思考中」；session 自动分组只是展示、不是
-任务。接口细节以 `docs/API.md` 为准，完整指南 `docs/AGENTS.md`。
+任务。接口细节以 `docs/API.md` 为准（协议长文在 `docs/API-details.md`），完整指南 `docs/AGENTS.md`。
+
+0.11.30 新增：**L0 无变化探测**——`snapshot(probe=True)` / `observe(probe=True)`（HTTP `?probe=1&since=<snapshot_id>`）在桌面核心状态与元素树都没变时只回约 250B 的 `{unchanged:true, version, snapshot_id, control}`，任何变化回完整响应/差量；**复合序列**——`act_sequence` 除动作步（`element_click` 选择器即 find+click）外支持 `wait(condition, timeout)` 与 `verify(after, wait_ms)` 步骤，失败停在 `stopped_at`（`WAIT_TIMEOUT` / `VERIFY_NOT_CONFIRMED`），不重放。MCP 工具组：`core` 默认 9 个，`advanced` 规范扩展，`all`=core+advanced（35 个，旧别名移到 `legacy`），`everything` 才含全部 61 个；`gui|core|...` 可加 `+legacy` 取回旧工具名。
 
 身份：只有设备绑定（内网设备 POST /device/register 申请、
 主人面板批准后即以该 Agent 身份连接；没有密钥这回事，
@@ -32,7 +34,7 @@ actor+instance（不绑任务），409 GUI_BUSY 带持有者名字/实例
 恢复，租约已收回）。派活注入：父 Agent 先登记显式任务，把 task_id 传给同
 身份子代理；子代理以 parent_task_id 建子任务（带
 claimed_actor_id 自报标识，只作追溯不作授权），自己的写操作
-挂子任务，收尾完成子任务；父任务在子任务未收尾/待核对时
+挂子任务，收尾完成子任务；父任务在子任务未收尾时
 不能完成。
 
 详细设置（显示名/能力勾选）只能主人在

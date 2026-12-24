@@ -48,9 +48,10 @@ def test_no_manual_agent_add_active_register_only():
 
 
 def test_timeline_humanized_filters():
-    for text in ("全部", "失败", "待核对", "待批准",
-                 "已折叠", "详情"):
+    for text in ("全部", "失败", "待批准", "已折叠", "详情"):
         assert text in PANEL_HTML
+    for gone in ("待核对", "需要你核对", "确认生效", "作废"):
+        assert gone not in PANEL_HTML
     # Raw stats dump is gone from the timeline.
     assert "服务端统计" not in PANEL_HTML
 

@@ -40,3 +40,15 @@ def test_gives_up_after_max_attempts():
     # Manual start re-arms.
     wd.set_expected(True)
     assert wd.observe(False, 40) is True
+
+
+def test_gave_up_retries_at_low_frequency():
+    wd = ServiceWatchdog(fail_threshold=1, backoffs=(0.0,),
+                         max_attempts=2, window=600,
+                         retry_interval=300)
+    assert [wd.observe(False, t) for t in (0, 10)] == [True] * 2
+    assert wd.observe(False, 20) is False
+    assert wd.gave_up is True
+    assert wd.observe(False, 100) is False  # still cooling down
+    assert wd.observe(False, 321) is True   # low-frequency retry
+    assert wd.gave_up is False

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import MODES, __version__, parse_mode  # noqa: F401  (re-exported)
 from .config import Settings
+from .core import atomic_tmp
 
 TASK_NAME = "FastMesh1211"
 STATE_FILENAME = "service.json"
@@ -103,7 +104,7 @@ def write_control_state(settings: Settings, state: dict) -> None:
     try:
         settings.ensure_dirs()
         path = settings.data_dir / CONTROL_STATE_FILENAME
-        tmp = path.with_suffix(".json.tmp")
+        tmp = atomic_tmp(path)
         tmp.write_text(json.dumps(state, ensure_ascii=False),
                        encoding="utf-8")
         tmp.replace(path)
@@ -317,59 +318,137 @@ def _pid_matches_state(pid: int, started_at: object) -> bool:
     return -5.0 <= started_at - created <= 300.0
 
 
+def _port_owner_pids(settings: Settings) -> list[int]:
+    """PIDs listening on the service port (OwningProcess fallback).
+
+    Used when the state file is missing/stale but the port still
+    answers — e.g. a hung service orphaned by an earlier exit.
+    Callers must still verify each PID is a ``--service`` process
+    before terminating it; an unrelated listener is never killed.
+    """
+    pids: list[int] = []
+    try:
+        import psutil
+
+        for conn in psutil.net_connections(kind="tcp"):
+            laddr = getattr(conn, "laddr", None)
+            if not laddr or laddr.port != settings.port:
+                continue
+            if getattr(conn, "status", "") != psutil.CONN_LISTEN:
+                continue
+            pid = getattr(conn, "pid", None)
+            if isinstance(pid, int) and pid and pid not in pids:
+                pids.append(pid)
+    except Exception:
+        pass
+    if pids or sys.platform != "win32":
+        return pids
+    # psutil can be denied connection tables without elevation on
+    # some Windows setups; Get-NetTCPConnection exposes the same
+    # OwningProcess column the owner sees in diagnostics.
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command",
+             "Get-NetTCPConnection -State Listen -LocalPort "
+             f"{int(settings.port)} -ErrorAction SilentlyContinue | "
+             "Select-Object -ExpandProperty OwningProcess"],
+            capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if line.isdigit():
+                pid = int(line)
+                if pid and pid not in pids:
+                    pids.append(pid)
+    except Exception:
+        pass
+    return pids
+
+
+def _terminate_pid(pid: int, timeout: float) -> None:
+    import psutil
+
+    proc = psutil.Process(pid)
+    for child in proc.children(recursive=True):
+        try:
+            child.terminate()
+        except Exception:
+            pass
+    proc.terminate()
+    try:
+        proc.wait(timeout=timeout)
+    except Exception:
+        proc.kill()
+
+
 def stop_service_detailed(settings: Settings,
                           timeout: float = 8.0) -> dict:
-    """Stop the service by PID from the state file.
+    """Stop the service, by state-file PID or port-owner fallback.
 
     Returns {ok, was_running, pid, error}: ok only when the health
     probe confirms the service is down (or it was never up), so the
     panel can tell the user the truth instead of failing silently.
+    A missing/stale state file no longer strands a live service:
+    the listening port's OwningProcess is checked and terminated
+    only if it verifies as a FastMesh ``--service`` process.
     """
     state = read_state(settings) or {}
     pid = state.get("pid") if isinstance(state.get("pid"), int) else None
     was_running = probe_health(settings)
-    if not was_running and not (pid and pid_alive(pid)):
+    state_pid_alive = bool(pid and pid != os.getpid()
+                           and pid_alive(pid))
+    owners = [p for p in _port_owner_pids(settings)
+              if p != os.getpid() and pid_alive(p)]
+    service_owners = [p for p in owners if _looks_like_service(p)]
+    if not was_running and not state_pid_alive and not service_owners:
         clear_state(settings)
         return {"ok": True, "was_running": False, "pid": None,
                 "error": None}
-    killed = False
-    if pid and pid != os.getpid() and pid_alive(pid):
-        if not _looks_like_service(pid):
+    target: int | None = None
+    if state_pid_alive:
+        assert pid is not None
+        if _looks_like_service(pid) and _pid_matches_state(
+                pid, state.get("started_at")):
+            target = pid
+        elif service_owners:
+            # State file points at a reused/stale PID, but the port
+            # owner verifies as the real service: stop that one.
+            target = service_owners[0]
+        elif not _looks_like_service(pid):
             return {"ok": False, "was_running": was_running, "pid": pid,
                     "error": "状态文件里的进程不是 FastMesh 服务，未停止"}
-        if not _pid_matches_state(pid, state.get("started_at")):
+        else:
             return {"ok": False, "was_running": was_running, "pid": pid,
                     "error": "进程启动时间与状态文件不符，未停止"}
+    elif service_owners:
+        target = service_owners[0]
+    elif was_running:
+        return {"ok": False, "was_running": True,
+                "pid": owners[0] if owners else pid,
+                "error": "端口在响应，但占用进程不是 FastMesh 服务，未停止"
+                if owners else "找不到服务进程，但端口仍在响应"}
+    killed = False
+    if target is not None:
         try:
-            import psutil
-
-            proc = psutil.Process(pid)
-            for child in proc.children(recursive=True):
-                try:
-                    child.terminate()
-                except Exception:
-                    pass
-            proc.terminate()
+            _terminate_pid(target, timeout)
             killed = True
-            try:
-                proc.wait(timeout=timeout)
-            except Exception:
-                proc.kill()
         except Exception as exc:
-            return {"ok": False, "was_running": was_running, "pid": pid,
-                    "error": f"停止进程失败：{exc}"}
+            return {"ok": False, "was_running": was_running,
+                    "pid": target, "error": f"停止进程失败：{exc}"}
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if not probe_health(settings, timeout=1.0):
+        if not probe_health(settings, timeout=1.0) and not (
+                target is not None and pid_alive(target)
+                and _looks_like_service(target)):
             clear_state(settings)
-            return {"ok": True, "was_running": was_running, "pid": pid,
-                    "error": None}
+            return {"ok": True, "was_running": was_running,
+                    "pid": target, "error": None}
         time.sleep(0.1)
     if not probe_health(settings, timeout=1.0):
         clear_state(settings)
-        return {"ok": True, "was_running": was_running, "pid": pid,
+        return {"ok": True, "was_running": was_running, "pid": target,
                 "error": None}
-    return {"ok": False, "was_running": was_running, "pid": pid,
+    return {"ok": False, "was_running": was_running, "pid": target,
             "error": "服务仍在响应，停止未生效" if killed
             else "找不到服务进程，但端口仍在响应"}
 
@@ -431,12 +510,17 @@ class ServiceWatchdog:
 
     def __init__(self, fail_threshold: int = 3,
                  backoffs: tuple = (5.0, 15.0, 30.0, 60.0),
-                 max_attempts: int = 5, window: float = 600.0):
+                 max_attempts: int = 5, window: float = 600.0,
+                 retry_interval: float = 300.0):
         self.expected = True
         self.fail_threshold = fail_threshold
         self.backoffs = backoffs
         self.max_attempts = max_attempts
         self.window = window
+        # After giving up, retry at this low frequency instead of
+        # never: at logon the overlay address may simply not be
+        # ready yet, and it becomes ready minutes later.
+        self.retry_interval = retry_interval
         self._failures = 0
         self._attempts: list[float] = []
         self._next_at = 0.0
@@ -457,8 +541,15 @@ class ServiceWatchdog:
             self._attempts.clear()
             self.gave_up = False
             return False
-        if not self.expected or self.gave_up:
+        if not self.expected:
             return False
+        if self.gave_up:
+            if now < self._next_at:
+                return False
+            # Low-frequency retry window: re-arm a fresh round.
+            self.gave_up = False
+            self._attempts.clear()
+            self._failures = 0
         self._failures += 1
         if self._failures < self.fail_threshold or now < self._next_at:
             return False
@@ -466,6 +557,8 @@ class ServiceWatchdog:
                            if now - t < self.window]
         if len(self._attempts) >= self.max_attempts:
             self.gave_up = True
+            self._next_at = now + self.retry_interval
+            self._failures = 0
             return False
         idx = min(len(self._attempts), len(self.backoffs) - 1)
         self._next_at = now + self.backoffs[idx]
@@ -508,7 +601,7 @@ def save_config(settings: Settings, updates: dict) -> Path:
         raw.pop(key, None)
     raw.update(updates)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = atomic_tmp(path)
     tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n",
                    encoding="utf-8")
     tmp.replace(path)

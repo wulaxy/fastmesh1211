@@ -113,7 +113,8 @@ def test_mcp_tools_cover_client_surface():
                "key": "key", "screenshot": "screenshot",
                "file_download": "file_download",
                "file_upload": "file_upload_raw",
-               "exec_stream": "exec_stream"}
+               "exec_stream": "exec_stream",
+               "result_get": "result"}
     for name in tools:
         method = aliases.get(name, name)
         assert hasattr(FastMesh1211Client, method), name

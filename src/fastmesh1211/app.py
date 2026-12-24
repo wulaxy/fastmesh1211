@@ -21,6 +21,7 @@ from .gui import router as gui_router
 from .intent import router as intent_router
 from .protocol import ProtocolMiddleware
 from .protocol import router as protocol_router
+from .results import router as results_router
 from .screenshot import router as screenshot_router
 from .security import redact_query
 from .snapshot import router as snapshot_router
@@ -33,7 +34,8 @@ from .waitcond import router as wait_router
 # Responses that must not be gzip-buffered: the NDJSON stream (would
 # delay heartbeat/output), screenshots (already compressed) and file
 # downloads (Range semantics + already-binary payloads).
-_NO_GZIP_PREFIXES = ("/exec/stream", "/screenshot", "/files/download")
+_NO_GZIP_PREFIXES = ("/exec/stream", "/screenshot", "/files/download",
+                     "/results/")
 
 
 class SelectiveGZipMiddleware(GZipMiddleware):
@@ -186,6 +188,7 @@ def create_app() -> FastAPI:
     app.include_router(files_router)
     app.include_router(system_router)
     app.include_router(screenshot_router)
+    app.include_router(results_router)
     app.include_router(snapshot_router)
     app.include_router(gui_router)
     app.include_router(uia_router)

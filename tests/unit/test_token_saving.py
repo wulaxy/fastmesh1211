@@ -128,6 +128,27 @@ def test_exec_output_truncated_full_retrievable():
     assert "stdout_tail" not in task["progress"]
 
 
+def test_usage_ledger_endpoint_and_event_counters():
+    from fastmesh1211 import state
+    r = client.post("/protocol/usage", headers=H, json={
+        "input_tokens": 1200, "cached_tokens": 400,
+        "output_tokens": 150, "task_id": "bench-1",
+        "model": "benchmark"})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert client.post("/protocol/usage", headers=H, json={
+        "input_tokens": -1}).status_code == 422
+    before = state.usage_stats()["totals"]
+    client.get("/events", headers=H)
+    client.get("/events/wait?timeout=0.05", headers=H)
+    stats = client.get("/protocol/stats", headers=H).json()
+    u = stats["usage_stats"]
+    assert u["totals"]["input_tokens"] >= 1200
+    assert u["totals"]["cached_tokens"] >= 400
+    assert u["totals"]["wait_events"] == before["wait_events"] + 1
+    assert u["totals"]["poll_events"] == before["poll_events"] + 1
+    assert any(t["task_id"] == "bench-1" for t in u["per_task"])
+
+
 def test_mcp_descriptions_slim():
     from fastmesh1211.mcp_server import (
         CORE_SCHEMA_BUDGET,
@@ -135,7 +156,7 @@ def test_mcp_descriptions_slim():
         tool_list_size,
     )
     assert tool_list_size("core") <= CORE_SCHEMA_BUDGET
-    assert tool_list_size("core") < 1600  # was 2092
+    assert tool_list_size("core") < 1800  # was 2092; P0 adds wait_event+screenshot
     assert tool_list_size("all") < 9000   # was 16832
     # Key semantics survive the slimming.
     assert "never chain health+snapshot" in TOOL_DESCRIPTIONS["health"]

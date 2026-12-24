@@ -22,8 +22,9 @@ def test_core_budget_and_new_tools():
                  "exec", "file"):
         assert name in CORE_TOOLS
     for name in ("protocol_task", "window_close", "processes",
-                 "process_kill", "operations", "reconcile"):
+                 "process_kill", "operations"):
         assert name in TOOL_DESCRIPTIONS and name not in CORE_TOOLS
+    assert "reconcile" not in TOOL_DESCRIPTIONS
 
 
 def test_skill_referenced_tools_exist():
@@ -43,8 +44,22 @@ def test_skill_referenced_tools_exist():
                 "window_title", "element_exists",
                 "element_value_contains", "text_present",
                 "file_hash", "process_exists", "create_time", "request_id", "wait_seconds",
-                    "verification_category", "exchange_dir"):
+                    "verification_category", "exchange_dir", "stopped_at",
+                    "result_id", "elapsed_seconds"):
             assert name in TOOL_DESCRIPTIONS, name
+
+
+def test_launcher_and_uninstall_safety():
+    launcher = (ROOT / "scripts/launcher.py").read_text(encoding="utf-8")
+    run_bat = (ROOT / "scripts/run.bat").read_text(encoding="utf-8")
+    uninstall = (ROOT / "installer/uninstall-task.ps1").read_text(
+        encoding="utf-8")
+    assert "launcher.py" in run_bat
+    assert "settings.log_dir" in launcher
+    assert "BASE / \"logs\"" not in launcher
+    assert "muse-agent" not in uninstall
+    assert 'Get-Process -Name "FastMesh"' not in uninstall
+    assert "Resolve-Path" in uninstall and "ExecutablePath" in uninstall
 
 
 def test_installer_merge_check_uninstall(tmp_path):

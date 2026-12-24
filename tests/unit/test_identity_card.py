@@ -22,7 +22,7 @@ from fastmesh1211.protocol import ProtocolStore
 def registry(tmp_path):
     store = AgentStore(data_dir=tmp_path)
     store.create_agent("agent-a", "Muse", "operate")
-    store.create_agent("muse-1", "agent-b", "operate")
+    store.create_agent("muse-1", "大肥鱼", "operate")
     store.create_agent("watcher", "观察者", "readonly")
     _bind(store, "agent-a", "muse-1", "watcher")
     return store, "agent-a", "muse-1", "watcher"

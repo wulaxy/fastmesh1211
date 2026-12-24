@@ -2,10 +2,10 @@
 
 1. Server execution model: Operation first-class auto-created
    before every controlled write, no auto Task, idle=stale only,
-   operation-vs-goal verification four-state, unknown ->
-   Operation reconciliation blocking only its replay, lease
-   actor+instance, wrong task_id rejected never downgraded,
-   428 gone, derived activity, default verify templates.
+   operation-vs-goal verification four-state, unknown kept as a
+   plain log row, lease actor+instance, wrong task_id rejected
+   never downgraded, 428 gone, derived activity, default verify
+   templates.
 2. SDK/MCP simplification: intent only, no registration ceremony.
 3. Owner visibility: bubble/panel agent+derived+intent, session
    grouping display-only.
@@ -61,7 +61,6 @@ def test_write_without_registration_creates_operation(tmp_path):
     # operation record / ?detail=1).
     assert body["result"] == {
         "status": "done", "verification_category": "success",
-        "needs_reconciliation": False,
         "operation_id": body["operation_id"]}
     assert "mailbox_unread" not in body
     assert store.list_tasks(10) == []  # no auto Task
@@ -151,7 +150,7 @@ def test_verification_categories():
     assert verification_category("rejected", None) == "rejected"
 
 
-def test_click_insufficient_not_reconciliation(monkeypatch):
+def test_click_insufficient_is_not_confirmation(monkeypatch):
     from fastmesh1211 import gui
     monkeypatch.setattr(gui, "_screen_size", lambda: (800, 600))
     monkeypatch.setattr(gui.win_input, "click", lambda *a: None)
@@ -161,20 +160,16 @@ def test_click_insufficient_not_reconciliation(monkeypatch):
     op = store.get_operation(r.json()["operation_id"])
     assert op["verification_category"] == \
         "success_insufficient_verification"
-    assert not op.get("reconciliation")
-    # Identical click again: not blocked (no recon pending).
+    assert "reconciliation" not in op
+    # Identical click again: not blocked.
     r2 = client.post("/gui/click", json={"x": 1, "y": 1}, headers=H)
     assert r2.status_code == 200
 
 
-def test_unknown_blocks_replay_only_itself(tmp_path):
-    """Unknown-result op -> reconciliation; identical replay 409;
-    other operations proceed; reconcile unblocks."""
+def test_unknown_result_is_plain_log(tmp_path):
+    """Unknown-result op stays a normal log row: no queue, no
+    replay block, other work and tasks proceed."""
     target = tmp_path / "u.txt"
-    # Seed an unknown operation with the exact fingerprint the
-    # middleware will compute for this write.
-    # Seed via a real write, then flip it to unknown (the stored
-    # fingerprint is the real middleware-computed one).
     r = _write(target, "x")
     assert r.status_code == 200
     op_id = r.json()["operation_id"]
@@ -183,26 +178,20 @@ def test_unknown_blocks_replay_only_itself(tmp_path):
         op["status"] = op["outcome"] = "unknown"
         op["verification_category"] = "unknown"
         op["evidence"] = {"effect_status": "unknown"}
-        op["reconciliation"] = {"state": "needed",
-                                "reason": "test unknown"}
-        # fingerprint must match the replay's raw body: recompute
-        # from what httpx sent is fragile; pin both sides by
-        # using request_id-free identical call below and copying
-        # the stored fingerprint (already the real one).
         store._save_locked()
+    got = store.get_operation(op_id)
+    assert got["outcome"] == "unknown"
+    assert "reconciliation" not in got
+    # No replay block; another identical write proceeds normally.
     r2 = _write(target, "x")
-    assert r2.status_code == 409, r2.text
-    assert r2.json()["code"] == "RECONCILIATION_REQUIRED"
-    assert r2.json()["pending_operation_id"] == op_id
+    assert r2.status_code == 200
     # Other work proceeds.
     r3 = _write(tmp_path / "other.txt", "y")
     assert r3.status_code == 200
-    # Reconcile via Operation endpoint unblocks replay.
+    # No reconcile endpoint exists.
     rr = client.post(f"/protocol/operations/{op_id}/reconcile",
-                     json={"action": "confirm", "note": "checked"},
-                     headers=H)
-    assert rr.status_code == 200
-    assert _write(target, "x").status_code == 200
+                     json={"action": "confirm"}, headers=H)
+    assert rr.status_code == 404
 
 
 def test_idle_stale_never_auto_completed(tmp_path):
@@ -212,13 +201,13 @@ def test_idle_stale_never_auto_completed(tmp_path):
     assert s.get_task(t["id"])["status"] == "stale"
     time.sleep(0.02)
     assert s.get_task(t["id"])["status"] == "stale"  # not completed
-    # Running op at restart -> unknown + reconciliation.
+    # Running op at restart -> unknown, kept as ordinary log.
     op = s.begin_operation(None, kind="exec", summary="x",
                            agent_id="legacy")
     s2 = ProtocolStore(data_dir=tmp_path)
     got = s2.get_operation(op["id"])
     assert got["status"] == "unknown"
-    assert got["reconciliation"]["state"] == "needed"
+    assert "reconciliation" not in got
 
 
 def test_lease_binds_actor_instance_not_task():
@@ -304,13 +293,11 @@ def test_explicit_task_still_works_and_blocks_completion(tmp_path):
     assert task["requires_gui"] is True
     assert task["execution_count"] == 1
     assert task["executions"][0]["id"] == r.json()["operation_id"]
-    # Unknown op on the task blocks completion until reconciled.
+    # Unknown op on the task stays a plain log and does not block
+    # completion.
     ex = store.record_execution(
         tid, kind="gui", summary="click", outcome="unknown")
-    assert client.post(f"/protocol/tasks/{tid}/complete",
-                       headers=H).status_code == 409
-    client.post(f"/protocol/operations/{ex['id']}/reconcile",
-                json={"action": "void"}, headers=H)
+    assert "reconciliation" not in ex
     assert client.post(f"/protocol/tasks/{tid}/complete",
                        headers=H).status_code == 200
 
@@ -329,12 +316,8 @@ def test_sdk_no_ceremony_and_intent_header():
     headers = c._auth_headers()
     assert "X-FastMesh-Intent" in headers
     assert "X-FastMesh-Task" not in headers
-    # reconcile routes to operation endpoint (taskless).
-    seen = {}
-    c.request = lambda m, p, b=None, **kw: seen.update(
-        method=m, path=p, body=b) or {}
-    c.reconcile("op123", "confirm")
-    assert seen["path"] == "/protocol/operations/op123/reconcile"
+    # Reconcile surface is gone from SDK.
+    assert not hasattr(c, "reconcile")
 
 
 def test_mcp_descriptions_no_ceremony():
@@ -342,9 +325,9 @@ def test_mcp_descriptions_no_ceremony():
     assert "protocol_task" not in CORE_TOOLS
     assert "REQUIRED first" not in TOOL_DESCRIPTIONS["protocol_task"]
     assert "428" not in TOOL_DESCRIPTIONS["intent"]
-    for name in ("operations", "derived_activity", "set_intent",
-                 "reconcile"):
+    for name in ("operations", "derived_activity", "set_intent"):
         assert name in TOOL_DESCRIPTIONS
+    assert "reconcile" not in TOOL_DESCRIPTIONS
 
 
 # ------------------------------------------------------------ stage 3
@@ -369,11 +352,8 @@ def test_panel_timeline_data(tmp_path):
     assert data["sessions"]
     assert data["activity"]["phrase"] == "最近执行"
     assert data["stats"]["totals"]["taskless_operations"] >= 1
-    # Panel reconcile works taskless.
-    op = store.record_execution(None, kind="gui", summary="x",
-                                outcome="unknown")
-    out = PanelApi(None).reconcile_execution("", op["id"], "confirm")
-    assert out["ok"] is True
+    assert "reconcile" not in data
+    assert "reconcile_count" not in data
 
 
 def test_timeline_and_agents_carry_activity(tmp_path):

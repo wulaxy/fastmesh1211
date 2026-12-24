@@ -23,7 +23,7 @@ from .control import (
     write_control_state,
     write_state,
 )
-from .core import logger, settings
+from .core import file_stamp, logger, settings
 
 _mutex = None  # handle must stay referenced for the process lifetime
 
@@ -96,7 +96,7 @@ def _start_activity_runtime():
     stop_event = threading.Event()
 
     def poll() -> None:
-        config_mtime = 0.0
+        config_mtime = None
         last_publish = 0.0
         config_path = find_config_path()
         while True:
@@ -111,7 +111,7 @@ def _start_activity_runtime():
                 if config_path is None or not config_path.is_file():
                     config_path = find_config_path()
                 path = config_path
-                mtime = path.stat().st_mtime if path else 0.0
+                mtime = file_stamp(path) if path else None
                 if mtime != config_mtime:
                     config_mtime = mtime
                     fresh = load_settings()

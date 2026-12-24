@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import __version__, clipboard, control
 from .config import load_settings
-from .core import logger, settings
+from .core import file_stamp, logger, settings
 from .tray import TrayIcon
 
 REPO_URL = "https://github.com/wulaxy/fastmesh1211"
@@ -25,9 +25,9 @@ REPO_URL = "https://github.com/wulaxy/fastmesh1211"
 # AgentKit renders from one source (agentkit/SOURCE.md) per
 # module set: gui / gui+shell / gui+fs / full. An agent only
 # reads guidance for modules the owner granted at binding.
-from .agentkit_render import ALIASES as AGENTKIT_ALIASES
 from .agentkit_render import KITS as AGENTKIT_KITS
 from .agentkit_render import build_kit as _agentkit_build
+from .agentkit_render import resolve_kit as _agentkit_resolve
 
 
 def _agentkit_read(roots, rel):
@@ -105,58 +105,6 @@ def dedupe_events(rows: list[dict]) -> list[dict]:
         else:
             out.append({**row, "count": 1, "ids": [row.get("id")]})
     return out
-def reconcile_reason_human(op: dict) -> str:
-    """Why this operation needs a human look, in owner words."""
-    reason = str((op.get("reconciliation") or {}).get("reason")
-                 or "")
-    effect = str((op.get("evidence") or {}).get("effect_status")
-                 or "")
-    if "interrupted" in reason or op.get("outcome") == \
-            "interrupted":
-        return "这步被打断了，没跑完，结果未知"
-    if "unknown" in reason and "verification" not in reason:
-        return "服务当时中断或重启，这步结果没记下来"
-    if effect == "violated" or "violated" in reason:
-        return "做完检查发现，效果和预期对不上"
-    if effect == "not_confirmed" or "not_confirmed" in reason:
-        return "做完检查没确认到预期效果"
-    return "没法确认这步到底生效没有"
-
-
-def reconcile_check_what(op: dict) -> str:
-    """What the owner should look at, concretely."""
-    kind=str(op.get("kind") or ""); title=str(op.get("title") or "")
-    target=str(op.get("target") or "")
-    blob=kind+" "+title
-    if "exec" in blob or "命令" in blob:
-        return f"请看这条命令的结果现在对不对：{target}" if target else "请看这条命令该产生的效果现在有没有"
-    if "file" in blob or "文件" in blob or "写入" in blob or "上传" in blob:
-        return f"请看这个文件现在是不是该有的样子：{target}" if target else "请看相关文件现在是不是该有的样子"
-    if "click" in blob or "点击" in blob or "type" in blob or "输入" in blob or "gui" in blob.lower():
-        return f"请看界面现在是不是操作后的样子：{target}" if target else "请看界面现在是不是操作后的样子"
-    if target:
-        return f"请看它现在是不是该有的样子：{target}"
-    return "请看这步该产生的效果现在有没有"
-
-
-def reconcile_row(op: dict) -> dict:
-    """One pending-reconciliation item as the owner reads it:
-    who did what to what, when, and why it is uncertain.
-    Old records without a stored target say so honestly."""
-    return {
-        "id": op.get("id"),
-        "task_id": op.get("task_id") or "",
-        "agent": op.get("owner_display_name") or "Agent",
-        "title": op.get("title") or "操作",
-        "target": op.get("target") or "",
-        "intent": op.get("intent") or "",
-        "task_title": op.get("task_title") or "",
-        "started_at": op.get("started_at"),
-        "reason": reconcile_reason_human(op),
-        "check_what": reconcile_check_what(op),
-    }
-
-
 API_DOC_URL = REPO_URL + "/blob/main/docs/API.md"
 
 _gui_mutex = None
@@ -366,7 +314,17 @@ class PanelApi:
 
     def get_overview(self) -> dict:
         """概览一屏 + 导航徽标: who is doing what, what needs the
-        owner (approve / reconcile), nothing else."""
+        owner (approve), nothing else. Cached by the
+        (mtime_ns, size) stamps of the underlying state files so a
+        5s panel refresh does not re-instantiate five Stores and
+        recompute derived_activity when nothing changed."""
+        stamps = tuple(
+            file_stamp(settings.data_dir / name) for name in (
+                "protocol.json", "agents.json", "presence.json",
+                "confirmations.json", "device_pending.json"))
+        cached = getattr(self, "_overview_cache", None)
+        if cached is not None and cached[0] == stamps:
+            return cached[1]
         from .agents import AgentStore, PresenceStore, agent_summaries
         from .intent import ConfirmationStore
         from .protocol import ProtocolStore
@@ -393,22 +351,20 @@ class PanelApi:
             })
         confirmations = ConfirmationStore(
             data_dir=settings.data_dir).list_pending()
-        reconcile = [reconcile_row(o)
-                     for o in protocol.pending_reconciliation()]
         from .device import DevicePendingStore
         device_pending = DevicePendingStore(
             data_dir=settings.data_dir).list_pending()
-        return {
+        result = {
             "doing": doing,
             "confirmations": confirmations,
-            "reconcile": reconcile,
-            "reconcile_count": len(reconcile),
             "device_pending": device_pending,
             "badges": {
-                "timeline": len(confirmations) + len(reconcile),
+                "timeline": len(confirmations),
                 "agents": len(device_pending),
             },
         }
+        self._overview_cache = (stamps, result)
+        return result
 
     def get_timeline(self, limit: int = 100) -> dict:
         from .intent import ConfirmationStore
@@ -655,10 +611,11 @@ class PanelApi:
         then requests device binding and the owner approves."""
         if variant in (None, "", "both", "all"):
             keys = list(AGENTKIT_KITS)
-        elif AGENTKIT_ALIASES.get(variant, variant) in AGENTKIT_KITS:
-            keys = [AGENTKIT_ALIASES.get(variant, variant)]
         else:
-            return {"ok": False, "error": "未知接入包版本"}
+            resolved = _agentkit_resolve(variant)
+            if resolved is None:
+                return {"ok": False, "error": "未知接入包版本"}
+            keys = [resolved]
         roots = []
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
@@ -669,6 +626,7 @@ class PanelApi:
             return {"ok": False, "error": "缺少 agentkit/SOURCE.md"}
         base = {"install.py": "agentkit/install.py",
                 "client.py": "src/fastmesh1211/client.py",
+                "cli.py": "src/fastmesh1211/cli.py",
                 "mcp_server.py": "src/fastmesh1211/mcp_server.py"}
         out_dir = self._exchange_dir()
         paths = []
@@ -692,22 +650,6 @@ class PanelApi:
         return {"ok": True, "path": paths[0], "paths": paths,
                 "variants": keys}
 
-    def reconcile_execution(self, task_id: str, execution_id: str,
-                            action: str) -> dict:
-        """Panel reconcile at the Operation layer (taskless ops
-        included); task_id may be empty for taskless operations."""
-        from .protocol import ProtocolStore
-        store = ProtocolStore(data_dir=settings.data_dir,
-                              restart_honesty=False)
-        try:
-            op = store.reconcile_operation(
-                execution_id, action, note="panel")
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-        if op is None:
-            return {"ok": False, "error": "operation not found"}
-        return {"ok": True, **self.get_timeline(100)}
-
     def close_task(self, task_id: str) -> dict:
         """Owner closes a task from the panel (any agent's, or a
         historical one no agent can close over HTTP)."""
@@ -728,8 +670,8 @@ class PanelApi:
 
     def cleanup_timeline(self, older_than_seconds: float) -> dict:
         """Owner-panel only (no HTTP route): delete timeline
-        records older than the chosen age. Running and
-        pending-reconciliation records are kept."""
+        records older than the chosen age. Running records are
+        kept."""
         import time
 
         from .protocol import ProtocolStore
@@ -747,7 +689,7 @@ class PanelApi:
     def delete_timeline(self, operation_ids=None,
                         clear_all: bool = False) -> dict:
         """Owner-panel only: delete selected timeline records
-        (or all). Running/pending-reconciliation are kept."""
+        (or all). Running records are kept."""
         from .protocol import ProtocolStore
         store = ProtocolStore(data_dir=settings.data_dir,
                               restart_honesty=False)
@@ -865,7 +807,7 @@ class DesktopApp:
         self.start_hidden = start_hidden
         self.watchdog = control.ServiceWatchdog()
         self._reviving = False
-        self._config_mtime: float | None = None
+        self._config_mtime: tuple[int, int] | None = None
         self._titlebar_styled = False
         self._icon_handles: dict[int, int] = {}
 
@@ -898,7 +840,7 @@ class DesktopApp:
             from .config import find_config_path
 
             path = find_config_path()
-            mtime = path.stat().st_mtime if path else 0.0
+            mtime = file_stamp(path) if path else None
             if mtime == self._config_mtime:
                 return
             self._config_mtime = mtime
@@ -983,12 +925,36 @@ class DesktopApp:
             self.tray.notify("FastMesh", "已最小化到托盘，后台服务继续运行。")
         return False
 
+    def _show_exit_error(self, message: str) -> None:
+        """Tell the owner the service did not stop; never silent."""
+        try:
+            self.tray.notify("FastMesh", message)
+        except Exception:
+            pass
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.user32.MessageBoxW(
+                    None, message, "FastMesh", 0x10)  # MB_ICONERROR
+            except Exception:
+                logger.exception("exit error dialog failed")
+
     def exit_now(self) -> None:
         self.exiting = True
         self.watchdog.set_expected(False)
         try:
-            if control.probe_health(settings):
-                control.stop_service(settings)
+            # Unconditional: a hung service fails the health probe
+            # precisely when it most needs stopping. Gating stop on
+            # probe_health orphaned it (tray exit, 2026-12-20).
+            result = control.stop_service_detailed(settings)
+            if not result.get("ok"):
+                error = result.get("error") or "停止未生效"
+                logger.error("exit: service stop failed: %s", error)
+                self._show_exit_error(
+                    f"后台服务没停掉：{error}\n"
+                    "它可能还在运行，请在任务管理器里确认。")
+        except Exception as exc:
+            logger.exception("exit: service stop raised")
+            self._show_exit_error(f"后台服务停止时出错：{exc}")
         finally:
             self.tray.stop()
             if self.window:
@@ -1046,11 +1012,16 @@ class DesktopApp:
                             target=self._revive_service,
                             daemon=True).start()
                     elif self.watchdog.gave_up and not status.get("running"):
-                        logger.error(
-                            "service revival gave up after repeated "
-                            "failures; manual start needed")
-                        self.watchdog.gave_up = False
-                        self.watchdog.set_expected(False)
+                        # Low-frequency retry stays armed (watchdog
+                        # re-arms itself); log once per give-up round
+                        # instead of disabling revival for the day.
+                        if not getattr(self, "_gave_up_logged", False):
+                            self._gave_up_logged = True
+                            logger.error(
+                                "service revival gave up after repeated "
+                                "failures; will retry at low frequency")
+                    if status.get("running"):
+                        self._gave_up_logged = False
             except Exception:
                 logger.exception("desktop poll failed")
             time.sleep(0.15)
@@ -1606,9 +1577,6 @@ textarea.ssh-input{width:100%;border:1px solid var(--ctl-line);
  column-gap:8px;align-items:baseline}
 .tl .detail-row b{font-weight:600;color:var(--body);
  text-align:right;white-space:nowrap}
-.tl .recon{margin:4px 0 2px 26px}
-.tl .recon .detail{padding:0}
-.tl .recon .btns{margin-top:6px}
 .tl .folded-inner{margin-left:26px}
 .task-row .row-main{display:flex;align-items:baseline;gap:10px;
  min-width:0}
@@ -1768,6 +1736,7 @@ div.log .empty{color:var(--muted);padding:8px 6px}
   <div class="sect">
    <div class="sect-head"><h2>接入新 Agent</h2>
     <span>
+    <button class="btn primary" onclick="exportKit('all')">__ICON_folder__一键导出全部四版</button>
     <button class="btn ghost" onclick="exportKit('gui')">__ICON_folder__导出 GUI 版</button>
     <button class="btn ghost" onclick="exportKit('gui-shell')">__ICON_folder__导出 GUI+Shell 版</button>
     <button class="btn ghost" onclick="exportKit('gui-fs')">__ICON_folder__导出 GUI+文件 版</button>
@@ -1788,7 +1757,6 @@ div.log .empty{color:var(--muted);padding:8px 6px}
     <div class="seg" id="tl-filter">
      <button data-f="all" class="active" onclick="setTlFilter('all')">全部</button>
      <button data-f="failed" onclick="setTlFilter('failed')">失败</button>
-     <button data-f="recon" onclick="setTlFilter('recon')">待核对</button>
      <button data-f="approve" onclick="setTlFilter('approve')">待批准</button>
     </div>
     <select class="ctl" id="tl-agent" aria-label="按 Agent 筛选"
@@ -1860,7 +1828,7 @@ div.log .empty{color:var(--muted);padding:8px 6px}
     <label class="switch"><input type="checkbox" id="ov-resume-req"
      onchange="setOverlay()"><i></i></label></div>
    </div>
-   <div class="sub" title="气泡颜色图例">气泡圆点看任务：<span style="color:#22c55e">●</span>运行中 <span style="color:#3b82f6">●</span>等待 <span style="color:#ef4444">●</span>受阻/待核对 <span style="color:#94a3b8">●</span>过期；边框看应用：<span style="color:#2563eb">■</span>正常 <span style="color:#16a34a">■</span>已恢复 <span style="color:#dc2626">■</span>已暂停/锁定。上边断口是时长，下边断口是当前操作。</div>
+   <div class="sub" title="气泡颜色图例">气泡圆点看任务：<span style="color:#22c55e">●</span>运行中 <span style="color:#3b82f6">●</span>等待 <span style="color:#ef4444">●</span>受阻/失败 <span style="color:#94a3b8">●</span>过期；边框看应用：<span style="color:#2563eb">■</span>正常 <span style="color:#16a34a">■</span>已恢复 <span style="color:#dc2626">■</span>已暂停/锁定。上边断口是时长，下边断口是当前操作。</div>
   </div>
   <div class="sect"><h2>共享文件夹</h2>
    <div class="field"><label for="exchange-dir">交换文件放这里</label>
@@ -2029,7 +1997,6 @@ function doingText(a){
  const sub=(act&&act.is_subagent)?'子代理操作中 · ':'';
  if(a.current_task)return sub+a.current_task.title;
  if(act&&act.state==='running')return sub+'正在'+(act.intent||act.title||'操作');
- if(act&&act.state==='needs_reconciliation')return'有操作等你核对';
  if(act&&act.state==='failed')return'最近操作失败：'+(act.title||'');
  if(act&&(act.state==='recent'))return sub+(act.intent||act.title||'操作');
  return '空闲';}
@@ -2044,22 +2011,6 @@ function renderOverview(r){
    '<div class="d">'+esc(c.summary)+' · '+Math.ceil(c.expires_in_seconds)+' 秒内有效</div></div>'+
    '<div class="row-side"><button class="btn primary" onclick="decideConfirm(\''+c.id+'\',true)">批准</button>'+
    '<button class="btn ghost" onclick="decideConfirm(\''+c.id+'\',false)">拒绝</button></div></div>');});
- (r.reconcile||[]).forEach(o=>{
-  const what=o.intent||o.title||'操作';
-  const lines=[];
-  if(o.target)lines.push('目标：'+esc(o.target));
-  else lines.push('目标：旧记录没存下具体内容');
-  if(o.task_title)lines.push('任务：'+esc(o.task_title));
-  lines.push('为什么要核对：'+esc(o.reason||'没法确认这步到底生效没有'));
-  lines.push(esc(o.check_what||'请看这步该产生的效果现在有没有')+'。看完：效果对了点「确认生效」，不对或不用管了点「作废」。');
-  lines.push('「确认生效」= 你看过现状、这步算做成了；'+
-   '「作废」= 这条记录关掉、不再追究。两个都不撤销、也不重做。');
-  needs.push('<div class="need">__ICON_alert__<div class="grow">'+
-   '<div class="t">需要你核对：'+esc(o.agent||'Agent')+' · '+esc(what)+
-   ' <span class="state">'+esc(fmtTime(o.started_at))+'</span></div>'+
-   '<div class="d">'+lines.join('<br>')+'</div></div>'+
-   '<div class="row-side"><button class="btn" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'confirm\')">确认生效</button>'+
-   '<button class="btn ghost" onclick="reconcileExec(\''+(o.task_id||'')+'\',\''+o.id+'\',\'void\')">作废</button></div></div>');});
  (r.device_pending||[]).forEach(d=>{
   needs.push('<div class="need">__ICON_alert__<div class="grow">'+
    '<div class="t">设备绑定申请：'+esc(d.device_name||'未命名设备')+'</div>'+
@@ -2080,23 +2031,18 @@ async function loadOverview(){
  try{renderOverview(await api().get_overview());}catch(e){}}
 /* ---------- timeline ---------- */
 const TL_RESULT={success:['成功','ok'],failed:['失败','bad'],
- rejected:['已拒绝','bad'],unknown:['待确认','warn'],
+ rejected:['已拒绝','bad'],unknown:['未自动确认',''],
  success_insufficient_verification:['已完成','']};
 function tlResult(e){
- if(e.reconciliation&&e.reconciliation.state==='needed')
-  return['待核对','warn'];
  if(e.status==='running')return['进行中','blue'];
  return TL_RESULT[e.verification_category]||
   (e.status==='failed'?['失败','bad']:['完成','ok']);}
 function tlIsFailed(e){
  return e.status==='failed'||e.status==='rejected'||
   e.verification_category==='failed';}
-function tlIsRecon(e){
- return !!(e.reconciliation&&e.reconciliation.state==='needed');}
 function tlRow(e){
  const [rt,rc]=tlResult(e);
  const what=e.intent||e.title||'操作';
- const recon=e.reconciliation&&e.reconciliation.state==='needed';
  const meta=[TL_KINDS[tlKindOf(e)]||'',
   e.duration_ms!=null?(e.duration_ms>=1000
    ?(e.duration_ms/1000).toFixed(1)+' 秒':e.duration_ms+' 毫秒'):'',
@@ -2110,16 +2056,6 @@ function tlRow(e){
    violated:'不符',unknown:'未知',not_requested:'未验证',
    insufficient:'未确认'}[e.evidence.effect_status]||
    e.evidence.effect_status]);
- const reconBlock=recon?'<div class="recon"><div class="detail">'
-  +'需要你核对：这步没法确认生效没有。'
-  +(e.target?'请看它现在是不是该有的样子：'+esc(e.target)+'。'
-   :'请看这步该产生的效果现在有没有。')
-  +'看完：效果对了点「确认生效」，不对或不用管了点「作废」。</div>'
-  +'<div class="btns"><button class="btn" onclick="reconcileExec(\''
-  +(e.task_id||'')+'\',\''+e.id+'\',\'confirm\')">确认生效</button>'
-  +'<button class="btn ghost" onclick="reconcileExec(\''
-  +(e.task_id||'')+'\',\''+e.id+'\',\'void\')">作废</button>'
-  +'</div></div>':'';
  return '<div class="tl"><div class="tl-main">'
   +'<input type="checkbox" class="row-check tl-check" value="'
   +esc(e.id)+'" onchange="tlSelChanged()" aria-label="选中这条">'
@@ -2135,7 +2071,7 @@ function tlRow(e){
    +'<div class="detail">'+detail.map(d=>
     '<div class="detail-row"><b>'+esc(d[0])+'</b><span>'
     +esc(d[1])+'</span></div>').join('')+'</div></details>':'')
-  +reconBlock+'</div>';
+  +'</div>';
 }
 const TL_KINDS={gui:'操作桌面',exec:'执行命令',file:'文件',
  process:'进程',config:'设置',intent:'意图',screenshot:'截图',
@@ -2174,16 +2110,18 @@ function renderTimeline(r){
  tlData=r;
  tlFillFilters(r);
  const pending=r.confirmations||[];
+ const pendingShown=pending.filter(c=>
+  (tlAgent==='all'||c.agent_id===tlAgent)&&
+  (tlKind==='all'||tlKind==='intent'));
  const totals=(r.stats&&r.stats.totals)||{};
  const attn=[];
  if(pending.length)attn.push('待批准 '+pending.length);
- if(totals.pending_reconciliation)attn.push('需要你核对 '+totals.pending_reconciliation+' 条（在下面逐条看现状后确认/作废）');
  document.getElementById('timeline-attention').innerHTML=attn.length
   ?'<p class="attn">'+attn.join(' · ')+'</p>':'';
  const openTasks=(r.tasks||[]).filter(t=>!['completed','cancelled','failed'].includes(t.status)
   &&(tlAgent==='all'||(t.owner_agent_id||t.agent_id)===tlAgent)
   &&tlKind==='all');
- const TL_TASK={registered:'已登记',active:'进行中',waiting_user:'等你',stale:'状态过期',needs_reconciliation:'待核对'};
+ const TL_TASK={registered:'已登记',active:'进行中',waiting_user:'等你',stale:'状态过期'};
  document.getElementById('task-list').innerHTML=(tlFilter==='all'&&openTasks.length)
   ?'<div class="sect-head"><h2>未收尾</h2></div>'+openTasks.map(t=>
    '<div class="row task-row"><div class="row-main"><div class="label">'+esc(t.title)+'</div>'+
@@ -2191,10 +2129,7 @@ function renderTimeline(r){
    '<div class="row-side"><button class="btn ghost" onclick="closeTask(\''+esc(t.id)+'\')">关闭</button></div></div>').join('')
   :'';
  const cl=document.getElementById('confirm-list');
- const pendingShown=pending.filter(c=>
-  (tlAgent==='all'||c.agent_id===tlAgent)&&
-  (tlKind==='all'||tlKind==='intent'));
- cl.innerHTML=(tlFilter==='failed'||tlFilter==='recon')?'':pendingShown.map(c=>
+ cl.innerHTML=tlFilter==='failed'?'':pendingShown.map(c=>
   '<div class="need">__ICON_alert__<div class="grow">'+
   '<div class="t">待批准：'+esc(c.agent_display_name||'Agent')+' 的高风险操作</div>'+
   '<div class="d">'+esc(c.summary)+' · '+Math.ceil(c.expires_in_seconds)+' 秒内有效</div></div>'+
@@ -2205,7 +2140,6 @@ function renderTimeline(r){
  if(tlAgent!=='all')rows=rows.filter(e=>tlAgentOf(e)===tlAgent);
  if(tlKind!=='all')rows=rows.filter(e=>tlKindOf(e)===tlKind);
  if(tlFilter==='failed')rows=rows.filter(tlIsFailed);
- if(tlFilter==='recon')rows=rows.filter(tlIsRecon);
  if(tlFilter==='approve')rows=[];
  const cnt=document.getElementById('tl-count');
  if(cnt)cnt.textContent='共 '+rows.length+' 条';
@@ -2214,7 +2148,6 @@ function renderTimeline(r){
    ?(pendingShown.length?'':'没有待批准')
    :(tlAgent!=='all'||tlKind!=='all')?'没有符合筛选的记录'
    :tlFilter==='failed'?'没有失败'
-   :tlFilter==='recon'?'没有待核对'
    :'还没有记录')+'</div>';
   return;}
  // Fold consecutive screenshots into one line.
@@ -2259,18 +2192,18 @@ function tlSelectAll(){
 function deleteTlSelected(){
  const ids=tlCheckedIds();if(!ids.length)return;
  ask('删除选中记录','删掉选中的 '+ids.length+
-  ' 条时间线记录？进行中和待核对的不会删。删了找不回来。',
+  ' 条时间线记录？进行中的不会删。删了找不回来。',
   async()=>{
    const r=await api().delete_timeline(ids,false);
    if(r.ok){renderTimeline(r);loadOverview();tlSelChanged();
-    toast('已删 '+r.deleted+' 条'+(r.skipped?'，保留 '+r.skipped+' 条待核对/进行中':''));}
+    toast('已删 '+r.deleted+' 条'+(r.skipped?'，保留 '+r.skipped+' 条进行中':''));}
    else toast('删除失败'+(r.error?'：'+r.error:''),true);});}
 function clearTimeline(){
- ask('清空时间线','删掉全部时间线记录？进行中和待核对的不会删。删了找不回来。',
+ ask('清空时间线','删掉全部时间线记录？进行中的不会删。删了找不回来。',
   async()=>{
    const r=await api().delete_timeline([],true);
    if(r.ok){renderTimeline(r);loadOverview();tlSelChanged();
-    toast('已删 '+r.deleted+' 条'+(r.skipped?'，保留 '+r.skipped+' 条待核对/进行中':''));}
+    toast('已删 '+r.deleted+' 条'+(r.skipped?'，保留 '+r.skipped+' 条进行中':''));}
    else toast('删除失败'+(r.error?'：'+r.error:''),true);});}
 function setTlFilter(f){
  tlFilter=f;
@@ -2282,11 +2215,11 @@ async function loadTimeline(){
 function cleanupTimeline(){
  const sel=document.getElementById('tl-clean-age');
  const label=sel.options[sel.selectedIndex].text;
- ask('删除旧记录','删掉 '+label+' 的时间线记录？进行中和待核对的不会删。删了找不回来。',
+ ask('删除旧记录','删掉 '+label+' 的时间线记录？进行中的不会删。删了找不回来。',
   async()=>{
    const r=await api().cleanup_timeline(Number(sel.value));
    if(r.ok){renderTimeline(r);loadOverview();
-    toast('已删 '+r.deleted+' 条'+(r.skipped?'，保留 '+r.skipped+' 条待核对/进行中':''));}
+    toast('已删 '+r.deleted+' 条'+(r.skipped?'，保留 '+r.skipped+' 条进行中':''));}
    else toast('删除失败'+(r.error?'：'+r.error:''),true);});}
 async function decideConfirm(id,approve){
  const r=await api().decide_confirmation(id,approve);
@@ -2296,11 +2229,6 @@ async function decideConfirm(id,approve){
 async function closeTask(taskId){
  const r=await api().close_task(taskId);
  if(r.ok){renderTimeline(r);loadOverview();toast('已关闭');}
- else toast('操作失败'+(r.error?'：'+r.error:''),true);}
-async function reconcileExec(taskId,execId,action){
- const r=await api().reconcile_execution(taskId,execId,action);
- if(r.ok){renderTimeline(r);loadOverview();
-  toast(action==='confirm'?'已确认生效':'已作废');}
  else toast('操作失败'+(r.error?'：'+r.error:''),true);}
 /* ---------- agents ---------- */
 const CAP_LABELS={desktop_gui:'操作桌面',exec:'执行命令',file_read:'读文件',file_write:'写文件',clipboard:'剪贴板',intent_l1:'打开与等待',intent_l2:'填表与复制',l3_request:'高风险确认',agent_admin:'改监听'};
@@ -2589,11 +2517,12 @@ function apply(s){
 }
 async function refresh(){if(busy||document.hidden)return;
  try{apply(await api().get_state());}catch(e){}
+ // Overview is cached by file stamps server-side; only active-tab
+ // heavy lists are refreshed on the 5s tick.
  loadOverview();
- if(document.getElementById('page-home').classList.contains('active'))
-  loadHomeEvents();
- if(document.getElementById('page-listeners').classList.contains('active'))
-  loadListeners();}
+ const active=(document.querySelector('.page.active')||{}).id||'page-home';
+ if(active==='page-home')loadHomeEvents();
+ if(active==='page-listeners')loadListeners();}
 const ACT_UI={start_service:['btn-start','正在启动…','已启动'],
  stop_service:['btn-stop','正在停止…','已停止'],
  restart_service:['btn-restart','正在重启…','已重启']};

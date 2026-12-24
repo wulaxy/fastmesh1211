@@ -103,7 +103,8 @@ def test_timeline_slim_default_detail_full():
     assert "operations" not in body  # no duplicated full list
     assert len(body["executions"]) == 20
     row = body["executions"][0]
-    assert row["needs_reconciliation"] is True  # prominent
+    assert "needs_reconciliation" not in row
+    assert row["verification_category"] == "unknown"
     for key in ("id", "agent_id", "display_name", "kind",
                 "title", "status", "verification_category",
                 "started_at"):
@@ -252,8 +253,7 @@ def test_write_result_slim_and_detail_full(tmp_path):
                     headers=H)
     body = r.json()
     assert set(body["result"]) == {
-        "status", "verification_category",
-        "needs_reconciliation", "operation_id"}
+        "status", "verification_category", "operation_id"}
     # Internal evidence retained in the operation record.
     op = client.get(f"/protocol/operations/{body['operation_id']}",
                     headers=H).json()["operation"]

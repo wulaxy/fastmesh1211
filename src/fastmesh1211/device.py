@@ -27,7 +27,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .agents import agent_store, is_overlay_ip, presence_store, sanitize_device_name
-from .core import logger, settings
+from .core import atomic_tmp, file_stamp, logger, settings
 
 # Spam guards: one pending row per source IP, a hard cap on rows,
 # a per-IP registration budget, and week-old requests expire.
@@ -66,7 +66,7 @@ class DevicePendingStore:
 
     def _ensure_loaded(self) -> None:
         try:
-            mtime = self._path.stat().st_mtime
+            mtime = file_stamp(self._path)
         except Exception:
             mtime = None
         if self._loaded and mtime == self._mtime:
@@ -87,12 +87,12 @@ class DevicePendingStore:
 
     def _save_locked(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".json.tmp")
+        tmp = atomic_tmp(self._path)
         tmp.write_text(json.dumps(self._data, ensure_ascii=False),
                        encoding="utf-8")
         tmp.replace(self._path)
         try:
-            self._mtime = self._path.stat().st_mtime
+            self._mtime = file_stamp(self._path)
         except Exception:
             pass
 

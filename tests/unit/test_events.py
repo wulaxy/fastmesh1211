@@ -65,6 +65,39 @@ def test_bus_drains_inbox_fallback(bus, tmp_path):
     assert not inbox.exists() or inbox.stat().st_size == 0
 
 
+def test_bus_drains_unique_inbox_files(bus, tmp_path):
+    drop = events.inbox_dir(tmp_path)
+    drop.mkdir(parents=True, exist_ok=True)
+    (drop / "111-aaaa.jsonl").write_text(
+        json.dumps({"source": "a", "type": "a.done",
+                    "dedupe_key": "a|s1", "session_id": "s1",
+                    "payload": {}}) + "\n", encoding="utf-8")
+    (drop / "222-bbbb.jsonl").write_text(
+        json.dumps({"source": "a", "type": "a.done",
+                    "dedupe_key": "a|s1", "session_id": "s1",
+                    "payload": {}}) + "\n", encoding="utf-8")
+    (drop / "333-cccc.jsonl").write_text(
+        json.dumps({"source": "a", "type": "a.done2",
+                    "dedupe_key": "a|s2", "payload": {}}) + "\n",
+        encoding="utf-8")
+    events.inbox_path(tmp_path).write_text(
+        json.dumps({"source": "a", "type": "legacy", "payload": {}}) + "\n",
+        encoding="utf-8")
+    assert [e["type"] for e in bus.query()] == [
+        "legacy", "a.done", "a.done2"]
+    assert [p.name for p in drop.glob("*.jsonl")] == []
+
+
+def test_hook_and_plugin_use_unique_inbox_files():
+    ps = adapters._render_hook_script(
+        "WorkBuddy", "workbuddy", "workbuddy.notification")
+    assert "$InboxDir" in ps and "NewGuid()" in ps
+    assert "$inbox = Join-Path $InboxDir" in ps
+    js = adapters._render_opencode_plugin()
+    assert "INBOX_DIR" in js and "process.pid" in js
+    assert "mkdir(INBOX_DIR" in js
+
+
 def test_bus_wait_wakes_on_ingest(bus):
     bus.ingest({"source": "a", "type": "a.done", "payload": {}})
     result = {}
@@ -88,6 +121,54 @@ def test_bus_wait_timeout(bus):
     t0 = time.monotonic()
     assert bus.wait(since=0, timeout=0.3) == []
     assert time.monotonic() - t0 >= 0.3
+
+
+def test_wait_async_wakes_without_to_thread(bus, monkeypatch):
+    import asyncio
+    def no_to_thread(*args, **kwargs):
+        raise AssertionError("/events/wait must not use to_thread")
+    monkeypatch.setattr(asyncio, "to_thread", no_to_thread)
+
+    bus.ingest({"source": "a", "type": "a.anchor", "payload": {}})
+
+    async def run():
+        t0 = time.monotonic()
+        async def waiter():
+            return await bus.wait_async(since=1, timeout=5)
+        task = asyncio.create_task(waiter())
+        await asyncio.sleep(0.1)
+        bus.ingest({"source": "a", "type": "a.done", "payload": {}})
+        out = await task
+        return out, time.monotonic() - t0
+
+    out, elapsed = asyncio.run(run())
+    assert [e["id"] for e in out] == [2]
+    assert elapsed < 0.35
+
+
+def test_events_wait_http_concurrent(client, monkeypatch):
+    import asyncio
+    def no_to_thread(*args, **kwargs):
+        raise AssertionError("/events/wait must not use to_thread")
+    monkeypatch.setattr(asyncio, "to_thread", no_to_thread)
+    client.post("/events/ingest", json={
+        "source": "a", "type": "a.done", "payload": {}})
+    results = []
+
+    def waiter():
+        results.append(client.get(
+            "/events/wait?since=1&timeout=3", headers=AUTH).json())
+
+    threads = [threading.Thread(target=waiter) for _ in range(8)]
+    for th in threads:
+        th.start()
+    time.sleep(0.2)
+    client.post("/events/ingest", json={
+        "source": "a", "type": "a.done2", "payload": {}})
+    for th in threads:
+        th.join(timeout=5)
+    assert len(results) == 8
+    assert all([e["id"] for e in r["events"]] == [2] for r in results)
 
 
 def test_read_recent_newest_first(bus, tmp_path):
@@ -140,6 +221,78 @@ def test_ingest_validation(client):
                  ["not", "an", "object"]):
         assert client.post("/events/ingest", json=body,
                            headers=headers).status_code == 400
+
+
+def test_ingest_dedupe_key_idempotent(client):
+    body = {"source": "trae-cn", "type": "trae.task_stop",
+            "dedupe_key": "trae-cn|s1", "session_id": "s1",
+            "payload": {}}
+    first = client.post("/events/ingest", json=body).json()
+    assert first == {"ok": True, "id": 1, "deduped": False}
+    again = client.post("/events/ingest", json=body).json()
+    assert again == {"ok": True, "id": 1, "deduped": True}
+    other = client.post("/events/ingest", json={
+        **body, "dedupe_key": "trae-cn|s2", "session_id": "s2"}).json()
+    assert other == {"ok": True, "id": 2, "deduped": False}
+    assert [e["id"] for e in client.get("/events",
+                                         headers=AUTH).json()["events"]] == \
+        [1, 2]
+
+
+def test_opencode_completion_collapses_to_one(client):
+    """session.idle and session.execution.succeeded both map to
+    opencode.session_idle; both plugin and server dedupe on the
+    mapped bus type so a completion emits exactly one event."""
+    plugin = adapters._render_opencode_plugin()
+    assert "const key = `${type}|${sessionId ?? \"\"}`" in plugin
+    assert "dedupe_key: key" in plugin
+    body = {"source": "opencode", "type": "opencode.session_idle",
+            "session_id": "ses-1", "dedupe_key": "opencode.session_idle|ses-1",
+            "payload": {"event_type": "session.idle"}}
+    first = client.post("/events/ingest", json=body).json()
+    second = client.post("/events/ingest", json={
+        **body, "payload": {"event_type": "session.execution.succeeded"}}).json()
+    assert first["deduped"] is False and second["deduped"] is True
+    assert second["id"] == first["id"]
+    # Even without dedupe_key (older plugin), server collapses.
+    legacy = client.post("/events/ingest", json={
+        "source": "opencode", "type": "opencode.session_idle",
+        "session_id": "ses-2", "payload": {}}).json()
+    assert legacy["deduped"] is False
+    assert client.post("/events/ingest", json={
+        "source": "opencode", "type": "opencode.session_idle",
+        "session_id": "ses-2", "payload": {}}).json()["deduped"] is True
+    assert len(client.get("/events", headers=AUTH).json()["events"]) == 2
+
+
+def test_payload_empty_and_recent_notification_fallback(client):
+    client.post("/events/ingest", json={
+        "source": "workbuddy", "type": "workbuddy.notification",
+        "session_id": "sess-42", "cwd": "D:/proj",
+        "payload": {"message": "ready"}})
+    resp = client.post("/events/ingest", json={
+        "source": "workbuddy", "type": "workbuddy.task_stop",
+        "session_id": None, "cwd": None, "payload_empty": True,
+        "payload": {}})
+    assert resp.status_code == 200
+    event = client.get("/events", headers=AUTH).json()["events"][-1]
+    assert event["payload_empty"] is True
+    assert event["session_id"] == "sess-42"
+    assert event["cwd"] == "D:/proj"
+    assert event["context_fallback"] == "recent_notification"
+
+
+def test_hook_script_logs_debug_and_flags_empty_payload(home_env):
+    script = adapters._render_hook_script(
+        "WorkBuddy", "workbuddy", "workbuddy.notification")
+    assert "hook-debug.log" in script
+    for token in ("raw_len", "parsed", "parse_error", "payload_empty",
+                  "Write-HookDebug", "$rawLen = $raw.Length"):
+        assert token in script
+    assert "payload_empty = $payloadEmpty" in script
+    assert "exit 0" in script
+    assert "AsHashtable" not in script
+    assert "Write-Host" not in script and "Write-Output" not in script
 
 
 def test_events_query_and_wait(client):

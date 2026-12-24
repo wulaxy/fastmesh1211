@@ -435,6 +435,7 @@ def test_export_agentkit_is_secret_free(tmp_path, monkeypatch):
         assert manifest["modules"] == modules
         assert manifest["version"] == __version__
         assert manifest["min_service_version"] == __version__
+        assert f"{folder}/cli.py" in names
         assert "device/register" in skill
         if key == "gui":
             assert len(start) + len(skill.encode()) <= 4096
@@ -451,5 +452,90 @@ def test_export_agentkit_is_secret_free(tmp_path, monkeypatch):
     alias = api.export_agentkit("official")
     assert alias["ok"] is True and alias["variants"] == ["gui"]
     assert api.export_agentkit("nope")["ok"] is False
+    assert "一键导出全部四版" in desktop.PANEL_HTML
     assert "导出 GUI 版" in desktop.PANEL_HTML
     assert "导出全量版" in desktop.PANEL_HTML
+
+
+def test_stop_falls_back_to_port_owner(tmp_path, monkeypatch):
+    """State file missing but port answers: stop the verified
+    --service OwningProcess instead of stranding it."""
+    settings = make_settings(tmp_path)
+    terminated = []
+    _fake_psutil(monkeypatch, terminated)
+    probes = iter([True, False])
+    monkeypatch.setattr(control, "probe_health",
+                        lambda s, timeout=2.0: next(probes, False))
+    monkeypatch.setattr(control, "pid_alive", lambda pid: pid == 7777)
+    monkeypatch.setattr(control, "_port_owner_pids", lambda s: [7777])
+    monkeypatch.setattr(control, "_looks_like_service",
+                        lambda pid: pid == 7777)
+    result = control.stop_service_detailed(settings, timeout=2)
+    assert result["ok"] is True and result["pid"] == 7777
+    assert terminated == [7777]
+
+
+def test_stop_never_kills_unrelated_port_owner(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path)
+    terminated = []
+    _fake_psutil(monkeypatch, terminated)
+    monkeypatch.setattr(control, "probe_health",
+                        lambda s, timeout=2.0: True)
+    monkeypatch.setattr(control, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(control, "_port_owner_pids", lambda s: [8888])
+    monkeypatch.setattr(control, "_looks_like_service",
+                        lambda pid: False)
+    result = control.stop_service_detailed(settings, timeout=0.1)
+    assert result["ok"] is False and terminated == []
+
+
+def test_exit_now_stops_unconditionally_and_reports_failure(monkeypatch):
+    """Tray exit: stop even when probe would fail; failure is
+    logged + shown, window still destroyed."""
+    from fastmesh1211 import desktop
+
+    app = desktop.DesktopApp.__new__(desktop.DesktopApp)
+    app.exiting = False
+    app.watchdog = control.ServiceWatchdog()
+    stopped, shown, destroyed = [], [], []
+    app.tray = type("Tray", (), {
+        "stop": lambda self: stopped.append("tray"),
+        "notify": lambda self, t, m: None})()
+    app.window = type("Win", (), {
+        "destroy": lambda self: destroyed.append(True)})()
+    monkeypatch.setattr(
+        desktop.control, "stop_service_detailed",
+        lambda s: {"ok": False, "error": "服务仍在响应"})
+    monkeypatch.setattr(
+        desktop.DesktopApp, "_show_exit_error",
+        lambda self, msg: shown.append(msg))
+    app.exit_now()
+    assert shown and "没停掉" in shown[0]
+    assert stopped == ["tray"] and destroyed == [True]
+
+
+def test_get_overview_cached_by_file_stamps(tmp_path, monkeypatch):
+    from fastmesh1211 import desktop, protocol
+    from fastmesh1211.core import settings
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    calls = []
+    original = protocol.ProtocolStore
+
+    class CountingStore(original):
+        def __init__(self, *a, **kw):
+            calls.append(1)
+            super().__init__(*a, **kw)
+
+    monkeypatch.setattr(protocol, "ProtocolStore", CountingStore)
+    api = desktop.PanelApi.__new__(desktop.PanelApi)
+    first = api.get_overview()
+    assert calls and first["badges"]["timeline"] == 0
+    count = len(calls)
+    second = api.get_overview()
+    assert second is first and len(calls) == count
+    (tmp_path / "protocol.json").write_text(
+        '{"tasks":{},"operations":{}}', encoding="utf-8")
+    third = api.get_overview()
+    assert third is not first and len(calls) > count
+    assert "const active=(document.querySelector('.page.active')" \
+        in desktop.PANEL_HTML

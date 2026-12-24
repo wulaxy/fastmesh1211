@@ -1039,6 +1039,11 @@ class ActRequest(BaseModel):
     # Observe baseline: when set, the response envelope carries
     # the post-act element delta (no follow-up observe needed).
     since: str | None = None
+    # Composite act_sequence step fields: action="wait" uses
+    # condition + timeout (seconds, 0..30); action="verify" uses
+    # after + wait_ms (0 = one check).
+    condition: dict | None = None
+    timeout: float | None = None
 
 
 @router.post("/act", dependencies=GATED)
@@ -1103,8 +1108,8 @@ class ActSequenceRequest(BaseModel):
     UI change from the previous step (depends_on_ui=true) requires
     the previous step to carry an after whitelist predicate guard.
     Fail = stop, report completed/stopped_at/reason/state. The
-    whole sequence is never replayed: request_id dedupes, unknown
-    outcomes enter reconciliation via the Operation layer."""
+    whole sequence is never replayed: request_id dedupes; unknown
+    outcomes stay ordinary log rows."""
     steps: list[ActRequest]
     request_id: str | None = None
     depends_on_ui: list[bool] | None = None
@@ -1115,8 +1120,21 @@ class ActSequenceRequest(BaseModel):
 
 _SEQ_MAX_STEPS = 20
 _SEQ_MAX_WAIT_MS = 30_000
-_SEQ_ACTIONS = ("click", "type", "key", "element_click",
-                "element_focus")
+_SEQ_ACT_ACTIONS = ("click", "type", "key", "element_click",
+                    "element_focus")
+_SEQ_WAIT_ACTIONS = ("wait", "verify")
+_SEQ_ACTIONS = _SEQ_ACT_ACTIONS + _SEQ_WAIT_ACTIONS
+_WAIT_DEFAULT_TIMEOUT = 10.0
+
+
+def _step_wait_ms(step: ActRequest) -> int:
+    """Wait budget consumed by one step (ms)."""
+    action = step.action.strip().lower()
+    if action == "wait":
+        timeout = (_WAIT_DEFAULT_TIMEOUT if step.timeout is None
+                   else float(step.timeout))
+        return int(max(0.0, timeout) * 1000)
+    return max(0, step.wait_ms or 0)
 
 
 def _validate_act_sequence(req: ActSequenceRequest) -> None:
@@ -1128,7 +1146,7 @@ def _validate_act_sequence(req: ActSequenceRequest) -> None:
             "retryable": False, "reobserve_required": False,
             "recovery": "split into shorter sequences and "
                         "re-observe between them"})
-    total_wait = sum(max(0, s.wait_ms or 0) for s in req.steps)
+    total_wait = sum(_step_wait_ms(s) for s in req.steps)
     if total_wait > _SEQ_MAX_WAIT_MS:
         raise HTTPException(status_code=400, detail={
             "code": "bad_sequence",
@@ -1145,15 +1163,50 @@ def _validate_act_sequence(req: ActSequenceRequest) -> None:
             "retryable": False, "reobserve_required": False,
             "recovery": "one boolean per step"})
     for i, step in enumerate(req.steps):
-        if step.action.strip().lower() not in _SEQ_ACTIONS:
+        action = step.action.strip().lower()
+        if action not in _SEQ_ACTIONS:
             raise HTTPException(status_code=400, detail={
                 "code": "bad_sequence",
                 "message": f"step {i} action must be one of "
-                           f"{_SEQ_ACTIONS} (homogeneous act "
-                           "steps only, no branches/loops)",
+                           f"{_SEQ_ACTIONS} (act + wait/verify, "
+                           "no branches/loops)",
                 "retryable": False, "reobserve_required": False,
-                "recovery": "use act actions only; decide "
-                            "branches yourself between sequences"})
+                "recovery": "use act actions plus wait/verify "
+                            "guards; decide branches yourself "
+                            "between sequences"})
+        if action == "wait":
+            from .waitcond import validate_condition
+            if not isinstance(step.condition, dict):
+                raise HTTPException(status_code=400, detail={
+                    "code": "bad_sequence",
+                    "message": f"step {i} wait needs condition",
+                    "retryable": False, "reobserve_required": False,
+                    "recovery": "condition = {kind: window_exists|"
+                                "element_exists|event|control_state"
+                                "|window_gone|window_title, ...}"})
+            validate_condition(step.condition)
+            timeout = (_WAIT_DEFAULT_TIMEOUT if step.timeout is None
+                       else float(step.timeout))
+            if not 0 <= timeout <= 30:
+                raise HTTPException(status_code=400, detail={
+                    "code": "bad_sequence",
+                    "message": f"step {i} wait timeout must be "
+                               "0..30 seconds",
+                    "retryable": False, "reobserve_required": False,
+                    "recovery": "use timeout<=30; total wait budget "
+                                "across the sequence is 30s"})
+            continue
+        if action == "verify":
+            if not step.after:
+                raise HTTPException(status_code=400, detail={
+                    "code": "bad_sequence",
+                    "message": f"step {i} verify needs after "
+                               "predicate",
+                    "retryable": False, "reobserve_required": False,
+                    "recovery": "after={kind:visible|focused|"
+                                "text_contains, ...}"})
+            state_mod.validate_after(step.after)
+            continue
         state_mod.validate_after(step.after)
         if i > 0 and deps[i] and not req.steps[i - 1].after:
             raise HTTPException(status_code=400, detail={
@@ -1216,6 +1269,107 @@ def act_sequence(req: ActSequenceRequest, request: Request):
                                result={"completed": len(results),
                                        "stopped_at": i})
                 return out
+            step_action = step.action.strip().lower()
+            if step_action in _SEQ_WAIT_ACTIONS:
+                from . import state as state_mod
+                started = time.time()
+                try:
+                    if step_action == "wait":
+                        from .waitcond import wait_for
+                        timeout = (_WAIT_DEFAULT_TIMEOUT
+                                   if step.timeout is None
+                                   else float(step.timeout))
+                        wres = wait_for(step.condition, timeout)
+                        met = bool(wres.get("met"))
+                        step_effect = ("confirmed" if met
+                                       else "not_confirmed")
+                        detail = {"met": met,
+                                  "waited_ms": wres.get("waited_ms", 0)}
+                        fail_code = "WAIT_TIMEOUT"
+                        reason = (f"wait condition "
+                                  f"{(step.condition or {}).get('kind')} "
+                                  f"not met within {timeout}s")
+                        observed = {k: wres[k] for k in
+                                    ("kind", "window", "element",
+                                     "elements_seen")
+                                    if wres.get(k) is not None}
+                    else:
+                        wres = state_mod.wait_predicate(
+                            step.after, int(step.wait_ms or 0))
+                        met = wres.get("effect") == "confirmed"
+                        step_effect = wres.get("effect", "not_confirmed")
+                        detail = {"met": met, "effect": step_effect,
+                                  "waited_ms": wres.get("waited_ms", 0)}
+                        fail_code = "VERIFY_NOT_CONFIRMED"
+                        reason = ("verify predicate not confirmed: "
+                                  f"{(step.after or {}).get('kind')}")
+                        observed = wres.get("observed")
+                except HTTPException as exc:
+                    det = exc.detail
+                    protocol_store.record_execution(
+                        None, kind="gui",
+                        summary=f"act_sequence step {i} "
+                                f"{step_action} rejected",
+                        outcome="rejected", started_at=started,
+                        agent_id=agent_id,
+                        request_id=(f"{req.request_id}:{i}"
+                                    if req.request_id else None),
+                        path="/act/sequence",
+                        target=f"第 {i + 1} 步 {step_action}")
+                    out = {"ok": False,
+                           "code": (det.get("code")
+                                    if isinstance(det, dict)
+                                    else "STEP_FAILED"),
+                           "completed": len(results), "stopped_at": i,
+                           "reason": str(det)[:300],
+                           "recovery": ((det.get("recovery")
+                                         if isinstance(det, dict)
+                                         else None)
+                                        or "re-observe, then decide; "
+                                           "completed steps are not "
+                                           "rolled back"),
+                           "results": results, "state": fresh_state()}
+                    if req.since and results:
+                        out = _attach_delta(out, req.since, agent_id)
+                    gui_ops.finish(req.request_id, "failed",
+                                   result={"completed": len(results),
+                                           "stopped_at": i})
+                    return out
+                protocol_store.record_execution(
+                    None, kind="gui",
+                    summary=(f"act_sequence step {i} {step_action} "
+                             f"{'met' if met else 'not_met'}"),
+                    outcome="done" if met else "failed",
+                    started_at=started, agent_id=agent_id,
+                    request_id=(f"{req.request_id}:{i}"
+                                if req.request_id else None),
+                    path="/act/sequence",
+                    target=f"第 {i + 1} 步 {step_action}",
+                    evidence={
+                        "effect_status": step_effect,
+                        "template": "act_sequence_step",
+                        "source": ("wait_for"
+                                   if step_action == "wait"
+                                   else "after-predicate")})
+                results.append({"index": i, "action": step_action,
+                                "executed": True, **detail})
+                if not met:
+                    out = {"ok": False, "code": fail_code,
+                           "completed": len(results) - 1,
+                           "stopped_at": i, "reason": reason,
+                           "observed": observed,
+                           "recovery": "re-observe current state; "
+                                       "remaining steps were not "
+                                       "executed; do not blind-retry",
+                           "results": results, "state": fresh_state()}
+                    if req.since and len(results) > 1:
+                        out = _attach_delta(out, req.since, agent_id)
+                    gui_ops.finish(req.request_id, "failed",
+                                   result={"completed":
+                                           len(results) - 1,
+                                           "stopped_at": i})
+                    return out
+                continue
             started = time.time()
             try:
                 step = step.model_copy(update={"since": None})
@@ -1230,7 +1384,7 @@ def act_sequence(req: ActSequenceRequest, request: Request):
                     agent_id=agent_id,
                     request_id=(f"{req.request_id}:{i}"
                                 if req.request_id else None),
-                    path="/act/sequence", recon=False,
+                    path="/act/sequence",
                     target=f"第 {i + 1} 步 {step.action}")
                 out = {"ok": False,
                        "code": (detail.get("code")

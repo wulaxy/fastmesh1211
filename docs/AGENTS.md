@@ -50,14 +50,20 @@ GUI 的 Agent；**GUI+Shell / GUI+文件版**给只缺一条通道的；
 4. 选一种调用方式：
    - Python 客户端：`pip install .` 后用
      `fastmesh1211.client.FastMesh1211Client`（自动读上面两个变量）。
-   - 命令行：`fastmesh1211-client health|state|windows|...`
+   - 命令行：`fastmesh1211-client health|state|windows|...`；紧凑三组
+     `snapshot` / `observe [关键词]` / `act` / `act-sequence`（默认紧凑文本，
+     `--json` 单行紧凑 JSON，`--raw` 原始完整 JSON；差量状态文件按 agent+session
+     分开，`--no-state` 关闭）。接入包内 `cli.py` 用完整路径运行，不假设 PATH。
    - MCP：`pip install ".[mcp]"` 后启动 `fastmesh1211-mcp`（stdio），
      配置示例见 `examples/mcp.json`。工具按模块裁剪：
-     gui=observe/act/act_sequence/intent/wait_for，shell=exec，
-     fs=file；`FASTMESH1211_MCP_TOOLS=gui|gui+shell|gui+fs|
-     gui+shell+fs|core|advanced|all`（默认 core=gui+shell+fs）。
-     有官方工具+SSH 用 gui，只缺哪条通道加哪个模块；绑定时
-     由主人定，模型不自报；裁剪只省 token，服务端校验不变。
+     gui=observe/act/act_sequence/intent/wait_for/wait_event/screenshot，
+     shell=exec，fs=file；`FASTMESH1211_MCP_TOOLS=gui|gui+shell|gui+fs|
+     gui+shell+fs|core|advanced|legacy|all|everything`（默认 core=
+     gui+shell+fs；advanced=规范扩展工具；all=core+advanced 共 35 个；
+     legacy=旧别名 26 个；模块组可加 `+legacy` 取回旧名；
+     everything=全部 61 个）。有官方工具+SSH 用 gui，只缺哪条通道
+     加哪个模块；绑定时由主人定，模型不自报；裁剪只省 token，
+     服务端校验不变。
    - 裸 HTTP：任何语言发请求即可（绑定认来源），带头
      `X-FastMesh-Agent-Id: <你的 id>` 防串身份。
 
@@ -68,16 +74,16 @@ GUI 的 Agent；**GUI+Shell / GUI+文件版**给只缺一条通道的；
 | 用途 | 接口 |
 |---|---|
 | 探活 / 系统信息 | `GET /health` · `GET /system` |
-| 一次拿全状态 | `GET /snapshot`（瘦身默认：前台窗口+window_count（全量 include=windows/detail=1）/焦点/接管 epoch/桌面状态/租约/活动；`include=elements,screenshot` 一次观察，SDK `observe()`；`system_detail/capabilities/monitors`、`events=N` 按需） |
+| 一次拿全状态 | `GET /snapshot`（瘦身默认：前台窗口+window_count（全量 include=windows/detail=1）/焦点/接管 epoch/桌面状态/租约/活动；`include=elements,screenshot` 一次观察，SDK `observe()`；`system_detail/capabilities/monitors`、`events=N` 按需；`probe=1&since=<snapshot_id>` 无变化只回约 250B `{unchanged:true}`） |
 | 等条件成立 | `POST /wait`（窗口出现/消失、元素存在、软件事件、接管状态变化；服务端长轮询代替反复查） |
 | 执行命令 / 查任务 | `POST /exec` · `POST /exec/stream`（NDJSON 实时输出） · `GET /tasks/{task_id}` |
 | 文件 | `POST /files/upload-raw` · `GET /files/download`（支持 Range 续传） · `GET /files/list` · `GET /files/stat` · 分片续传 `/files/upload-session/*` · zip 批量 `upload-archive` / `download-archive` |
 | 截图 | `POST /screenshot`（元素优先、能不截就不截；要截先 `detail=low` 640/q50 或 `roi=x,y,w,h` 裁剪，再 standard 960/q60，看不清才 `detail=high` q85；显式 max_width/quality 优先） |
 | 意图车道（小操作优先） | `POST /intent`（L1/L2 都不需任务，自动记 Operation+验证+diff；提交/支付/删除/发送语义升级 L3 面板确认绑定精确参数）（能力清单在 snapshot 紧凑 capabilities 里，注册表查询不在默认流程） |
-| 操作记录/活动 | `GET /protocol/operations` · `GET /protocol/activity`（推导活动）· `GET /protocol/sessions`（自动分组，非任务）· `POST /protocol/operations/{id}/reconcile`（待核对确认/作废）· 显式任务 `POST /protocol/tasks`（可选，子任务/长目标才建） |
+| 操作记录/活动 | `GET /protocol/operations` · `GET /protocol/activity`（推导活动）· `GET /protocol/sessions`（自动分组，非任务）· 显式任务 `POST /protocol/tasks`（可选，子任务/长目标才建） |
 | 窗口 | `GET /gui/windows` · `POST /gui/focus`（桌面状态在 `/snapshot` 的 `desktop_state` 里） |
 | 元素定位 | `GET /gui/elements` · `POST /gui/element/click` · `POST /gui/element/focus`（UI Automation，优先于坐标） |
-| 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` · `POST /gui/sequence`（有序批量，一次往返） |
+| 输入 | `POST /gui/click` · `type` · `key` · `scroll` · `drag` · `move` · `POST /gui/sequence`（有序批量，一次往返） · `POST /act/sequence`（复合步：find+click→wait→verify，失败停在该步） |
 | 剪贴板 / 启动 | `GET|POST /gui/clipboard` · `POST /gui/launch` |
 | 详细设置 | 显示名+能力勾选（desktop_gui/exec/file_read/file_write/clipboard/intent_l1/intent_l2/l3_request/agent_admin）+可选到期/IP 绑定，只能主人在面板改；没勾的能力执行前 403 `CAPABILITY_DENIED`，不要绕。`GET /agents/me` 看自己的勾选 |
 | 接管状态 | `GET /gui/control-state` · `GET /gui/wait-resume?timeout=60`（长轮询等主人恢复） |
@@ -92,7 +98,16 @@ GUI 的 Agent；**GUI+Shell / GUI+文件版**给只缺一条通道的；
 （点、打字、按键、等待）用 `POST /gui/sequence` 一次提交，全部
 先校验、本地顺序执行，主人抢控制会中止剩余并报告停在哪一步；
 桌面操作响应自带 `state`（epoch/前台窗口/光标），不用再查。
-等窗口/元素出现用 `POST /wait` 一次长轮询，不要循环查。
+等窗口/元素出现用 `POST /wait` 一次长轮询，不要循环查；
+复合 GUI 流程一趟 `POST /act/sequence`：`element_click` 选择器即
+find+click，`wait` 步等条件（超时停在该步 `WAIT_TIMEOUT`），
+`verify` 步验 after 谓词（未确认停在该步 `VERIFY_NOT_CONFIRMED`），
+每步重查租约、失败不重放。
+重复确认状态用 L0：`GET /snapshot?probe=1&since=<snapshot_id>` /
+`GET /observe?probe=1&since=<snapshot_id>`（SDK `snapshot(probe=True)`
+/ `observe(probe=True)` 自动续用基线），无变化只回约 250B 的
+`{unchanged:true, version, snapshot_id}`（新 id 可继续探测），
+有变化才回完整响应或差量。
 sequence/launch 带 `request_id` 重试安全：返回原结果不重跑，
 状态 interrupted/unknown 如实报告（unknown 先截图确认再决定）。
 GUI 操作服务端串行执行；跨 Agent 由 GUI 租约仲裁，别人持有时
@@ -143,7 +158,7 @@ MiniMax Code `minimax.task_stop` / `minimax.notification`
 
 顶部气泡：主体只写谁负责 · 任务短名（如「Muse · 子代理·面板优化」），
 上边框断口是运行时长、下边框断口是当前操作；圆点看任务状态（绿运行、
-蓝等待、红受阻/待核对、灰过期），边框/底色看应用状态（蓝正常、
+蓝等待、红受阻/失败、灰过期），边框/底色看应用状态（蓝正常、
 绿已恢复、红已暂停/锁定），空闲隐藏；任务名只取
 短标签，路径、链接、密钥类内容不进气泡，细节在面板；只有鼠标键盘接管时气泡周围闪蓝光。主人
 在 Agent 接管期间动鼠标键盘，FastMesh 会立刻暂停 Agent：鼠标、

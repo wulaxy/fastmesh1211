@@ -135,6 +135,7 @@ def test_act_routes_recorded_and_gated():
 
 def test_core_verbs_schema_slim():
     assert CORE_TOOLS == ("observe", "act", "act_sequence",
-                          "intent", "wait_for", "exec", "file")
+                          "intent", "wait_for", "wait_event",
+                          "screenshot", "exec", "file")
     assert tool_list_size("core") <= CORE_SCHEMA_BUDGET
     assert tool_list_size("core") < 6114 // 2  # was 6114 bytes

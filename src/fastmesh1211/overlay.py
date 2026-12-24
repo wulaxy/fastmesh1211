@@ -9,7 +9,7 @@ fieldset legend), the border line itself is broken at top centre
 where the elapsed time sits astride the line, and broken again at
 bottom centre for the current operation -- no recessed well.  Dot, border and background are
 two independent channels: the left dot is the TASK status (green
-running, blue waiting, red blocked/failed/needs-reconciliation,
+running, blue waiting, red blocked/failed,
 gray stale) and the border/background is the APP status (blue
 normal, green recovered/available, red paused/error/takeover-
 locked).  The canvas has padding around

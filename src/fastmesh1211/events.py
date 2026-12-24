@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import threading
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 
@@ -32,13 +34,15 @@ from pathlib import Path
 # module (read_recent) in the GUI process, and dragging the whole
 # FastAPI stack in made the first click on the 监听 page stall for
 # ~0.4s.  The router is built by make_router() in the service only.
-from .core import logger, settings
+from .core import atomic_tmp, file_stamp, logger, settings
 
 MAX_EVENTS = 1000
 MAX_PAYLOAD_BYTES = 256 * 1024
 MAX_JSONL_BYTES = 8 * 1024 * 1024
 INGEST_RATE_LIMIT = 240          # accepted+rejected per IP per minute
 INGEST_RATE_WINDOW = 60.0
+DEDUPE_WINDOW = 20.0             # seconds (10-30s idempotency window)
+DEDUPE_MAX_KEYS = 1000
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
 
 
@@ -47,7 +51,19 @@ def events_path(data_dir: Path | None = None) -> Path:
 
 
 def inbox_path(data_dir: Path | None = None) -> Path:
+    """Legacy single inbox file (still drained for older hooks)."""
     return (data_dir or settings.data_dir) / "events-inbox.jsonl"
+
+
+def inbox_dir(data_dir: Path | None = None) -> Path:
+    return (data_dir or settings.data_dir) / "events-inbox"
+
+
+def inbox_drop_path(data_dir: Path | None = None) -> Path:
+    """Per-process, per-write unique inbox file: no cross-process
+    rename race with the legacy shared file."""
+    return inbox_dir(data_dir) / (
+        f"{os.getpid()}-{uuid.uuid4().hex[:12]}.jsonl")
 
 
 
@@ -63,17 +79,20 @@ class EventBus:
         # /events/wait returns within ~1ms of an event instead of
         # polling every 250ms (measured ~200ms wake latency).
         self._cond = threading.Condition(self._lock)
+        # Async waiters (FastAPI /events/wait) are woken via
+        # call_soon_threadsafe so they do not occupy AnyIO's worker
+        # thread pool (shared with all sync routes).
+        self._async_waiters: set[tuple[asyncio.AbstractEventLoop,
+                                       asyncio.Event]] = set()
         self._next_id = 1
         self._loaded = False
         self._file_stamp = None
+        # Short-lived ingest idempotency: dedupe_key -> (ts, event_id).
+        self._dedupe: dict[str, tuple[float, int]] = {}
 
     # -- persistence -------------------------------------------------
     def _stamp(self):
-        try:
-            st = events_path(self.data_dir).stat()
-            return (st.st_mtime_ns, st.st_size)
-        except OSError:
-            return None
+        return file_stamp(events_path(self.data_dir))
 
     def _ensure_loaded(self) -> None:
         # Panel-side deletes rewrite the file from another process;
@@ -115,7 +134,7 @@ class EventBus:
                 fh.write(json.dumps(event, ensure_ascii=False) + "\n")
             if path.stat().st_size > MAX_JSONL_BYTES:
                 # Rewrite with just the ring buffer contents.
-                tmp = path.with_suffix(".jsonl.tmp")
+                tmp = atomic_tmp(path)
                 with tmp.open("w", encoding="utf-8") as fh:
                     for item in self._events:
                         fh.write(json.dumps(item, ensure_ascii=False) + "\n")
@@ -125,57 +144,145 @@ class EventBus:
             logger.exception("events: failed to persist event")
 
     def _drain_inbox(self) -> None:
-        """Ingest file-drop fallback lines written by hook scripts."""
-        path = inbox_path(self.data_dir)
-        if not path.is_file() or path.stat().st_size == 0:
-            return
-        processing = path.with_suffix(".jsonl.processing")
-        try:
-            path.replace(processing)
-        except OSError:
-            return
-        try:
-            lines = processing.read_text(
-                encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            lines = []
-        finally:
+        """Claim and ingest file-drop fallback lines.
+
+        Each writer owns a unique file (or the legacy shared file);
+        claiming via a unique ``.processing`` rename is atomic on
+        NTFS, so two processes never drain the same line twice.
+        """
+        directory = inbox_dir(self.data_dir)
+        candidates = [inbox_path(self.data_dir)]
+        if directory.is_dir():
             try:
-                processing.unlink()
+                candidates.extend(sorted(directory.glob("*.jsonl")))
             except OSError:
                 pass
-        for line in lines:
-            try:
-                raw = json.loads(line)
-            except ValueError:
+        for path in candidates:
+            if not path.is_file() or path.stat().st_size == 0:
                 continue
-            if isinstance(raw, dict):
-                self._ingest_locked(raw, persist=True)
+            processing = atomic_tmp(
+                path.with_name(path.name + ".processing"))
+            try:
+                path.replace(processing)
+            except OSError:
+                continue
+            try:
+                lines = processing.read_text(
+                    encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                lines = []
+            finally:
+                try:
+                    processing.unlink()
+                except OSError:
+                    pass
+            for line in lines:
+                try:
+                    raw = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(raw, dict):
+                    self._ingest_locked(raw, persist=True)
 
     # -- core --------------------------------------------------------
-    def _ingest_locked(self, raw: dict, *, persist: bool) -> dict:
+    @staticmethod
+    def _dedupe_key(raw: dict) -> str | None:
+        """Server-side idempotency key. Hooks send ``dedupe_key``
+        explicitly; completion events from OpenCode also collapse
+        session.idle and session.execution.succeeded (both mapped
+        to opencode.session_idle) even for older plugins."""
+        key = raw.get("dedupe_key")
+        if isinstance(key, str) and key.strip():
+            return key.strip()[:256]
+        if raw.get("source") == "opencode" and raw.get("session_id"):
+            etype = str(raw.get("type") or "")
+            if etype in ("opencode.session_idle",
+                         "opencode.session_error"):
+                return f"{etype}|{raw['session_id']}"[:256]
+        return None
+
+    def _notify_async_waiters(self) -> None:
+        """Wake asyncio waiters from any thread; caller holds _lock."""
+        for loop, wake in list(self._async_waiters):
+            if loop.is_closed():
+                self._async_waiters.discard((loop, wake))
+            else:
+                try:
+                    loop.call_soon_threadsafe(wake.set)
+                except RuntimeError:
+                    self._async_waiters.discard((loop, wake))
+
+    def _prune_dedupe(self, now: float) -> None:
+        for key, (ts, _) in list(self._dedupe.items()):
+            if now - ts > DEDUPE_WINDOW:
+                del self._dedupe[key]
+        if len(self._dedupe) > DEDUPE_MAX_KEYS:
+            oldest = sorted(self._dedupe.items(),
+                            key=lambda kv: kv[1][0])
+            for key, _ in oldest[:len(self._dedupe) - DEDUPE_MAX_KEYS]:
+                del self._dedupe[key]
+
+    def _ingest_locked(self, raw: dict, *, persist: bool
+                       ) -> tuple[dict, bool]:
+        """Return (event, deduped). Caller holds self._lock."""
         self._ensure_loaded()
+        now = time.time()
+        key = self._dedupe_key(raw)
+        if key:
+            hit = self._dedupe.get(key)
+            if hit and now - hit[0] <= DEDUPE_WINDOW:
+                prior = next((e for e in self._events
+                              if e["id"] == hit[1]), None)
+                return prior or {"id": hit[1]}, True
+        self._prune_dedupe(now)
         payload = raw.get("payload")
         if not isinstance(payload, dict):
             payload = {}
+        payload_empty = bool(raw.get("payload_empty")) or not payload
+        source = str(raw.get("source") or "unknown")[:64]
+        session_id = (str(raw["session_id"])[:128]
+                      if raw.get("session_id") else None)
+        cwd = (str(raw["cwd"])[:512] if raw.get("cwd") else None)
+        # Empty-payload hooks (e.g. WorkBuddy Stop) may get
+        # session_id/cwd from the most recent notification for the
+        # same source instead of leaving the event unattributable.
+        context_fallback = None
+        if payload_empty and (not session_id or not cwd):
+            for prev in reversed(self._events):
+                if (prev.get("source") == source
+                        and str(prev.get("type") or "").endswith(
+                            ".notification")
+                        and (prev.get("session_id") or prev.get("cwd"))):
+                    session_id = session_id or prev.get("session_id")
+                    cwd = cwd or prev.get("cwd")
+                    context_fallback = "recent_notification"
+                    break
         event = {
             "id": self._next_id,
-            "ts": float(raw.get("ts") or time.time()),
-            "source": str(raw.get("source") or "unknown")[:64],
+            "ts": float(raw.get("ts") or now),
+            "source": source,
             "type": str(raw.get("type") or "event")[:64],
-            "session_id": (str(raw["session_id"])[:128]
-                           if raw.get("session_id") else None),
-            "cwd": (str(raw["cwd"])[:512] if raw.get("cwd") else None),
+            "session_id": session_id,
+            "cwd": cwd,
             "payload": payload,
+            "payload_empty": payload_empty,
         }
+        if context_fallback:
+            event["context_fallback"] = context_fallback
         self._next_id += 1
         self._events.append(event)
+        if key:
+            self._dedupe[key] = (now, event["id"])
         if persist:
             self._append_file(event)
         self._cond.notify_all()
-        return event
+        self._notify_async_waiters()
+        return event, False
 
     def ingest(self, raw: dict) -> dict:
+        return self.ingest_event(raw)[0]
+
+    def ingest_event(self, raw: dict) -> tuple[dict, bool]:
         with self._lock:
             self._drain_inbox()
             return self._ingest_locked(raw, persist=True)
@@ -214,6 +321,36 @@ class EventBus:
                 if remaining <= 0:
                     return []
                 self._cond.wait(timeout=min(remaining, 1.0))
+
+    async def wait_async(self, *, since: int = 0,
+                         source: str | None = None,
+                         type: str | None = None,
+                         timeout: float = 60.0,
+                         limit: int = 100) -> list[dict]:
+        """Async long-poll for /events/wait: no worker-thread slot."""
+        loop = asyncio.get_running_loop()
+        wake = asyncio.Event()
+        self._async_waiters.add((loop, wake))
+        deadline = time.monotonic() + max(0.0, timeout)
+        try:
+            while True:
+                wake.clear()
+                with self._lock:
+                    self._ensure_loaded()
+                    self._drain_inbox()
+                    out = self._query_locked(since, source, type, limit)
+                if out:
+                    return out
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return []
+                try:
+                    await asyncio.wait_for(
+                        wake.wait(), timeout=min(remaining, 1.0))
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            self._async_waiters.discard((loop, wake))
 
     def cursor_state(self, since: int) -> dict:
         """Is a client's event cursor still meaningful?
@@ -316,7 +453,7 @@ def delete_events(data_dir: Path | None = None, event_ids=None,
         else:
             kept.append(line)
     if deleted:
-        tmp = path.with_suffix(".jsonl.tmp")
+        tmp = atomic_tmp(path)
         tmp.write_text("".join(l + "\n" for l in kept),
                        encoding="utf-8")
         tmp.replace(path)
@@ -389,10 +526,12 @@ def make_router():
                 not isinstance(raw["payload"], dict):
             raise HTTPException(status_code=400,
                                 detail="event payload must be an object")
-        event = bus.ingest(raw)
-        logger.info("event id=%d source=%s type=%s",
-                    event["id"], event["source"], event["type"])
-        return {"ok": True, "id": event["id"]}
+        event, deduped = bus.ingest_event(raw)
+        logger.info("event id=%d source=%s type=%s deduped=%d "
+                    "payload_empty=%d",
+                    event["id"], event["source"], event["type"],
+                    int(deduped), int(event.get("payload_empty", False)))
+        return {"ok": True, "id": event["id"], "deduped": deduped}
 
     ingest_event.__annotations__["request"] = Request
 
@@ -401,6 +540,8 @@ def make_router():
                     source: str | None = None,
                     type: str | None = None,
                     limit: int = Query(default=100, ge=1, le=MAX_EVENTS)):
+        from . import state as state_mod
+        state_mod.record_event_query("poll_events")
         events = bus.query(since=since, source=source, type=type,
                            limit=limit)
         return {"events": events, **bus.cursor_state(since)}
@@ -416,11 +557,12 @@ def make_router():
         Pass the last seen id as ``since``; since=0 waits for the next
         event after the current latest.  Woken by ingest directly
         (condition variable), not by polling."""
+        from . import state as state_mod
+        state_mod.record_event_query("wait_events")
         if since == 0:
             since = bus.latest_id()
-        events = await asyncio.to_thread(
-            bus.wait, since=since, source=source, type=type,
-            timeout=timeout)
+        events = await bus.wait_async(
+            since=since, source=source, type=type, timeout=timeout)
         return {"events": events, **bus.cursor_state(since),
                 "timed_out": not events}
 

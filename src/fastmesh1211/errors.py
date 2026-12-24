@@ -49,9 +49,6 @@ _RECOVERY = {
     "CAPABILITY_DENIED": (False, False,
                           "capability not granted on your identity "
                           "card; ask the owner — do not bypass"),
-    "NEEDS_RECONCILIATION": (False, True,
-                             "check the original operation and "
-                             "reconcile; never replay blindly"),
     "AMBIGUOUS_TARGET": (False, True,
                          "refine the target using the candidates, "
                          "or observe again"),

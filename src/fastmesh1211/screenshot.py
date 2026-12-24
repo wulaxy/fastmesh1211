@@ -4,11 +4,11 @@ from __future__ import annotations
 import io
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from .core import logger
-from .security import require_auth
+from .security import identity_from_request, require_auth
 
 router = APIRouter()
 
@@ -87,11 +87,15 @@ def screenshot(format: str = Query(default="jpeg"),
                x: int | None = Query(default=None), y: int | None = Query(default=None),
                width: int | None = Query(default=None), height: int | None = Query(default=None),
                roi: str | None = Query(default=None),
-               roi_pad: int = Query(default=24, ge=0, le=400)):
+               roi_pad: int = Query(default=24, ge=0, le=400),
+               brief: bool = Query(default=False),
+               request: Request = None):
     """Standard tier by default (max_width=960, quality=60);
     detail=high upgrades to full resolution q85. Explicit
     quality/max_width always win. Crop geometry is unchanged
-    (no default resize on a cropped region)."""
+    (no default resize on a cropped region). brief=true stores
+    the image server-side (10 min) and returns a small JSON
+    summary + result_id; fetch bytes via GET /results/{id}."""
     try:
         import mss
         from PIL import Image
@@ -176,6 +180,21 @@ def screenshot(format: str = Query(default="jpeg"),
     data = buf.getvalue()
     logger.info("screenshot %dx%d format=%s size=%d monitor=%d crop=%s",
                 img.width, img.height, fmt, len(data), monitor, crop)
+    if brief:
+        from .results import put_result
+        ident = identity_from_request(request) if request is not None \
+            else None
+        stored = put_result("screenshot", data, content_type=media,
+                            agent_id=ident.agent_id if ident else None)
+        return {
+            "ok": True, "brief": True,
+            "result_id": stored["result_id"],
+            "result_bytes": stored["bytes"],
+            "result_type": media,
+            "sha256": stored["sha256"],
+            "format": fmt, "width": img.width, "height": img.height,
+            "recovery": f"image bytes: GET /results/{stored['result_id']}",
+        }
     return Response(content=data, media_type=media)
 
 

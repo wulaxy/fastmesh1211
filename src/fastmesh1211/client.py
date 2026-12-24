@@ -45,15 +45,34 @@ class FastMesh1211Error(RuntimeError):
         self.instruction = None
         self.wait_endpoint = None
         self.epoch = None
+        self.recovery = None
+        self.retryable = None
+        self.reobserve_required = None
+        self.task_id = None
+        self.request_id = None
         try:
             parsed = json.loads(body)
             if isinstance(parsed, dict):
-                self.code = parsed.get("code")
-                self.message = parsed.get("message")
+                detail = parsed.get("detail")
+                nested = detail if isinstance(detail, dict) else {}
+                self.code = parsed.get("code") or nested.get("code")
+                self.message = parsed.get("message") or nested.get("message")
                 # USER_TAKEOVER (423): what the Agent must do next.
-                self.instruction = parsed.get("instruction")
-                self.wait_endpoint = parsed.get("wait_endpoint")
-                self.epoch = parsed.get("epoch")
+                self.instruction = (parsed.get("instruction")
+                                    or nested.get("instruction"))
+                self.wait_endpoint = (parsed.get("wait_endpoint")
+                                      or nested.get("wait_endpoint"))
+                self.epoch = parsed.get("epoch", nested.get("epoch"))
+                self.recovery = (parsed.get("recovery")
+                                 or nested.get("recovery"))
+                self.retryable = (parsed.get("retryable",
+                                             nested.get("retryable")))
+                self.reobserve_required = parsed.get(
+                    "reobserve_required", nested.get("reobserve_required"))
+                self.task_id = (parsed.get("task_id")
+                                or nested.get("task_id"))
+                self.request_id = (parsed.get("request_id")
+                                   or nested.get("request_id"))
         except Exception:
             pass
 
@@ -87,7 +106,7 @@ class _TaskScope:
     def __exit__(self, exc_type, exc, tb):
         try:
             if exc_type is None:
-                # May 409 if children/reconciliation pending:
+                # May 409 if child tasks are still open:
                 # that propagates — honest, not swallowed.
                 self.client.protocol_task("complete",
                                           task_id=self.task_id)
@@ -316,7 +335,7 @@ class FastMesh1211Client:
             headers["Content-Type"] = "application/json"
         effective_timeout = self.timeout if timeout is None else timeout
         idempotent = method.upper() in _IDEMPOTENT
-        attempts = 1 + max(self.retries, 1)
+        attempts = 1 + max(self.retries, 0)
         last_exc: Exception | None = None
         for attempt in range(attempts):
             if attempt:
@@ -403,7 +422,7 @@ class FastMesh1211Client:
         # keep the previous one so the next plain observe can
         # still delta against it.
         if baseline_ok and env.get("diff_mode") in (
-                None, "full", "delta") \
+                None, "full", "delta", "unchanged") \
                 and env.get("snapshot_id"):
             ctx["snapshot_id"] = env["snapshot_id"]
         self._observe_ctx = ctx
@@ -417,7 +436,8 @@ class FastMesh1211Client:
                  detail: str | None = None,
                  include: str | list | None = None,
                  elements_depth: int = 6, elements_max: int = 300,
-                since: str | None = None):
+                since: str | None = None,
+                probe: bool = False):
         """Lean snapshot in ONE request (implies health):
         foreground window + window_count/focus/control(epoch)/
         desktop_state/lease/activity/agent/version + compact
@@ -430,18 +450,28 @@ class FastMesh1211Client:
         (full progress; default piggyback is running-only, no
         tails/history). events=N adds recent events (default 0).
         With include="elements", repeat calls delta against the
-        last baseline automatically; since="" forces full."""
+        last baseline automatically; since="" forces full.
+        probe=True (L0 check): reuses the last snapshot_id when
+        since is omitted; if nothing decision-relevant changed the
+        server answers {unchanged:true, version, snapshot_id,
+        control} (~250B) instead of the full snapshot."""
         parts = {p.strip() for p in
                  (",".join(include) if isinstance(
                      include, (list, tuple)) else (include or "")
                   ).split(",") if p.strip()}
         if "elements" in parts:
             since = self._auto_since(since)
+        elif probe and since is None:
+            since = (getattr(self, "_probe_id", None)
+                     or (getattr(self, "_observe_ctx", None) or {}).get(
+                         "snapshot_id"))
         elif since == "":
             since = None
         params = {"events": events, "screenshot": int(screenshot),
                   "elements_depth": elements_depth,
                   "elements_max": elements_max}
+        if probe:
+            params["probe"] = 1
         for key, value in (("max_width", max_width),
                            ("quality", quality),
                            ("detail", detail), ("since", since)):
@@ -454,7 +484,12 @@ class FastMesh1211Client:
         query = urllib.parse.urlencode(params)
         out = self.request("GET", f"/snapshot?{query}",
                            timeout=min(self.timeout, 60))
-        self._remember_ctx(out, baseline_ok="elements" in parts)
+        if "elements" in parts:
+            self._remember_ctx(out, baseline_ok=True)
+        elif probe and out.get("snapshot_id"):
+            # Probe-only baseline: do not overwrite the element
+            # baseline id (it has no stored element tree).
+            self._probe_id = out["snapshot_id"]
         return out
 
     def observe(self, screenshot_tier: str = "none",
@@ -467,7 +502,9 @@ class FastMesh1211Client:
                 role: str | None = None,
                 name_contains: str | None = None,
                 visible: bool | None = None,
-                enabled: bool | None = None):
+                enabled: bool | None = None,
+                probe: bool = False,
+                brief: bool = False):
         """Unified one-call observe (0.10.44): state envelope +
         elements with element_refs; screenshot NOT default
         (screenshot_tier=low|standard|high on demand; legacy
@@ -476,8 +513,14 @@ class FastMesh1211Client:
         delta against the last baseline automatically
         (diff_mode="delta": elements = changed only, plus
         removed_keys); since="" forces full when the baseline
-        is no longer in context. Remembers snapshot context
-        transparently for act(); never auto-refreshes refs."""
+        is no longer in context. probe=True (L0 check): when the
+        desktop core digest and element delta are both unchanged,
+        returns the ~250B {unchanged:true} response instead of the
+        full envelope. brief=True stores the full payload on the
+        server (10 min) and returns a summary + result_id (fetch
+        later with result(result_id)); a brief result never
+        advances the local element baseline. Remembers snapshot
+        context transparently for act(); never auto-refreshes refs."""
         filtered = any(v is not None for v in
                        (role, name_contains, visible, enabled))
         since = self._auto_since(since, filtered=filtered)
@@ -485,6 +528,10 @@ class FastMesh1211Client:
         params = {"screenshot_tier": tier,
                   "elements_depth": elements_depth,
                   "elements_max": elements_max}
+        if probe:
+            params["probe"] = 1
+        if brief:
+            params["brief"] = 1
         for k, v in (("max_width", max_width), ("quality", quality),
                      ("since", since), ("role", role),
                      ("name_contains", name_contains),
@@ -498,7 +545,11 @@ class FastMesh1211Client:
         out = self.request(
             "GET", "/observe?" + urllib.parse.urlencode(params),
             timeout=min(self.timeout, 60))
+        if out.get("brief"):
+            return out
         self._remember_ctx(out)
+        if probe and out.get("snapshot_id"):
+            self._probe_id = out["snapshot_id"]
         return out
 
     def act(self, action: str, after: dict | None = None,
@@ -519,7 +570,9 @@ class FastMesh1211Client:
             body["since"] = ctx["snapshot_id"]
         elif body.get("since") == "":
             del body["since"]
-        if action in ("click", "type") and not body.get("request_id"):
+        if not body.get("request_id"):
+            # Every act write carries an idempotency key so a
+            # retry after an unknown outcome can never execute twice.
             body["request_id"] = self._rid(None)
         out = self.request("POST", "/act", body,
                            timeout=max(self.timeout,
@@ -681,13 +734,27 @@ class FastMesh1211Client:
     def file_upload_raw(self, path: str, data: bytes, gzip: bool = False):
         query = urllib.parse.urlencode({"path": path, "gzip": int(gzip)})
         return self.request("POST", f"/files/upload-raw?{query}", raw_body=data)
-    def screenshot(self, **params) -> bytes:
+    def screenshot(self, brief: bool = False, **params):
         """Standard tier by default (960px, q60). Upgrade with
         detail="high" (full resolution q85) or explicit
         max_width=/quality= (explicit always wins). Crop
-        (x/y/width/height) is unchanged: no default resize."""
+        (x/y/width/height) is unchanged: no default resize.
+        brief=True returns a summary dict with result_id (image
+        stored server-side; fetch via result(result_id))."""
+        if brief:
+            params["brief"] = 1
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
-        return self.request("POST", "/screenshot" + (f"?{query}" if query else ""), {}, raw=True, timeout=max(self.timeout, 120))
+        path = "/screenshot" + (f"?{query}" if query else "")
+        if brief:
+            return self.request("POST", path, {}, timeout=max(self.timeout, 120))
+        return self.request("POST", path, {}, raw=True, timeout=max(self.timeout, 120))
+
+    def result(self, result_id: str) -> bytes:
+        """Fetch a stored observe JSON or screenshot bytes by id
+        (results expire after 10 minutes; own agent only)."""
+        return self.request(
+            "GET", f"/results/{urllib.parse.quote(str(result_id))}",
+            raw=True, timeout=min(self.timeout, 60))
 
     # ---------------------------------------------------- UIA elements
     def elements(self, hwnd: int | None = None, title_contains: str | None = None,
@@ -889,16 +956,6 @@ class FastMesh1211Client:
                              "expected_hash": expected_hash,
                              "request_id": self._rid(request_id)})
 
-    def reconcile(self, execution_id: str, action: str,
-                  task_id: str | None = None, note: str = ""):
-        """Confirm/void a pending-reconciliation operation
-        (execution_id == operation_id). Works taskless; task_id
-        accepted for compatibility and not required."""
-        return self.request(
-            "POST",
-            f"/protocol/operations/{execution_id}/reconcile",
-            {"action": action, "note": note})
-
     def operations(self, limit: int = 100, **filters):
         query = urllib.parse.urlencode(
             {"limit": limit,
@@ -969,9 +1026,9 @@ class FastMesh1211Client:
         """Register a child of the current task and switch to it.
         Returns a context manager: clean exit completes the child
         and restores the parent; exception/crash does NOT fake
-        completion (task stays open -> stale/needs_reconciliation
-        server-side). Parent completion is blocked while the
-        child is open."""
+        completion (task stays open -> stale server-side,
+        never auto-completed). Parent completion is blocked while
+        the child is open."""
         parent = self.protocol_task_id
         out = self.protocol_task(
             "start", title=title, parent_task_id=parent,

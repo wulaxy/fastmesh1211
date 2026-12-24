@@ -48,7 +48,7 @@ from pydantic import BaseModel, Field
 from . import __version__, clipboard, win_input
 from .activity import manager as activity
 from .activity import user_takeover_error
-from .core import logger, settings
+from .core import atomic_tmp, file_stamp, logger, settings
 from .lifecycle import gui_serial
 from .protocol import (
     intent_from_headers,
@@ -245,7 +245,7 @@ class ConfirmationStore:
 
     def _ensure_loaded(self) -> None:
         try:
-            mtime = self._path.stat().st_mtime
+            mtime = file_stamp(self._path)
         except Exception:
             mtime = None
         if self._loaded and mtime == self._mtime:
@@ -266,13 +266,13 @@ class ConfirmationStore:
     def _save_locked(self) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_suffix(".json.tmp")
+            tmp = atomic_tmp(self._path)
             tmp.write_text(json.dumps(
                 {"confirmations": self._items}, ensure_ascii=False),
                 encoding="utf-8")
             tmp.replace(self._path)
             try:
-                self._mtime = self._path.stat().st_mtime
+                self._mtime = file_stamp(self._path)
             except Exception:
                 pass
         except Exception:
@@ -669,8 +669,8 @@ def _do_wait_for(params: dict, cap: dict):
     result = wait_for(condition, _timeout(cap, params))
     met = bool(result.get("met"))
     evidence = {
-        # A timeout is an honest observation, not a side effect
-        # needing reconciliation (nothing was mutated).
+        # A timeout is an honest observation with no side effect
+        # (nothing was mutated).
         "effect_status": "confirmed" if met else "not_confirmed",
         "condition": condition,
         "observed": {"met": met,
@@ -1115,7 +1115,7 @@ def _op_meta(cap_id, lane, implicit):
 
 
 def _record(task_id, cap_id, lane, outcome, started, evidence=None,
-            implicit=False, request_id=None, recon=True,
+            implicit=False, request_id=None,
             summary_suffix="", agent_id=None, params=None):
     """One-shot rejected/failed record (begin+finish)."""
     ex = protocol_store.record_execution(
@@ -1126,7 +1126,7 @@ def _record(task_id, cap_id, lane, outcome, started, evidence=None,
         path="/intent",
         request_id=request_id, evidence=evidence,
         operation=_op_meta(cap_id, lane, implicit),
-        recon=recon, agent_id=agent_id,
+        agent_id=agent_id,
         instance_id=_instance_ctx.get(),
         intent=_intent_text_ctx.get(),
         fingerprint=params_hash(cap_id, params or {}),
@@ -1152,12 +1152,11 @@ def _begin(task_id, cap_id, lane, started, implicit, request_id,
 
 
 def _finish(op, cap_id, lane, outcome, evidence=None,
-            recon=True, summary_suffix=""):
+            summary_suffix=""):
     ex = protocol_store.finish_operation(
         op["id"], outcome=outcome, evidence=evidence,
         summary=f"intent {cap_id} [{lane}] -> {outcome}"
                 f"{summary_suffix}",
-        recon=recon,
         operation={**_op_meta(cap_id, lane,
                               not op.get("task_id")),
                    "id": op["id"]})
@@ -1306,7 +1305,7 @@ def run_intent(req: IntentRequest, request: Request):
     if cap_id not in CAPABILITIES:
         _record(None, cap_id, "denied", "rejected", started,
                 implicit=True, request_id=req.request_id,
-                recon=False, summary_suffix=" (unknown intent)",
+                summary_suffix=" (unknown intent)",
                 agent_id=agent_id, params=params)
         raise HTTPException(400, detail={
             "ok": False, "code": "UNKNOWN_INTENT",
@@ -1324,7 +1323,7 @@ def run_intent(req: IntentRequest, request: Request):
     except HTTPException as exc:
         _record(None, cap_id, lane, "rejected", started,
                 implicit=True, request_id=req.request_id,
-                recon=False, summary_suffix=" (invalid task_id)",
+                summary_suffix=" (invalid task_id)",
                 agent_id=agent_id, params=params)
         raise exc
     task_id = task["id"] if task else None
@@ -1341,7 +1340,6 @@ def run_intent(req: IntentRequest, request: Request):
     if missing:
         _record(None, cap_id, lane, "rejected", started,
                 implicit=True, request_id=req.request_id,
-                recon=False,
                 summary_suffix=f" (capability {missing[0]} denied)",
                 agent_id=agent_id, params=params)
         raise HTTPException(403, detail={
@@ -1354,28 +1352,6 @@ def run_intent(req: IntentRequest, request: Request):
             "instruction": "你的详细设置里没有勾选这项能力（"
                            f"{missing[0]}），已在执行前拒绝。"
                            "需要请主人在面板 Agent 页勾选。"})
-    # Pending-reconciliation replay block (this operation only).
-    if cap["mutating"] and agent_id:
-        pending = protocol_store.pending_replay(
-            agent_id, req.request_id,
-            params_hash(cap_id, params))
-        if pending is not None:
-            _record(None, cap_id, lane, "rejected", started,
-                    implicit=True, request_id=req.request_id,
-                    recon=False,
-                    summary_suffix=" (replay blocked)",
-                    agent_id=agent_id, params=params)
-            raise HTTPException(409, detail={
-                "ok": False, "code": "RECONCILIATION_REQUIRED",
-                "message": "identical intent pending "
-                           "reconciliation; replay blocked",
-                "operation_id": pending["id"],
-                "pending_operation_id": pending["id"],
-                "do_not_retry": True,
-                "instruction": "上一次相同意图结果未确认，先核对"
-                    "真实状态，再 POST /protocol/operations/"
-                    f"{pending['id']}/reconcile "
-                    "{action: confirm|void}；其他操作不受影响。"})
     ctx = {"task_id": task_id, "confirmation_approved": False,
            "agent_id": agent_id}
     confirmation = None
@@ -1387,7 +1363,7 @@ def run_intent(req: IntentRequest, request: Request):
         except HTTPException as exc:
             _record(task_id, cap_id, lane, "rejected", started,
                     implicit=not valid_task,
-                    request_id=req.request_id, recon=False,
+                    request_id=req.request_id,
                     summary_suffix=" (confirmation gate)",
                     agent_id=agent_id, params=params)
             raise exc
@@ -1419,7 +1395,7 @@ def run_intent(req: IntentRequest, request: Request):
         else:
             result, evidence = _execute(cap_id, params, cap, ctx)
     except _ConfirmationNeeded as needed_exc:
-        _finish(op, cap_id, "L3", "rejected", recon=False,
+        _finish(op, cap_id, "L3", "rejected",
                 summary_suffix=" (escalated, confirmation needed)")
         raise HTTPException(409, detail={
             "ok": False, "code": "CONFIRMATION_REQUIRED",
@@ -1431,11 +1407,11 @@ def run_intent(req: IntentRequest, request: Request):
     except HTTPException as exc:
         outcome = "rejected" if exc.status_code in (
             400, 403, 404, 409, 413, 422, 423, 429) else "failed"
-        _finish(op, cap_id, lane, outcome, recon=False,
+        _finish(op, cap_id, lane, outcome,
                 summary_suffix=f" ({exc.status_code})")
         raise
     except Exception as exc:
-        _finish(op, cap_id, lane, "failed", recon=False)
+        _finish(op, cap_id, lane, "failed")
         raise HTTPException(500, detail={
             "ok": False, "code": "INTENT_FAILED",
             "message": str(exc)[:300]}) from exc
@@ -1447,8 +1423,7 @@ def run_intent(req: IntentRequest, request: Request):
                     "template": cap.get("verify_contract", ""),
                     "source": "intent-capability"}
     operation_id, ex = _finish(
-        op, cap_id, lane, "done", evidence=evidence,
-        recon=bool(cap["mutating"]))
+        op, cap_id, lane, "done", evidence=evidence)
     return {
         "ok": True, "intent": cap_id, "lane": lane,
         "capability_version": cap["version"],

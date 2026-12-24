@@ -59,3 +59,21 @@ def test_legacy_install_root_migrates_into_data(tmp_path):
     again = load_settings(tmp_path / "data" / "config.json", environ={})
     assert again.data_dir == tmp_path / "data"
     assert again.exchange_dir == tmp_path / "exchange"
+
+
+def test_asyncio_log_hygiene_filters_connection_reset():
+    import logging
+    from fastmesh1211 import core
+    aio = logging.getLogger("asyncio")
+    assert aio.propagate is False
+    assert core.logger.handlers[0] in aio.handlers
+    filters = [f for f in aio.filters
+               if isinstance(f, core._ConnectionResetFilter)]
+    assert filters
+    assert not filters[0].filter(logging.LogRecord(
+        "asyncio", logging.ERROR, "", 0,
+        "Exception in callback: ConnectionResetError: [WinError 10054]",
+        (), None))
+    assert filters[0].filter(logging.LogRecord(
+        "asyncio", logging.WARNING, "", 0, "Executing <Task ...>",
+        (), None))

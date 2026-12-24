@@ -36,7 +36,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from .core import logger, settings
+from .core import atomic_tmp, file_stamp, logger, settings
 
 TIERS = ("operate", "readonly")
 # Identity-card capability checkboxes (0.10.35). The stored dict is
@@ -271,7 +271,7 @@ class AgentStore:
 
     def _ensure_loaded(self) -> None:
         try:
-            mtime = self._path.stat().st_mtime
+            mtime = file_stamp(self._path)
         except Exception:
             mtime = None
         if self._loaded and mtime == self._mtime:
@@ -307,12 +307,12 @@ class AgentStore:
 
     def _save_locked(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".json.tmp")
+        tmp = atomic_tmp(self._path)
         tmp.write_text(json.dumps(self._data, ensure_ascii=False),
                        encoding="utf-8")
         tmp.replace(self._path)
         try:
-            self._mtime = self._path.stat().st_mtime
+            self._mtime = file_stamp(self._path)
         except Exception:
             pass
 
@@ -702,7 +702,7 @@ class PresenceStore:
         if self._loaded and for_write:
             return
         try:
-            mtime = self._path.stat().st_mtime
+            mtime = file_stamp(self._path)
         except Exception:
             mtime = None
         if self._loaded and mtime == self._mtime:
@@ -726,13 +726,13 @@ class PresenceStore:
     def _save_locked(self) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_suffix(".json.tmp")
+            tmp = atomic_tmp(self._path)
             tmp.write_text(json.dumps(self._data, ensure_ascii=False),
                            encoding="utf-8")
             tmp.replace(self._path)
             self._last_persist = time.monotonic()
             try:
-                self._mtime = self._path.stat().st_mtime
+                self._mtime = file_stamp(self._path)
             except Exception:
                 pass
         except Exception:
@@ -882,7 +882,7 @@ class GuiLease:
         base = data_dir if data_dir is not None else settings.data_dir
         path = base / "lease-control.json"
         try:
-            mtime = path.stat().st_mtime
+            mtime = file_stamp(path)
         except Exception:
             return
         with self._lock:

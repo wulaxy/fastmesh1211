@@ -200,7 +200,10 @@ def test_mcp_core_grouping():
                  "file"):
         assert name in core
     advanced = mcp_server.select_tools(FakeClient(), "advanced")
-    assert "adapters" in advanced and "observe" not in advanced
+    # 0.11.30: advanced = canonical extras; legacy aliases moved out.
+    assert "task" in advanced and "adapters" not in advanced
+    assert "observe" not in advanced
+    assert "adapters" in mcp_server.select_tools(FakeClient(), "legacy")
     all_tools = mcp_server.select_tools(FakeClient(), "all")
     assert len(all_tools) == len(core) + len(advanced)
     # Advanced truly absent from the default list = real token saving.

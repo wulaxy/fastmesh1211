@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from .activity import manager as activity
-from .core import logger, settings
+from .core import atomic_tmp, logger, settings
 from .lifecycle import run_idempotent
 from .security import require_auth
 
@@ -289,7 +289,7 @@ def _load_meta(session_id: str) -> dict:
 def _save_meta(meta: dict) -> None:
     meta["updated_at"] = time.time()
     meta_file = _session_dir(meta["session_id"]) / "meta.json"
-    tmp = meta_file.with_suffix(".json.tmp")
+    tmp = atomic_tmp(meta_file)
     tmp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     tmp.replace(meta_file)
 
@@ -397,7 +397,7 @@ async def upload_session_chunk(session_id: str, index: int, request: Request):
     if declared and hashlib.sha256(body).hexdigest() != declared:
         raise HTTPException(status_code=400, detail="chunk sha256 mismatch")
     part = _session_dir(session_id) / "chunks" / f"{index:08d}.part"
-    tmp = part.with_suffix(".part.tmp")
+    tmp = atomic_tmp(part)
     tmp.write_bytes(body)
     tmp.replace(part)
     _save_meta(meta)  # refresh expiry

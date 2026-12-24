@@ -12,6 +12,8 @@ import re
 import zipfile
 from pathlib import Path
 
+from . import __version__
+
 MODULES = ("common", "gui", "shell", "fs")
 
 KITS = {
@@ -35,7 +37,16 @@ _SECTION = re.compile(
     r"<!-- module:(\w+) -->\n(.*?)\n<!-- /module -->", re.S)
 
 
+def resolve_kit(key: str) -> str | None:
+    """Canonical kit key, accepting the legacy ``official`` alias
+    (= gui). None means unknown."""
+    key = (key or "").strip().lower()
+    key = ALIASES.get(key, key)
+    return key if key in KITS else None
+
+
 def kit_folder(key: str) -> str:
+    key = resolve_kit(key) or key
     return "FastMesh-AgentKit-" + key.replace("-", "+").title() \
         .replace("Gui", "GUI").replace("Fs", "FS")
 
@@ -63,24 +74,49 @@ def render_body(source_text: str, modules) -> str:
 
 def render_skill(source_text: str, modules) -> str:
     front = ("---\nname: fastmesh1211\n"
-             "description: Operate the owner's Windows PC through "
-             "FastMesh1211 (private-network HTTP/MCP). Use for "
-             "desktop GUI, screenshots, and the granted modules "
-             "in this kit.\n---\n\n")
+             "description: Operate the owner's Windows PC via "
+             "FastMesh1211 (private HTTP/MCP), granted modules only."
+             "\n---\n\n")
     return front + render_body(source_text, modules)
+
+
+def render_top_skill() -> str:
+    """Short router for the repo's top-level skills/SKILL.md:
+    resident prefix points to module sub-skills instead of
+    repeating all guidance."""
+    return """---
+name: fastmesh1211
+description: Operate the owner's Windows PC via FastMesh1211 (private HTTP/MCP), granted modules only.
+---
+
+# FastMesh1211
+
+Load the sub-skill for what you need: `fastmesh-setup`
+(install/connect/troubleshoot), `fastmesh-desktop` (GUI/events),
+`fastmesh-host-io` (exec/files). Single source: `agentkit/SOURCE.md`.
+
+Core rules: env `FASTMESH1211_URL` + `FASTMESH1211_AGENT_ID`, no
+credential; `POST /device/register` → owner approves →
+`GET /snapshot`. Bundled CLI by full path (no PATH assumption):
+`python "<kit-dir>/cli.py" snapshot --json`. Writes auto-record an
+Operation; read slim result (HTTP 200 != success). Wait for local
+events with `wait_event` / `GET /events/wait`, never poll `/events`.
+"""
 
 
 def render_start_here(key: str) -> str:
     meta = KITS[key]
     return f"""# Start here — {meta['label']}
 
-1. Read `SKILL.md` (only your granted modules: {meta['tools']}).
-2. Env: `FASTMESH1211_URL`, `FASTMESH1211_AGENT_ID` (owner gives
-   both; no credential). Join the overlay, register, owner
-   approves in panel, then `GET /snapshot` to verify.
-3. MCP (optional): `python install.py --config <mcp.json>
-   --tools {meta['tools']}`. Tool set is owner-set at binding;
-   never widen it yourself.
+1. Read `SKILL.md` (modules: {meta['tools']}).
+2. Env `FASTMESH1211_URL`, `FASTMESH1211_AGENT_ID` (owner gives; no
+   credential). Register, owner approves, `GET /snapshot`.
+3. CLI: `python "<kit-dir>/cli.py" snapshot --json` (full path, never
+   assume PATH); also observe/act/act-sequence. MCP:
+   `python install.py --config <mcp.json> --tools {meta['tools']}`;
+   owner sets tools at binding, never widen yourself.
+4. 5 min: `POST /device/register` → owner approves → `GET /snapshot`
+   → `observe`/`act`. HTTP/MCP/SDK/CLI share the API.
 """
 
 
@@ -96,6 +132,7 @@ def render_readme(key: str) -> str:
 
 其他版本：{others}。按 Agent 缺什么选，只缺哪条通道加哪个
 模块；拿错换一份即可，连接与绑定规矩相同。
+`official` 是旧名兼容别名，等同 GUI 版（FastMesh-AgentKit-GUI.zip）。
 """
 
 
@@ -124,7 +161,16 @@ def build_kit(key: str, source_text: str, version: str,
               extra_files: dict[str, bytes], out_dir: Path) -> Path:
     """Write one kit zip. extra_files: arcname -> bytes for the
     code files (install.py, client.py, mcp_server.py, and for
-    full also docs/API.md)."""
+    full also docs/API.md). Manifest version is pinned to
+    __version__ so a stale kit can never be exported."""
+    canonical = resolve_kit(key)
+    if canonical is None:
+        raise ValueError(f"unknown AgentKit key: {key!r}")
+    if version != __version__:
+        raise ValueError(
+            f"AgentKit manifest version {version!r} != "
+            f"service __version__ {__version__!r}")
+    key = canonical
     meta = KITS[key]
     folder = kit_folder(key)
     out_dir.mkdir(parents=True, exist_ok=True)

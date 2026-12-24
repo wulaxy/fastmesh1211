@@ -1,7 +1,7 @@
 @echo off
 cd /d %~dp0..
-if exist fastmesh1211.exe (
-  fastmesh1211.exe
+if exist ".venv\Scripts\python.exe" (
+  ".venv\Scripts\python.exe" "scripts\launcher.py"
 ) else (
-  .venv\Scripts\pythonw.exe scripts\app.py
+  python "scripts\launcher.py"
 )

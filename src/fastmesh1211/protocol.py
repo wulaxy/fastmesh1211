@@ -8,8 +8,8 @@ identity-card capability based; 428 no longer means "missing task
 registration". An explicitly supplied wrong task_id is rejected
 (404 nonexistent / 403 another agent's / 409 terminal),
 never silently downgraded to a taskless operation. Unknown
-outcomes enter needs_reconciliation at the Operation layer and
-block replay of that operation only.
+outcomes stay a plain timeline log entry (unknown / unconfirmed)
+and end there; they never queue for the owner or block work.
 
 P1: subtask tree (parent_task_id + actor metadata:
 claimed_actor_id is agent self-report, auth_principal is the
@@ -41,10 +41,10 @@ task (or "none" when taskless), operation. Verification category
 is one of success / failed / unknown /
 success_insufficient_verification / rejected: a click that was
 sent but has no semantic postcondition is the insufficient
-category, NOT a claimed confirmation and NOT reconciliation.
-Unconfirmed/violated/unknown outcomes enter
-needs_reconciliation on the Operation; a linked task cannot
-complete until resolved, but other operations proceed.
+category, NOT a claimed confirmation. Unconfirmed/violated/unknown
+outcomes are recorded with their verification category and left as
+ordinary log entries: no owner queue, no task-completion block,
+other operations proceed.
 
 Persistence: one JSON file in the data dir (same pattern as
 gui-ops.json). Metadata is durable; summaries are sanitized and
@@ -58,6 +58,7 @@ import hashlib
 import json
 import os
 import re
+import atexit
 import threading
 import time
 import uuid
@@ -73,11 +74,10 @@ from .agents import (
     gui_lease,
     presence_store,
 )
-from .core import logger, settings
+from .core import atomic_tmp, file_stamp, logger, settings
 from .security import identity_from_headers, require_auth
 
 TASK_STATUSES = ("registered", "active", "waiting_user", "stale",
-                 "needs_reconciliation",
                  "completed", "cancelled", "failed")
 TERMINAL = ("completed", "cancelled", "failed")
 EFFECT_STATUSES = ("confirmed", "not_confirmed", "violated",
@@ -115,23 +115,28 @@ def sanitize_text(text: object, cap: int = 200) -> str:
     return out[:cap]
 
 
-def _needs_recon(ex: dict) -> bool:
-    effect = (ex.get("evidence") or {}).get("effect_status")
-    return effect in ("not_confirmed", "violated", "unknown") or \
-        ex.get("outcome") in ("unknown", "interrupted")
+# Legacy (<=0.11.28) data carried a reconciliation dict or a
+# needs_reconciliation task status. They are read only to clear
+# that state on load: the log entry stays, no queue/red dot remains.
+_LEGACY_RECON_FIELD = "reconciliation"
+_LEGACY_RECON_STATUS = "needs_reconciliation"
 
 
-def _recon_reason(ex: dict) -> str:
-    effect = (ex.get("evidence") or {}).get("effect_status")
-    if effect in ("not_confirmed", "violated", "unknown"):
-        return f"verification {effect}"
-    return f"execution {ex.get('outcome')}"
+def _clear_legacy_recon(record: dict) -> bool:
+    changed = False
+    if _LEGACY_RECON_FIELD in record:
+        record.pop(_LEGACY_RECON_FIELD, None)
+        changed = True
+    if record.get("status") == _LEGACY_RECON_STATUS:
+        record["status"] = "active"
+        changed = True
+    return changed
 
 
 def verification_category(outcome: str, evidence: dict | None) -> str:
     """Operation-success four-state (+rejected), split from goal
-    success. Unknown effect -> reconciliation; insufficient
-    verification is its own honest category."""
+    success. Unknown effect is its own honest unknown category;
+    insufficient verification is a separate category."""
     effect = (evidence or {}).get("effect_status")
     if outcome == "rejected":
         return "rejected"
@@ -156,9 +161,6 @@ def slim_result(ex: dict) -> dict:
     return {
         "status": ex.get("status") or ex.get("outcome"),
         "verification_category": ex.get("verification_category"),
-        "needs_reconciliation": (
-            (ex.get("reconciliation") or {}).get("state")
-            == "needed"),
         "operation_id": ex.get("id"),
     }
 
@@ -187,9 +189,8 @@ def wants_detail(scope_or_request) -> bool:
 
 def timeline_summary_row(row: dict) -> dict:
     """One slim timeline row (0.10.39): who/what/status/
-    verification, needs_reconciliation prominent, timestamps,
-    task + intent only when present. Full evidence by
-    operation id."""
+    verification category, timestamps, task + intent only when
+    present. Full evidence by operation id."""
     out = {
         "id": row.get("id"),
         "agent_id": row.get("agent_id")
@@ -203,10 +204,6 @@ def timeline_summary_row(row: dict) -> dict:
         "started_at": int(row["started_at"])
         if row.get("started_at") else None,
     }
-    # Prominent when true; absent means false (keeps 20-row
-    # payload near 4KB).
-    if (row.get("reconciliation") or {}).get("state") == "needed":
-        out["needs_reconciliation"] = True
     if row.get("duration_ms"):
         out["duration_ms"] = row["duration_ms"]
     if row.get("task_id"):
@@ -228,8 +225,7 @@ def session_summary_row(row: dict) -> dict:
     only; ids via ?detail=1 or operations?session_id=)."""
     keys = ("session_id", "is_task", "label", "agent_id",
             "display_name", "operation_count",
-            "last_activity_at", "intent",
-            "pending_reconciliation")
+            "last_activity_at", "intent")
     return {k: row.get(k) for k in keys
             if k == "is_task" or row.get(k) not in (None, "")}
 
@@ -241,8 +237,7 @@ def stats_summary(stats: dict, per_agent: bool = True) -> dict:
            "totals": stats.get("totals")}
     if per_agent:
         keys = ("agent_id", "display_name", "executions",
-                "failed", "unconfirmed",
-                "pending_reconciliation", "screenshots",
+                "failed", "unconfirmed", "screenshots",
                 "open_tasks")
         out["per_agent"] = [
             {k: row.get(k) for k in keys}
@@ -422,15 +417,10 @@ def task_not_owned_error(task: dict, identity,
                        "写这个任务。"})
 
 
-def _pending_recon(task: dict) -> list[dict]:
-    return [ex for ex in task.get("executions", [])
-            if (ex.get("reconciliation") or {}).get("state")
-            == "needed"]
-
-
 class ProtocolStore:
     def __init__(self, data_dir=None, stale_seconds: float | None = None,
-                 restart_honesty: bool = True):
+                 restart_honesty: bool = True,
+                 save_debounce: float = 0.0):
         self._dir = data_dir
         self.agent_store = agent_store
         self._lock = threading.RLock()
@@ -445,6 +435,9 @@ class ProtocolStore:
         self.stale_seconds = stale_seconds if stale_seconds is not None \
             else float(os.environ.get("FASTMESH1211_TASK_STALE_SECONDS",
                                       "120"))
+        self._save_debounce = max(0.0, save_debounce)
+        self._save_timer = None
+        self._save_timer_lock = threading.Lock()
 
     @property
     def _path(self):
@@ -454,7 +447,7 @@ class ProtocolStore:
     # ---------------------------------------------------------- persist
     def _ensure_loaded(self) -> None:
         try:
-            mtime = self._path.stat().st_mtime
+            mtime = file_stamp(self._path)
         except Exception:
             mtime = None
         if self._loaded and mtime == self._mtime:
@@ -479,16 +472,13 @@ class ProtocolStore:
                 if self._restart_honesty and \
                         op.get("status") == "running" and \
                         op.get("outcome") == "running":
-                    # Service died mid-operation: unknown, needs
-                    # reconciliation at the Operation layer.
+                    # Service died mid-operation: unknown result,
+                    # kept as an ordinary timeline log entry.
                     op["status"] = op["outcome"] = "unknown"
                     op["finished_at"] = op.get("finished_at") or _now()
                     op["verification_category"] = "unknown"
                     changed = True
-                if _needs_recon(op) and not op.get("reconciliation"):
-                    op["reconciliation"] = {
-                        "state": "needed",
-                        "reason": _recon_reason(op)}
+                if _clear_legacy_recon(op):
                     changed = True
                 self._operations[oid] = op
         if not isinstance(tasks, dict):
@@ -504,19 +494,15 @@ class ProtocolStore:
                     ex["outcome"] = "unknown"
                     ex["finished_at"] = ex.get("finished_at") or _now()
                     changed = True
-                if _needs_recon(ex) and not ex.get("reconciliation"):
-                    ex["reconciliation"] = {
-                        "state": "needed",
-                        "reason": _recon_reason(ex)}
+                if _clear_legacy_recon(ex):
                     changed = True
+            if _clear_legacy_recon(task):
+                changed = True
             if self._restart_honesty and \
                     task.get("status") not in TERMINAL:
-                if _pending_recon(task):
-                    task["status"] = "needs_reconciliation"
-                else:
-                    # Restarted: cannot prove the agent is still
-                    # on it. Stale only — never auto-completed.
-                    task["status"] = "stale"
+                # Restarted: cannot prove the agent is still
+                # on it. Stale only — never auto-completed.
+                task["status"] = "stale"
                 changed = True
             self._tasks[tid] = task
         for task in list(self._tasks.values()):
@@ -525,26 +511,55 @@ class ProtocolStore:
         if changed:
             self._save_locked()
 
-    def _save_locked(self, strict: bool = False) -> None:
-        """Persist tasks+operations. strict=True (operation begin)
-        raises on failure: recording must not degrade into
-        execute-first-record-later."""
+    def _write_locked(self, strict: bool = False) -> None:
+        """Single atomic write of tasks+operations (caller holds lock)."""
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_suffix(".json.tmp")
+            tmp = atomic_tmp(self._path)
             tmp.write_text(json.dumps(
                 {"tasks": self._tasks,
                  "operations": self._operations},
                 ensure_ascii=False), encoding="utf-8")
             tmp.replace(self._path)
-            try:
-                self._mtime = self._path.stat().st_mtime
-            except Exception:
-                pass
+            self._mtime = file_stamp(self._path)
         except Exception:
             if strict:
                 raise
             logger.exception("protocol: failed to persist")
+
+    def _save_locked(self, strict: bool = False) -> None:
+        """Persist tasks+operations. strict=True (operation begin)
+        writes synchronously and raises on failure: recording must
+        not degrade into execute-first-record-later. Non-strict
+        finishes coalesce on the production store via a short timer."""
+        if strict or self._save_debounce <= 0:
+            self._write_locked(strict=strict)
+            return
+        with self._save_timer_lock:
+            if self._save_timer is not None:
+                return
+            timer = threading.Timer(self._save_debounce,
+                                    self._flush_save)
+            timer.daemon = True
+            self._save_timer = timer
+            timer.start()
+
+    def _flush_save(self) -> None:
+        with self._lock:
+            self._write_locked()
+            with self._save_timer_lock:
+                self._save_timer = None
+
+    def flush(self) -> None:
+        """Force any debounced finish write to disk (shutdown/tests)."""
+        with self._save_timer_lock:
+            timer = self._save_timer
+            if timer is not None:
+                timer.cancel()
+        with self._lock:
+            self._write_locked()
+            with self._save_timer_lock:
+                self._save_timer = None
 
     def _prune_locked(self) -> None:
         if len(self._tasks) > MAX_TASKS:
@@ -563,12 +578,7 @@ class ProtocolStore:
             for op in ordered:
                 if len(self._operations) <= MAX_OPERATIONS:
                     break
-                # Never prune running or pending-reconciliation
-                # operations: they still block replay/completion.
                 if op.get("status") == "running":
-                    continue
-                if (op.get("reconciliation") or {}).get(
-                        "state") == "needed":
                     continue
                 self._operations.pop(op["id"], None)
 
@@ -730,64 +740,6 @@ class ProtocolStore:
                                            store=self.agent_store)
             return task
 
-    def reconcile_operation(self, operation_id: str, action: str,
-                            note: str = "",
-                            identity=None) -> dict | None:
-        """Confirm/void one pending operation (taskless or linked).
-        Also resolves old task executions by id. Owner agent
-        only when identity is given (panel passes None)."""
-        if action not in ("confirm", "void"):
-            raise HTTPException(400, "action must be confirm or void")
-        with self._lock:
-            self._ensure_loaded()
-            op = self._operations.get(operation_id)
-            if op is not None:
-                if identity is not None and \
-                        op.get("agent_id") != identity.agent_id:
-                    raise HTTPException(403, detail={
-                        "ok": False, "code": "OPERATION_NOT_OWNED",
-                        "message": "operation belongs to another agent",
-                        "operation_id": operation_id,
-                        "do_not_retry": True})
-                op["reconciliation"] = {
-                    "state": "confirmed" if action == "confirm"
-                             else "voided",
-                    "reason": (op.get("reconciliation") or {})
-                              .get("reason", ""),
-                    "note": sanitize_text(note),
-                    "resolved_at": _now(),
-                }
-                self._sync_task_execution_locked(op)
-                self._save_locked()
-                return self._public_operation(op)
-            # Legacy execution nested in a task (pre-0.10.38 data).
-            for task in self._tasks.values():
-                target = next(
-                    (ex for ex in task.get("executions", [])
-                     if ex.get("id") == operation_id), None)
-                if target is None:
-                    continue
-                if identity is not None and \
-                        task_owner(task) != identity.agent_id:
-                    raise task_not_owned_error(
-                        task, identity, store=self.agent_store)
-                target["reconciliation"] = {
-                    "state": "confirmed" if action == "confirm"
-                             else "voided",
-                    "reason": (target.get("reconciliation") or {})
-                              .get("reason", ""),
-                    "note": sanitize_text(note),
-                    "resolved_at": _now(),
-                }
-                if not _pending_recon(task) and task.get(
-                        "status") == "needs_reconciliation":
-                    task["status"] = "active"
-                task["updated_at"] = task["last_activity_at"] = _now()
-                self._save_locked()
-                return {**target, "task_id": task["id"],
-                        "operation_id": target["id"]}
-            return None
-
     def update_task(self, task_id: str, *, status: str | None = None,
                     title: str | None = None) -> dict | None:
         with self._lock:
@@ -806,33 +758,13 @@ class ProtocolStore:
                         "message": "child tasks still open",
                         "open_child_task_ids": [
                             t["id"] for t in open_children],
-                        "instruction": "子任务未收尾（或有待核对）："
-                            "等子任务完成/取消并核对完，父任务才能"
+                        "instruction": "子任务未收尾："
+                            "等子任务完成/取消，父任务才能"
                             "完成。不要替子任务假装完成。"})
             if status is not None:
                 if status not in TASK_STATUSES:
                     raise HTTPException(
                         400, f"status must be one of {TASK_STATUSES}")
-                pending_ids = [ex["id"]
-                               for ex in _pending_recon(task)]
-                pending_ids += [
-                    op["id"] for op in self._operations.values()
-                    if op.get("task_id") == task_id
-                    and (op.get("reconciliation") or {}).get(
-                        "state") == "needed"
-                    and op["id"] not in pending_ids]
-                if status == "completed" and pending_ids:
-                    raise HTTPException(409, detail={
-                        "ok": False,
-                        "code": "RECONCILIATION_REQUIRED",
-                        "message": "task has operations needing "
-                                   "reconciliation",
-                        "pending_execution_ids": pending_ids,
-                        "pending_operation_ids": pending_ids,
-                        "instruction": "先核对每条待确认执行：POST "
-                            "/protocol/operations/{id}/reconcile "
-                            "{execution_id, action: confirm|void}，"
-                            "再完成任务。不要盲目重试原操作。"})
                 task["status"] = status
             if title:
                 task["title"] = sanitize_text(title, 120)
@@ -844,15 +776,6 @@ class ProtocolStore:
             # timeout / explicit release / takeover do.
             return self._public(task, full=True)
 
-    def _task_pending_ids_locked(self, task: dict) -> list[str]:
-        ids = [ex["id"] for ex in _pending_recon(task)]
-        ids += [op["id"] for op in self._operations.values()
-                if op.get("task_id") == task.get("id")
-                and (op.get("reconciliation") or {}).get(
-                    "state") == "needed"
-                and op["id"] not in ids]
-        return ids
-
     def _open_children_locked(self, task_id: str) -> list[dict]:
         return [t for t in self._tasks.values()
                 if t.get("parent_task_id") == task_id
@@ -862,8 +785,8 @@ class ProtocolStore:
             self, task: dict, now: float | None = None) -> bool:
         """System cleanup: a historical-identity task idle past
         the archive threshold is closed as cancelled. Never
-        touches a living agent's task, and never hides pending
-        reconciliation or open children. Caller saves."""
+        touches a living agent's task, and never hides open
+        children. Caller saves."""
         if task.get("status") in TERMINAL or task.get("temporary"):
             return False
         if task_owner(task) != HISTORY_ID:
@@ -873,8 +796,6 @@ class ProtocolStore:
                 or task.get("updated_at")
                 or task.get("created_at") or now)
         if now - last <= HISTORICAL_TASK_ARCHIVE_SECONDS:
-            return False
-        if self._task_pending_ids_locked(task):
             return False
         if self._open_children_locked(task.get("id") or ""):
             return False
@@ -887,8 +808,7 @@ class ProtocolStore:
     def owner_close_task(self, task_id: str) -> dict | None:
         """Owner panel close (local bridge only, no HTTP route):
         the human owner may close any agent's task, including
-        historical ones no agent owns. Pending reconciliation
-        must be resolved first, never silently buried."""
+        historical ones no agent owns."""
         with self._lock:
             self._ensure_loaded()
             task = self._tasks.get(task_id)
@@ -896,16 +816,6 @@ class ProtocolStore:
                 return None
             if task.get("status") in TERMINAL:
                 return self._public(task, full=True)
-            pending = self._task_pending_ids_locked(task)
-            if pending:
-                raise HTTPException(409, detail={
-                    "ok": False,
-                    "code": "RECONCILIATION_REQUIRED",
-                    "message": "task has operations needing "
-                               "reconciliation",
-                    "pending_operation_ids": pending,
-                    "instruction": "先核对完待确认操作，再关闭"
-                                   "这个任务。"})
             children = self._open_children_locked(task_id)
             if children:
                 raise HTTPException(409, detail={
@@ -928,7 +838,7 @@ class ProtocolStore:
             return
         if task.get("status") in TERMINAL or task.get("temporary"):
             return
-        if task.get("status") in ("stale", "needs_reconciliation"):
+        if task.get("status") == "stale":
             return
         if _now() - (task.get("last_activity_at") or 0) \
                 > self.stale_seconds:
@@ -1022,7 +932,6 @@ class ProtocolStore:
                          finished_at: float | None = None,
                          summary: str | None = None,
                          request_id: str | None = None,
-                         recon: bool = True,
                          would_reject: bool = False,
                          rejected_unregistered: bool = False,
                          operation: dict | None = None) -> dict:
@@ -1052,12 +961,6 @@ class ProtocolStore:
             op["evidence"] = ev
             op["verification_category"] = verification_category(
                 outcome, ev)
-            if recon and _needs_recon(op):
-                op["reconciliation"] = {
-                    "state": "needed", "reason": _recon_reason(op)}
-            elif (op.get("reconciliation") or {}).get(
-                    "state") == "needed" and not _needs_recon(op):
-                op.pop("reconciliation", None)
             self._sync_task_execution_locked(op)
             task = self._tasks.get(op.get("task_id") or "")
             op["result"] = {
@@ -1093,7 +996,7 @@ class ProtocolStore:
             "request_id", "retries", "evidence",
             "verification_category", "goal_status", "agent_id",
             "instance_id", "intent", "session_id", "would_reject",
-            "rejected_unregistered", "reconciliation", "result",
+            "rejected_unregistered", "result",
             "operation") if op.get(k) is not None}
         executions = task.setdefault("executions", [])
         for i, ex in enumerate(executions):
@@ -1108,13 +1011,7 @@ class ProtocolStore:
         now = _now()
         task["updated_at"] = now
         task["last_activity_at"] = now
-        if _pending_recon(task) and task["status"] not in (
-                "cancelled", "failed"):
-            task["status"] = "needs_reconciliation"
-        elif task["status"] in ("registered", "stale"):
-            task["status"] = "active"
-        elif task["status"] == "needs_reconciliation" and \
-                not _pending_recon(task):
+        if task["status"] in ("registered", "stale"):
             task["status"] = "active"
 
     def discard_operation(self, operation_id: str) -> None:
@@ -1140,37 +1037,6 @@ class ProtocolStore:
                     return self._public_operation(op)
             return None
 
-    def pending_replay(self, agent_id: str,
-                       request_id: str | None,
-                       fingerprint: str = "",
-                       dedupe_route: bool = False) -> dict | None:
-        """A pending-reconciliation operation blocks replay of
-        ITSELF (identical fingerprint, same agent) — never the
-        agent's other work. On idempotency-dedupe routes, a replay
-        carrying the SAME request_id is exempt: the handler
-        returns the original outcome without re-executing, which
-        is the safe path, not a blind replay."""
-        with self._lock:
-            self._ensure_loaded()
-            for op in self._operations.values():
-                if op.get("agent_id") != agent_id:
-                    continue
-                if (op.get("reconciliation") or {}).get(
-                        "state") != "needed":
-                    continue
-                if request_id and \
-                        op.get("request_id") == request_id:
-                    if dedupe_route:
-                        continue
-                    return self._public_operation(op)
-                if fingerprint and \
-                        op.get("fingerprint") == fingerprint:
-                    if dedupe_route and request_id and \
-                            op.get("request_id") == request_id:
-                        continue
-                    return self._public_operation(op)
-            return None
-
     def record_execution(self, task_id: str | None, *, kind: str,
                          summary: str, outcome: str = "done",
                          started_at: float | None = None,
@@ -1182,7 +1048,6 @@ class ProtocolStore:
                          would_reject: bool = False,
                          rejected_unregistered: bool = False,
                          operation: dict | None = None,
-                         recon: bool = True,
                          agent_id: str | None = None,
                          instance_id: str = "",
                          intent: str = "", method: str = "",
@@ -1199,7 +1064,7 @@ class ProtocolStore:
         return self.finish_operation(
             op["id"], outcome=outcome, evidence=evidence,
             transport=transport, finished_at=finished_at,
-            recon=recon, would_reject=would_reject,
+            would_reject=would_reject,
             rejected_unregistered=rejected_unregistered)
 
     def _public_operation(self, op: dict) -> dict:
@@ -1240,24 +1105,10 @@ class ProtocolStore:
                     break
             return out
 
-    def pending_reconciliation(self) -> list[dict]:
-        """Every operation waiting on owner/agent verification,
-        newest first — no recent-N window, old ones must not
-        hide behind newer records."""
-        with self._lock:
-            self._ensure_loaded()
-            ops = [o for o in self._operations.values()
-                   if (o.get("reconciliation") or {}).get("state")
-                   == "needed"]
-            ops.sort(key=lambda o: o.get("started_at") or 0,
-                     reverse=True)
-            return [self._public_operation(o) for o in ops]
-
     def delete_operations_before(self, cutoff: float) -> dict:
         """Owner-panel cleanup: drop timeline records older than
-        cutoff. Running and pending-reconciliation operations are
-        never deleted (they still block replay/completion);
-        they are counted as skipped so the panel can say so."""
+        cutoff. Running operations are never deleted; they are
+        counted as skipped so the panel can say so."""
         with self._lock:
             self._ensure_loaded()
             deleted = skipped = 0
@@ -1266,9 +1117,7 @@ class ProtocolStore:
                     or 0
                 if ts >= cutoff:
                     continue
-                if op.get("status") == "running" or (
-                        op.get("reconciliation") or {}).get(
-                        "state") == "needed":
+                if op.get("status") == "running":
                     skipped += 1
                     continue
                 del self._operations[oid]
@@ -1279,10 +1128,7 @@ class ProtocolStore:
                 for ex in executions:
                     ts = ex.get("finished_at") or \
                         ex.get("started_at") or 0
-                    if ts < cutoff and ex.get("outcome") != \
-                            "running" and (
-                            ex.get("reconciliation") or {}).get(
-                            "state") != "needed":
+                    if ts < cutoff and ex.get("outcome") != "running":
                         if ex.get("id") not in self._operations:
                             deleted += 1
                         continue
@@ -1295,8 +1141,8 @@ class ProtocolStore:
     def delete_operations(self, operation_ids=None,
                           clear_all: bool = False) -> dict:
         """Owner-panel cleanup by selection (or clear all).
-        Running and pending-reconciliation records are kept and
-        counted as skipped, same rule as delete_operations_before."""
+        Running records are kept and counted as skipped, same rule
+        as delete_operations_before."""
         wanted = None if clear_all else {
             str(i) for i in (operation_ids or [])}
         with self._lock:
@@ -1306,9 +1152,7 @@ class ProtocolStore:
             for oid, op in list(self._operations.items()):
                 if wanted is not None and oid not in wanted:
                     continue
-                if op.get("status") == "running" or (
-                        op.get("reconciliation") or {}).get(
-                        "state") == "needed":
+                if op.get("status") == "running":
                     skipped += 1
                     continue
                 del self._operations[oid]
@@ -1322,9 +1166,7 @@ class ProtocolStore:
                     if wanted is not None and eid not in wanted:
                         kept.append(ex)
                         continue
-                    if ex.get("outcome") == "running" or (
-                            ex.get("reconciliation") or {}).get(
-                            "state") == "needed":
+                    if ex.get("outcome") == "running":
                         kept.append(ex)
                         continue
                     if eid not in deleted_ids:
@@ -1355,9 +1197,9 @@ class ProtocolStore:
     def derived_activity(self, agent_id: str | None = None
                          ) -> dict | None:
         """Provable activity from executions only: running /
-        recent / waiting-reconciliation / stale / failed. Never
-        "thinking". Optional intent is carried per agent+instance
-        for the session window; absent intent is fine."""
+        recent / stale / failed. Never "thinking". Optional intent
+        is carried per agent+instance for the session window;
+        absent intent is fine."""
         with self._lock:
             self._ensure_loaded()
             ops = [o for o in self._operations.values()
@@ -1369,22 +1211,11 @@ class ProtocolStore:
             now = _now()
             age = max(0.0, now - (op.get("finished_at")
                                   or op.get("started_at") or now))
-            pending = [o for o in ops
-                       if (o.get("reconciliation") or {}).get(
-                           "state") == "needed"]
-            if pending and op.get("id") not in [
-                    o["id"] for o in pending]:
-                # Waiting-reconciliation outranks a newer success
-                # only in the count; phrase stays about latest.
-                pass
             if op.get("status") == "running":
                 stale = now - (op.get("started_at") or now) > \
                     self.stale_seconds
                 phrase = "状态陈旧" if stale else "正在执行"
                 state = "stale" if stale else "running"
-            elif (op.get("reconciliation") or {}).get(
-                    "state") == "needed":
-                phrase, state = "等待核对", "needs_reconciliation"
             elif op.get("status") == "failed":
                 phrase, state = "最近操作失败", "failed"
             elif op.get("status") == "rejected":
@@ -1393,7 +1224,7 @@ class ProtocolStore:
                 phrase, state = "状态陈旧", "stale"
             else:
                 phrase, state = "最近执行", "recent"
-            if state == "stale" and age > 3600 and not pending:
+            if state == "stale" and age > 3600:
                 return None  # old history, not current activity
             intent = op.get("intent") or ""
             if not intent:
@@ -1426,7 +1257,6 @@ class ProtocolStore:
                 "task_title": task["title"] if task else "",
                 "requires_gui": bool(task and
                                      task.get("requires_gui")),
-                "pending_reconciliation": len(pending),
                 **self.actor_fields(task),
                 "claimed_actor_id":
                     task.get("claimed_actor_id", "") if task else "",
@@ -1438,7 +1268,7 @@ class ProtocolStore:
     def bubble_candidates(self) -> list[dict]:
         """Bubble candidates: body who·task, top border-break runtime,
         bottom border-break operation, status colour.  Rank: 2 waiting owner,
-        3 anomaly/reconciliation, 4 subagent, 5 normal, 6 stale.
+        3 anomaly, 4 subagent, 5 normal, 6 stale.
         (Rank 1 controlling-desktop and L3 come from activity /
         intent.)  Task is sanitized short label only."""
         now = _now()
@@ -1483,8 +1313,7 @@ class ProtocolStore:
             live = [x for x in tasks
                     if task_owner(x) == op.get("agent_id")
                     and x.get("status") in
-                    ("registered", "active",
-                     "waiting_user", "needs_reconciliation")]
+                    ("registered", "active", "waiting_user")]
             if live:
                 return max(live, key=lambda x:
                            x.get("last_activity_at")
@@ -1508,15 +1337,8 @@ class ProtocolStore:
                         or task.get("created_at"), "waiting",
                         task=task.get("title") or "",
                         operation="等你批准")
-            # Anomaly: pending reconciliation first, then latest
-            # failed/rejected operation (until a newer op lands).
-            pending = [o for o in ops
-                       if (o.get("reconciliation") or {}).get(
-                           "state") == "needed"]
-            for op in pending:
-                add(3, op.get("agent_id"), "待核对", "red",
-                    op.get("started_at"), "reconciliation",
-                    task=task_of(op))
+            # Anomaly: latest failed/rejected operation (until a
+            # newer op lands).
             if ops:
                 latest = max(ops, key=lambda o: o.get(
                     "started_at") or 0)
@@ -1537,8 +1359,7 @@ class ProtocolStore:
                         or task.get("claimed_actor_id")):
                     continue
                 if task.get("status") in (
-                        "waiting_user", "needs_reconciliation",
-                        "stale"):
+                        "waiting_user", "stale"):
                     continue
                 groups.setdefault(task_owner(task), []).append(task)
             for owner, children in groups.items():
@@ -1643,10 +1464,6 @@ class ProtocolStore:
                     "intent": next(
                         (o["intent"] for o in reversed(ops)
                          if o.get("intent")), ""),
-                    "pending_reconciliation": len([
-                        o for o in ops
-                        if (o.get("reconciliation") or {}).get(
-                            "state") == "needed"]),
                 })
             out.sort(key=lambda g: g["last_activity_at"] or "",
                      reverse=True)
@@ -1723,7 +1540,7 @@ class ProtocolStore:
                     "tasks": 0, "open_tasks": 0,
                     "completed_tasks": 0, "failed_tasks": 0,
                     "executions": 0, "failed": 0, "unconfirmed": 0,
-                    "pending_reconciliation": 0, "screenshots": 0,
+                    "screenshots": 0,
                     "intent_operations": 0, "intent_l1": 0,
                     "intent_l2": 0, "intent_l3": 0,
                     "rejected_unregistered": 0, "would_reject": 0,
@@ -1734,8 +1551,8 @@ class ProtocolStore:
                       "success_insufficient_verification": 0,
                       "rejected_unregistered": 0,
                       "would_reject": 0, "failed": 0,
-                      "unconfirmed": 0, "pending_reconciliation": 0,
-                      "screenshots": 0, "intent_operations": 0,
+                      "unconfirmed": 0, "screenshots": 0,
+                      "intent_operations": 0,
                       "intent_l1": 0, "intent_l3": 0,
                       "tasks": len(self._tasks),
                       "open_tasks": 0}
@@ -1743,8 +1560,6 @@ class ProtocolStore:
                 self._refresh_stale_locked(task)
                 arow = agent_row(task_owner(task))
                 arow["tasks"] += 1
-                arow["pending_reconciliation"] += len(
-                    _pending_recon(task))
                 if task.get("status") not in TERMINAL:
                     totals["open_tasks"] += 1
                     arow["open_tasks"] += 1
@@ -1757,9 +1572,7 @@ class ProtocolStore:
                        "parent_task_id": task.get("parent_task_id"),
                        "depth": int(task.get("depth") or 0),
                        "executions": 0, "failed": 0, "unconfirmed": 0,
-                       "screenshots": 0,
-                       "pending_reconciliation":
-                           len(_pending_recon(task))}
+                       "screenshots": 0}
                 for ex in task.get("executions", []):
                     totals["executions"] += 1
                     row["executions"] += 1
@@ -1810,8 +1623,6 @@ class ProtocolStore:
                     if ex.get("kind") == "screenshot":
                         totals["screenshots"] += 1
                         row["screenshots"] += 1
-                totals["pending_reconciliation"] += \
-                    row["pending_reconciliation"]
                 if row["executions"]:
                     per_task[task["id"]] = row
             # Taskless operations are not in any task's executions:
@@ -1830,10 +1641,6 @@ class ProtocolStore:
                 erow["operations"] = erow.get("operations", 0) + 1
                 erow["taskless_operations"] = \
                     erow.get("taskless_operations", 0) + 1
-                if (op.get("reconciliation") or {}).get(
-                        "state") == "needed":
-                    totals["pending_reconciliation"] += 1
-                    erow["pending_reconciliation"] += 1
                 if op.get("outcome") == "failed":
                     totals["failed"] += 1
                     erow["failed"] += 1
@@ -1955,7 +1762,6 @@ class ProtocolStore:
                 max(0.0, _now() - (task.get("last_activity_at")
                                    or _now())), 1),
             "execution_count": len(task.get("executions", [])),
-            "pending_reconciliation": len(_pending_recon(task)),
             "parent_task_id": task.get("parent_task_id"),
             "claimed_actor_id": task.get("claimed_actor_id", ""),
             **self.actor_fields(task),
@@ -1979,7 +1785,11 @@ class ProtocolStore:
         return out
 
 
+# Debounced finish saves are opt-in only: the panel runs in a
+# separate process and reads protocol.json immediately after a
+# request, so the production store must not defer finish writes.
 store = ProtocolStore()
+atexit.register(store.flush)
 
 # ------------------------------------------------------------ routes
 router = APIRouter()
@@ -2113,27 +1923,6 @@ def get_operation(operation_id: str):
     return {"ok": True, "operation": op}
 
 
-class OperationReconcileRequest(BaseModel):
-    action: str  # confirm | void
-    note: str = ""
-
-
-@router.post("/protocol/operations/{operation_id}/reconcile",
-             dependencies=AUTH)
-def reconcile_operation(operation_id: str,
-                        req: OperationReconcileRequest,
-                        request: Request):
-    """Resolve a pending-reconciliation operation after checking
-    reality. Unblocks replay of that operation (and completion
-    of a linked task); other work was never frozen."""
-    op = store.reconcile_operation(
-        operation_id, req.action, req.note,
-        identity=_identity(request))
-    if op is None:
-        raise HTTPException(404, "operation not found")
-    return {"ok": True, "operation": op}
-
-
 @router.get("/protocol/activity", dependencies=AUTH)
 def protocol_activity():
     """Derived activity per agent (from operations only)."""
@@ -2155,13 +1944,10 @@ def protocol_sessions(limit: int = 50, detail: int = 0):
 def timeline(limit: int = 20, detail: int = 0):
     """Recent operations, newest first. Slim summary rows by
     default (~4KB for 20: id, agent, kind/title, status,
-    verification_category, needs_reconciliation, timestamps,
-    task/intent when present) + session summaries + derived
-    activity + stats totals. detail=1 returns the full old
-    payload (executions + operations with evidence, sessions
-    with operation_ids, full stats). Full evidence for one
-    row: GET /protocol/operations/{id}. The owner panel reads
-    the store directly and always gets full data."""
+    verification_category, timestamps, task/intent when present)
+    + session summaries + derived activity + stats totals. Full
+    evidence for one row: GET /protocol/operations/{id}. The owner
+    panel reads the store directly and always gets full data."""
     if detail:
         return {"ok": True, "executions": store.timeline(limit),
                 "operations": store.list_operations(limit),
@@ -2181,15 +1967,38 @@ def timeline(limit: int = 20, detail: int = 0):
 @router.get("/protocol/stats", dependencies=AUTH)
 def protocol_stats(detail: int = 0):
     """Trusted server-derived counts (operations, taskless
-    operations, failed, unconfirmed, pending reconciliation).
-    No agent self-reported metrics, no scoring. Slim by
-    default (totals + compact per-agent counts); detail=1
-    adds per_task rows and instance lists."""
+    operations, failed, unconfirmed) plus the token ledger:
+    observe_stats, host-reported usage, and wait-vs-poll counters.
+    Slim by default; detail=1 adds per_task rows and instance lists."""
     stats = store.stats()
     from . import state as state_mod
     return {"ok": True,
             "stats": stats if detail else stats_summary(stats),
-            "observe_stats": state_mod.observe_stats()}
+            "observe_stats": state_mod.observe_stats(),
+            "usage_stats": state_mod.usage_stats()}
+
+
+class UsageReport(BaseModel):
+    input_tokens: int = Field(default=0, ge=0, le=10_000_000)
+    cached_tokens: int = Field(default=0, ge=0, le=10_000_000)
+    output_tokens: int = Field(default=0, ge=0, le=10_000_000)
+    task_id: str | None = None
+    model: str | None = None
+
+
+@router.post("/protocol/usage", dependencies=AUTH)
+def report_usage(req: UsageReport, request: Request):
+    """Host-side model usage per task (final acceptance metric).
+    Self-reported for the ledger only; never used for auth or
+    scoring. Aggregate view is in GET /protocol/stats."""
+    identity = _identity(request)
+    from . import state as state_mod
+    state_mod.record_usage(
+        identity.agent_id, input_tokens=req.input_tokens,
+        cached_tokens=req.cached_tokens,
+        output_tokens=req.output_tokens,
+        task_id=req.task_id, model=req.model)
+    return {"ok": True}
 
 
 @router.get("/protocol/tree", dependencies=AUTH)
@@ -2315,7 +2124,7 @@ def _default_evidence(kind: str, path: str, payload,
     """Server default verify templates (0.10.38): applied without
     any agent declaration. Verifies OPERATION success only; goal
     stays not_assessed. No semantic postcondition knowable ->
-    effect_status=insufficient (its own category, no recon)."""
+    effect_status=insufficient (its own category, not confirmed)."""
     payload = payload if isinstance(payload, dict) else {}
     body_json = body_json or {}
     insufficient = {"effect_status": "insufficient",
@@ -2447,16 +2256,14 @@ def _reject_result(task_state: str = "none",
                 "operation": "rejected"}
     return {"status": "rejected",
             "verification_category": "rejected",
-            "needs_reconciliation": False,
             "operation_id": operation_id}
 
 
 class ProtocolMiddleware:
     """Operation-first admission (0.10.38): identity/capability
     check, optional-task validation (wrong id rejected, never
-    downgraded), replay block for pending-reconciliation ops,
-    Operation persisted BEFORE the handler runs, finished with
-    default-template verification afterwards."""
+    downgraded), Operation persisted BEFORE the handler runs,
+    finished with default-template verification afterwards."""
 
     def __init__(self, app):
         self.app = app
@@ -2591,7 +2398,7 @@ class ProtocolMiddleware:
                     fingerprint=fingerprint)
                 return store.finish_operation(
                     op["id"], outcome="rejected",
-                    transport="rejected", recon=False)
+                    transport="rejected")
             except Exception:
                 logger.exception("protocol: record failed")
                 return None
@@ -2638,43 +2445,7 @@ class ProtocolMiddleware:
                         operation_id=ex["id"] if ex else None,
                         detail=wants_detail(scope))})
                 return
-        # 3) Pending-reconciliation replay block (this op only).
-        # exec/stream resume (after_seq) is a read-resume, exempt.
-        resume = path == "/exec/stream" and (
-            _query_param(scope, "after_seq") is not None
-            or (body_json or {}).get("after_seq") is not None)
-        if not resume:
-            pending = store.pending_replay(
-                identity.agent_id, request_id, fingerprint,
-                dedupe_route=path in (
-                    "/gui/click", "/gui/type", "/gui/sequence",
-                    "/gui/launch", "/files/text-write",
-                    "/exec", "/exec/stream"))
-            if pending is not None:
-                ex = record_rejected(
-                    "replay blocked: reconciliation required")
-                await _send_json(send, 409, {
-                    "ok": False,
-                    "code": "RECONCILIATION_REQUIRED",
-                    "message": "identical operation is pending "
-                               "reconciliation; replay blocked",
-                    "operation_id": pending["id"],
-                    "pending_operation_id": pending["id"],
-                    "rejected_operation_id":
-                        ex["id"] if ex else None,
-                    "do_not_retry": True,
-                    "instruction": "上一次相同操作结果未确认，"
-                        "已进入待核对，禁止盲目重放。先核对真实"
-                        "状态，再 POST /protocol/operations/"
-                        f"{pending['id']}/reconcile "
-                        "{action: confirm|void}；其他操作不受"
-                        "影响，可以继续。",
-                    "result": _reject_result(
-                        task["status"] if task else "none",
-                        operation_id=pending["id"],
-                        detail=wants_detail(scope))})
-                return
-        # 4) Operation first: persist before execution.
+        # 3) Operation first: persist before execution.
         try:
             op = store.begin_operation(
                 task["id"] if task else None, kind=kind,
@@ -2851,6 +2622,8 @@ class ProtocolMiddleware:
                                          body_json, scope)
         request_id = payload.get("request_id") \
             if isinstance(payload, dict) else None
+        # Unknown/unconfirmed outcomes stay an ordinary log row;
+        # no owner queue and no task-completion block.
         try:
             ex = store.finish_operation(
                 op["id"], outcome=outcome, evidence=evidence,

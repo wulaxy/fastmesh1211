@@ -82,6 +82,32 @@ def test_screenshot_and_files_are_base64():
     assert up["size"] == 5
 
 
+def test_gui_core_includes_wait_event_and_screenshot():
+    from fastmesh1211.mcp_server import (
+        CORE_SCHEMA_BUDGET,
+        CORE_TOOLS,
+        MODULE_TOOLS,
+        TOOL_DESCRIPTIONS,
+        select_tools,
+        tool_list_size,
+    )
+    for name in ("wait_event", "screenshot"):
+        assert name in MODULE_TOOLS["gui"]
+        assert name in CORE_TOOLS
+        assert name in TOOL_DESCRIPTIONS
+        assert name in select_tools(FakeClient(), "gui")
+    assert tool_list_size("core") <= CORE_SCHEMA_BUDGET
+    assert "GET /events/wait" in TOOL_DESCRIPTIONS["wait_event"]
+    source = (ROOT / "agentkit/SOURCE.md").read_text(encoding="utf-8")
+    assert "wait_event" in source and "GET /events/wait" in source
+    assert "never poll `/events`" in source
+    # 0.11.31: raw hand-built request mapping replaced by bundled CLI
+    # full-path usage.
+    assert "MCP→HTTP" not in source and "GET /observe" not in source
+    assert 'cli.py" snapshot --json' in source
+    assert "no PATH assumption" in source
+
+
 def test_examples_are_valid():
     compile((ROOT / "examples/python_client.py").read_text(), "python_client.py", "exec")
     mcp = json.loads((ROOT / "examples/mcp.json").read_text())

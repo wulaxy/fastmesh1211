@@ -3,8 +3,7 @@
 Pre-multi-agent tasks belong to the legacy bucket, so every
 bound agent closing one got 403 TASK_NOT_OWNED and they hung
 forever. Now: idle >1h historical tasks auto-archive (system),
-and the owner panel can close any task (pending reconciliation
-must be resolved first, never buried).
+and the owner panel can close any task.
 """
 import json
 import time
@@ -59,18 +58,28 @@ def test_young_historical_and_old_owned_tasks_untouched(tmp_path):
     assert tasks["mine"]["status"] == "stale"
 
 
-def test_pending_reconciliation_blocks_auto_archive(tmp_path):
+def test_legacy_reconciliation_state_cleared_on_load(tmp_path):
+    """Old (<=0.11.28) pending queue data loads normally: the
+    reconciliation state is cleared, the log row stays, and the
+    task can complete/close."""
     ex = {"id": "ex1", "outcome": "unknown",
+          "verification_category": "unknown",
           "reconciliation": {"state": "needed", "reason": "x"}}
     store = _seed(tmp_path, [
-        _task("pend", status="needs_reconciliation",
+        _task("pend", age=1, status="needs_reconciliation",
               executions=[ex])])
     task = store.get_task("pend")
-    assert task["status"] == "needs_reconciliation"
-    with pytest.raises(HTTPException) as ei:
-        store.owner_close_task("pend")
-    assert ei.value.status_code == 409
-    assert ei.value.detail["code"] == "RECONCILIATION_REQUIRED"
+    assert task["status"] == "active"
+    assert "pending_reconciliation" not in task
+    got_ex = task["executions"][0]
+    assert "reconciliation" not in got_ex
+    assert got_ex["id"] == "ex1"
+    assert got_ex["outcome"] == "unknown"
+    raw = json.loads(
+        (tmp_path / "protocol.json").read_text(encoding="utf-8"))
+    assert "reconciliation" not in raw["tasks"]["pend"]["executions"][0]
+    assert raw["tasks"]["pend"]["status"] == "active"
+    assert store.owner_close_task("pend")["status"] == "cancelled"
 
 
 def test_owner_close_any_task_and_idempotent(tmp_path):

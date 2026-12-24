@@ -28,3 +28,9 @@ shots/
 /*.done
 /--json
 /data/
+
+/.pytest_tmp/
+/.pytest_out.txt
+
+# Local assistant memory and workspace state (never publish)
+.workbuddy/

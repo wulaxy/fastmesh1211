@@ -1,9 +1,9 @@
-; Inno Setup script. Build on Windows after PyInstaller:
+﻿; Inno Setup script. Build on Windows after PyInstaller:
 ;   ISCC.exe installer\fastmesh1211.iss
 ; Installs per-user (no admin) as a normal desktop app: shortcuts,
 ; optional logon autostart (tray mode), clean uninstall.
 #define MyAppName "FastMesh"
-#define MyAppVersion "0.11.26"
+#define MyAppVersion "0.11.31"
 #define MyAppExeName "FastMesh.exe"
 
 [Setup]

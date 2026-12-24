@@ -18,19 +18,24 @@ def _op(store, title, outcome="done"):
     return op
 
 
-def test_timeline_delete_selected_and_clear_keeps_recon(tmp_path):
+def test_timeline_delete_selected_and_clear_keeps_running(tmp_path):
     store = ProtocolStore(data_dir=tmp_path)
     a = _op(store, "a")
     b = _op(store, "b")
-    recon = _op(store, "stuck", outcome="unknown")
-    out = store.delete_operations([a["id"], recon["id"]])
-    assert out == {"deleted": 1, "skipped": 1}
+    unknown = _op(store, "stuck", outcome="unknown")
+    running = store.begin_operation(
+        None, kind="exec", summary="running", path="/exec",
+        agent_id="agent-a", target="running",
+        started_at=time.time())
+    out = store.delete_operations([a["id"], unknown["id"]])
+    assert out == {"deleted": 2, "skipped": 0}
     assert store.get_operation(a["id"]) is None
+    assert store.get_operation(unknown["id"]) is None
     assert store.get_operation(b["id"]) is not None
     out = store.delete_operations(clear_all=True)
     assert out == {"deleted": 1, "skipped": 1}
     assert store.get_operation(b["id"]) is None
-    assert store.get_operation(recon["id"]) is not None
+    assert store.get_operation(running["id"]) is not None
 
 
 def test_events_delete_and_bus_reload(tmp_path):

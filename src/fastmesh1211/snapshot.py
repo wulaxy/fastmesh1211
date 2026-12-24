@@ -30,6 +30,7 @@ chain /health + /snapshot.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import time
 
@@ -272,7 +273,8 @@ def snapshot(request: Request,
              detail: str | None = Query(default=None),
              quality: int | None = Query(default=None),
              max_width: int | None = Query(default=None),
-             since: str | None = Query(default=None)):
+             since: str | None = Query(default=None),
+             probe: bool = Query(default=False)):
     """Lean one-round-trip snapshot: foreground window +
     window_count (include=windows or detail=1 for the full list),
     focus, control
@@ -283,12 +285,82 @@ def snapshot(request: Request,
     max_width/quality upgrades). include=system_detail adds
     disks/top_processes, include=capabilities the full flag
     dict, include=monitors the monitor list; events=N adds
-    recent events (default 0). Success implies health."""
+    recent events (default 0). Success implies health.
+    probe=true with since=<snapshot_id> is the L0 unchanged
+    check: when nothing decision-relevant changed the response is
+    just {unchanged:true, version, snapshot_id, control} (~250B)
+    instead of the full snapshot; any change returns full."""
     return _build_snapshot(
         request, events=events, screenshot=screenshot, include=include,
         elements_depth=elements_depth, elements_max=elements_max,
         detail=detail, quality=quality, max_width=max_width,
-        since=since, filters=None)
+        since=since, filters=None, probe=probe)
+
+
+_VOLATILE_KEYS = frozenset((
+    "age_seconds", "held_seconds", "idle_seconds", "elapsed_seconds",
+    "cooldown_remaining_seconds", "expires_in_seconds",
+    "last_activity_age_seconds"))
+
+
+def _strip_volatile(value):
+    if isinstance(value, dict):
+        return {k: _strip_volatile(v) for k, v in value.items()
+                if k not in _VOLATILE_KEYS}
+    if isinstance(value, list):
+        return [_strip_volatile(v) for v in value]
+    return value
+
+
+def _core_digest(out: dict) -> str:
+    """Decision-relevant desktop state for the L0 unchanged probe.
+    Excludes volatile clocks (ages/held/idle seconds), CPU/system
+    noise and event tails; includes epoch/lease/foreground/cursor/
+    running task set/latest event so any actionable change misses."""
+    control = out.get("control") or {}
+    progress = out.get("progress") or {}
+    running = sorted((t.get("task_id"), t.get("status"))
+                     for t in progress.get("running") or [])
+    core = _strip_volatile({
+        "control": control,
+        "foreground_window": out.get("foreground_window"),
+        "cursor": out.get("cursor"),
+        "window_count": out.get("window_count"),
+        "desktop_state": out.get("desktop_state"),
+        "gui_lease": out.get("gui_lease"),
+        "activity": out.get("activity"),
+        "running": running,
+        "latest_event": (out.get("events") or {}).get("latest_id"),
+    })
+    raw = json.dumps(core, ensure_ascii=False, sort_keys=True,
+                     default=str, separators=(",", ":"))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _unchanged_response(since: str, snap_id: str, out: dict,
+                        digest: str, agent_id, state_mod,
+                        elements_total: int | None = None) -> dict:
+    state_mod.remember_probe(snap_id, digest, agent_id=agent_id)
+    full_control = out.get("control") or {}
+    control = {k: full_control[k] for k in
+               ("ok", "state", "epoch", "locked",
+                "takeover_pause_enabled") if k in full_control}
+    env: dict = {
+        "snapshot_id": snap_id,
+        "base_snapshot_id": since,
+        "diff_mode": "unchanged",
+        "elements": [],
+    }
+    if elements_total is not None:
+        env["elements_total"] = elements_total
+    return {
+        "ok": True,
+        "version": __version__,
+        "unchanged": True,
+        "snapshot_id": snap_id,
+        "control": control,
+        "state_envelope": env,
+    }
 
 
 def _build_snapshot(request: Request, *,
@@ -301,7 +373,9 @@ def _build_snapshot(request: Request, *,
                     quality: int | None = None,
                     max_width: int | None = None,
                     since: str | None = None,
-                    filters: dict | None = None) -> dict:
+                    filters: dict | None = None,
+                    probe: bool = False) -> dict:
+    from . import state as state_mod
     wanted = _parse_include(include, screenshot)
     # detail=1/full = full windows (detail=low|standard|high is
     # the screenshot tier and does not widen the snapshot).
@@ -349,7 +423,17 @@ def _build_snapshot(request: Request, *,
     }
     if "monitors" in wanted:
         out["monitors"] = _monitors()
-    from . import state as state_mod
+    agent_id = identity.agent_id if identity else None
+    digest = _core_digest(out)
+    prev_digest = state_mod.probe_digest(
+        since, agent_id=agent_id) if (probe and since) else None
+    if prev_digest is not None and prev_digest == digest \
+            and "elements" not in wanted and "screenshot" not in wanted:
+        # L0 probe: nothing decision-relevant changed since the
+        # baseline; skip element walks / heavy fields entirely.
+        return _unchanged_response(
+            since, state_mod.new_snapshot_id(), out, digest,
+            agent_id, state_mod)
     snap_id = state_mod.new_snapshot_id()
     elements_payload = None
     if "elements" in wanted:
@@ -409,6 +493,18 @@ def _build_snapshot(request: Request, *,
         "reset": bool(since) and mode in ("full", "filtered"),
         "removed_keys": removed,
         "elements_total": len(full_elements)})
+    if probe and since and prev_digest is not None \
+            and prev_digest == digest and not filtered \
+            and mode == "delta" and not env_elements and not removed:
+        # L0 probe on an observe call with an element baseline:
+        # desktop core and element tree are both unchanged.
+        state_mod.record_observe(
+            agent_id, mode, returned=0, total=len(full_elements),
+            payload_bytes=0, screenshot="screenshot" in wanted,
+            reset=False)
+        return _unchanged_response(
+            since, snap_id, out, digest, agent_id, state_mod,
+            elements_total=len(full_elements))
     out["state_envelope"] = state_mod.envelope(
         snapshot_id=snap_id,
         window=state_mod.slim_window(env_window),
@@ -421,6 +517,8 @@ def _build_snapshot(request: Request, *,
     # those already sit at top level; repeating them in the
     # envelope only burned tokens.
     out["snapshot_id"] = snap_id
+    if not filtered:
+        state_mod.remember_probe(snap_id, digest, agent_id=agent_id)
     if "elements" in wanted:
         state_mod.record_observe(
             identity.agent_id if identity else None, mode,
@@ -448,14 +546,21 @@ def observe(request: Request,
             role: str | None = Query(default=None),
             name_contains: str | None = Query(default=None),
             visible: bool | None = Query(default=None),
-            enabled: bool | None = Query(default=None)):
+            enabled: bool | None = Query(default=None),
+            probe: bool = Query(default=False),
+            brief: bool = Query(default=False)):
     """Unified one-call observe (0.10.44): state envelope +
     windows/focus/control/lease/activity +
     foreground elements with element_refs. Screenshot NOT
     default: screenshot_tier=low|standard|high on demand.
     Optional semantic filters (role/name_contains/visible/enabled)
     return matching candidates only; filtered observations never
-    become a since baseline."""
+    become a since baseline. probe=true with since=<baseline> is
+    the L0 unchanged check: if the desktop core digest and the
+    element delta are both empty, returns the ~250B unchanged
+    response instead of the full envelope. brief=true stores the
+    full payload server-side (10 min) and returns only a summary
+    + result_id; fetch it with GET /results/{result_id} when needed."""
     tier = (screenshot_tier or "none").strip().lower()
     if tier not in ("none", "low", "standard", "high"):
         raise HTTPException(
@@ -465,11 +570,44 @@ def observe(request: Request,
     parts.add("elements")
     if tier != "none":
         parts.add("screenshot")
-    return _build_snapshot(
+    out = _build_snapshot(
         request, events=0, screenshot=False,
         include=",".join(sorted(parts)),
         elements_depth=elements_depth, elements_max=elements_max,
         detail=None if tier == "none" else tier,
         quality=quality, max_width=max_width, since=since,
         filters={"role": role, "name_contains": name_contains,
-                 "visible": visible, "enabled": enabled})
+                 "visible": visible, "enabled": enabled},
+        probe=probe)
+    if not brief:
+        return out
+    return _brief_observe(request, out)
+
+
+def _brief_observe(request: Request, out: dict) -> dict:
+    """Store the full observe payload server-side and return a
+    compact summary + result_id (tool-result lifecycle)."""
+    from .results import put_result
+    ident = identity_from_request(request)
+    stored = put_result("observe", out,
+                        agent_id=ident.agent_id if ident else None)
+    env = out.get("state_envelope") or {}
+    summary_env = {k: env[k] for k in
+                   ("snapshot_id", "base_snapshot_id", "diff_mode",
+                    "elements_total", "matched") if k in env}
+    summary_env["elements_count"] = len(env.get("elements") or [])
+    return {
+        "ok": True,
+        "version": out.get("version", __version__),
+        "brief": True,
+        "result_id": stored["result_id"],
+        "result_bytes": stored["bytes"],
+        "result_type": "application/json",
+        "snapshot_id": out.get("snapshot_id"),
+        "unchanged": bool(out.get("unchanged")),
+        "state_envelope": summary_env,
+        "foreground_window": out.get("foreground_window"),
+        "control": out.get("control"),
+        "desktop_state": out.get("desktop_state"),
+        "recovery": f"full payload: GET /results/{stored['result_id']}",
+    }

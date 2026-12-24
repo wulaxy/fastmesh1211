@@ -1,7 +1,8 @@
-"""P0 results/idempotency/reconciliation. Admission semantics
+"""P0 results/idempotency and admission. Admission semantics
 changed in 0.10.38 (ceremony reduction): identity+capability
 admission, Operation auto-created, Task optional, wrong task_id
-rejected never downgraded; strict/audit config is legacy."""
+rejected never downgraded; strict/audit config is legacy.
+Unknown/unconfirmed results stay ordinary log entries."""
 import sys
 
 import pytest
@@ -54,7 +55,8 @@ def test_taskless_write_admitted_and_wrong_task_rejected(
     # 0.10.39 slim result; full dimensions via detail/operation.
     assert body["result"]["status"] == "done"
     assert body["result"]["verification_category"] == "success"
-    assert body["result"]["needs_reconciliation"] is False
+    assert set(body["result"]) == {
+        "status", "verification_category", "operation_id"}
     op = client.get(f"/protocol/operations/{body['operation_id']}",
                     headers=H).json()["operation"]
     assert op["task_id"] is None and op["status"] == "done"
@@ -104,7 +106,6 @@ def test_exec_nonzero_is_failed_four_dimensions():
     assert body["result"] == {
         "status": "failed",
         "verification_category": "failed",
-        "needs_reconciliation": False,
         "operation_id": body["operation_id"]}
     task = client.get(f"/protocol/tasks/{tid}",
                       headers=H).json()["task"]
@@ -168,36 +169,32 @@ def test_click_type_idempotency_registry(monkeypatch):
     assert calls["type"] == 1
 
 
-def test_reconciliation_blocks_completion():
-    tid = _register("待核对")
+def test_unconfirmed_result_is_plain_log_and_does_not_block():
+    tid = _register("未确认即普通日志")
     ex = store.record_execution(
         tid, kind="gui", summary="click submit", outcome="done",
         evidence={"effect_status": "not_confirmed"})
-    assert ex["reconciliation"]["state"] == "needed"
-    assert ex["result"]["task"] == "needs_reconciliation"
+    assert "reconciliation" not in ex
+    assert ex["status"] == "done"
+    assert ex["verification_category"] == "unknown"
+    assert ex["result"]["task"] == "active"
+    assert store.derived_activity()["state"] != "needs_reconciliation"
+    assert not any(c.get("kind") == "reconciliation"
+                   for c in store.bubble_candidates())
     r = client.post(f"/protocol/tasks/{tid}/complete", headers=H)
-    assert r.status_code == 409
-    assert r.json()["detail"]["code"] == "RECONCILIATION_REQUIRED"
-    # Bubble phrase precedence.
-    from fastmesh1211.activity import ActivityManager
-    assert ActivityManager().display().label == "待核对"
-    r = client.post(f"/protocol/operations/{ex['id']}/reconcile",
-                    json={"action": "confirm",
-                          "note": "checked UI, submitted"},
-                    headers=H)
     assert r.status_code == 200
-    r = client.post(f"/protocol/tasks/{tid}/complete", headers=H)
     assert r.json()["task"]["status"] == "completed"
 
 
-def test_violated_and_unknown_need_reconciliation():
-    tid = _register("待核对2")
+def test_violated_and_unknown_stay_plain_logs():
+    tid = _register("已确认不符与未知")
     for effect in ("violated", "unknown"):
         ex = store.record_execution(
             tid, kind="gui", summary="x", outcome="done",
             evidence={"effect_status": effect})
-        assert ex["reconciliation"]["state"] == "needed"
-        store.reconcile_operation(ex["id"], "void")
-    task = store.get_task(tid)
-    assert task["pending_reconciliation"] == 0
+        assert "reconciliation" not in ex
+        assert ex["verification_category"] == "unknown"
+        assert "pending_reconciliation" not in \
+            store.get_task(tid)
     store.update_task(tid, status="completed")
+    assert store.get_task(tid)["status"] == "completed"

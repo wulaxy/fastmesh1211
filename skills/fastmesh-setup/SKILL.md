@@ -5,31 +5,37 @@ description: Install, connect, update or troubleshoot FastMesh access to the own
 
 # FastMesh1211
 
-Operate the owner's Windows PC over a private overlay network.
-Config is env only: `FASTMESH1211_URL`, `FASTMESH1211_AGENT_ID`.
-No credential exists: join the overlay, `POST /device/register`
-with your device name + agent id, owner approves in the panel,
-then connect as that agent. Pending = register/status only
-(`GET /device/status`); rejected = stop, ask owner, never
-re-register in a loop, never claim another id. Id/binding
-mismatch or ungranted capability = 403: check config, then ask
-owner; never bypass. Verify identity with `GET /agents/me`.
+Operate the owner's Windows PC over a private overlay.
+Env only: `FASTMESH1211_URL`, `FASTMESH1211_AGENT_ID`; no credential.
+Register: `POST /device/register` (device name + agent id) → owner
+approves; pending `GET /device/status`; rejected: stop, ask owner,
+no retry-loop/id reuse. 403: check config, ask
+owner, never bypass. Verify `GET /agents/me`. Start with one `snapshot`
+(implies health; no health+snapshot chain). Events: `wait_event` / `GET /events/wait`
+(since=last id), never poll `/events`.
 
-Start with `GET /snapshot` (implies health; never chain a
-health check first). One keep-alive connection; unreachable =
-check overlay, no tight-loop retry, ask owner to wake service.
+CLI (bundled, full path; no PATH assumption)
+`cli.py`+`client.py` ship stdlib-only; call `cli.py` by absolute path:
+ python "<kit-dir>/FastMesh-AgentKit-GUI/cli.py" snapshot --json
+ python "<kit-dir>/.../cli.py" observe ["keyword"] [--json]
+ python "<kit-dir>/.../cli.py" act-sequence steps.json [--json]
+Default compact; `--json` one-line JSON; `--raw` full.
+`snapshot --detail` adds capabilities/system/exchange. `observe` no
+keyword = delta via per-agent+session state file (`FASTMESH1211_SESSION`,
+default main; `--no-state` disables; reset updates state); keyword =
+matched/total + ≤20 candidates (ref/name/role/enabled/rect), no
+screenshot. `act`/`act-sequence` read JSON file or stdin (`-`),
+auto-add request_id, return only executed/effect/epoch/new
+snapshot_id (`--delta` adds delta). Errors: one line code+recovery,
+exit non-zero; timeout/unknown: request_id (+task_id) + recovery,
+no retry.
 
-Writes auto-record an Operation; no registration ceremony.
-Small ops use `intent` L1/L2. Submit/pay/delete/send = L3:
-owner panel approval bound to exact params, no self-approve.
-Explicit Task only for subtask/long/owner-visible work; wrong
-task_id is rejected, never downgraded. Read the slim result:
-HTTP 200 is not success. Unknown outcome =
-needs_reconciliation: check reality, confirm/void, never
-blind-retry. Errors carry a recovery line: follow it.
-Ask before destructive actions; restore what you changed.
-Optional one-line `set_intent` names you on the owner's bubble.
-
-Work area: `exchange/<your agent id>/` on the PC, mirrored on
-your machine; shared work in `exchange/shared/` labelled for
-whom; never touch another agent's folder.
+Unreachable = check overlay, no tight retry, ask owner.
+Writes auto-record an Operation; small ops use `intent` L1/L2;
+submit/pay/delete/send = L3 owner approval bound to exact params.
+Task only for subtask/long/owner-visible; wrong id rejected, never
+downgraded. HTTP 200 != success; unknown result: observe actual
+UI/file, never blind-retry. Follow recovery; ask before destructive
+acts. Optional `set_intent`. Work area: `exchange/<your agent id>/`,
+shared files `exchange/shared/` labelled for whom; never touch
+another agent's folder.

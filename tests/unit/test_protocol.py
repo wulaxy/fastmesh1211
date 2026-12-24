@@ -1,4 +1,5 @@
 """0.10.29 batch1: Task/Execution/Evidence protocol + timeline."""
+import os
 import sys
 import time
 
@@ -65,11 +66,39 @@ def test_stale_and_restart_honesty(tmp_path):
                         outcome="running")
     s3 = ProtocolStore(data_dir=tmp_path, stale_seconds=9999)
     got = s3.get_task(t2["id"])
-    # Running-at-restart is unknown and needs reconciliation,
-    # which outranks stale.
-    assert got["status"] == "needs_reconciliation"
+    # Running-at-restart becomes unknown (ordinary log); the task
+    # is stale, never blocked or auto-completed.
+    assert got["status"] == "stale"
     assert got["executions"][-1]["outcome"] == "unknown"
-    assert got["pending_reconciliation"] == 1
+    assert "pending_reconciliation" not in got
+    assert "reconciliation" not in got["executions"][-1]
+
+
+def test_file_stamp_and_atomic_tmp_cross_process(tmp_path):
+    from fastmesh1211.core import atomic_tmp, file_stamp
+    path = tmp_path / "state.json"
+    path.write_text('{"a":1}', encoding="utf-8")
+    # Same second, same byte length, different content: nanosecond
+    # mtime still changes, so (mtime_ns, size) detects it.
+    fixed = float(int(time.time()))
+    os.utime(path, (fixed, fixed))
+    first = file_stamp(path)
+    path.write_text('{"a":2}', encoding="utf-8")
+    assert file_stamp(path) != first
+    assert atomic_tmp(path) != atomic_tmp(path)
+    assert "tmp" in atomic_tmp(path).name
+
+
+def test_protocol_reloads_same_second_external_write(tmp_path):
+    s1 = ProtocolStore(data_dir=tmp_path, restart_honesty=False)
+    s2 = ProtocolStore(data_dir=tmp_path, restart_honesty=False)
+    t1 = s1.create_task("一")
+    fixed = float(int(time.time()))
+    os.utime(tmp_path / "protocol.json", (fixed, fixed))
+    assert s2.get_task(t1["id"])["title"] == "一"
+    t2 = s1.create_task("二")
+    # Second-level mtime would miss this update; (ns, size) does not.
+    assert s2.get_task(t2["id"])["title"] == "二"
 
 
 def test_bubble_phrases():

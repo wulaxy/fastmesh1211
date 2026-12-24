@@ -1,15 +1,15 @@
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(0, 11, 22, 0), prodvers=(0, 11, 22, 0)),
+  ffi=FixedFileInfo(filevers=(0, 11, 31, 0), prodvers=(0, 11, 31, 0)),
   kids=[
     StringFileInfo([StringTable("080404B0", [
       StringStruct("CompanyName", "wulaxy"),
       StringStruct("FileDescription", "FastMesh"),
-      StringStruct("FileVersion", "0.11.26"),
+      StringStruct("FileVersion", "0.11.31"),
       StringStruct("InternalName", "FastMesh"),
       StringStruct("LegalCopyright", "MIT License"),
       StringStruct("OriginalFilename", "FastMesh.exe"),
       StringStruct("ProductName", "FastMesh"),
-      StringStruct("ProductVersion", "0.11.26"),
+      StringStruct("ProductVersion", "0.11.31"),
     ])]),
     VarFileInfo([VarStruct("Translation", [2052, 1200])]),
   ],

@@ -65,15 +65,15 @@ devices are allowlisted by the binding itself. Binding events
 are audited in the registry.
 **Task ownership.** A protocol task is owned by its creator's
 agent (`owner_agent_id` = `auth_principal`). Other agents may
-read it but cannot advance it: update/complete/cancel/reconcile,
+read it but cannot advance it: update/complete/cancel,
 writes carrying its id, mutating intents under it, and subtasks
 under it all reject **before execution** with
 `403 TASK_NOT_OWNED` (+ owner name, `do_not_retry`). Pre-0.10.34
-tasks belong to the `legacy` bucket: idle over 1 hour with no
-pending reconciliation, the system archives them as `cancelled`
+tasks belong to the `legacy` bucket: idle over 1 hour, the system
+archives them as `cancelled`
 (`archive_reason: stale_historical`, `closed_by: system`); the
-owner can close any task sooner from the panel timeline
-(pending reconciliation must be resolved first). `claimed_actor_id` remains
+owner can close any task sooner from the panel timeline.
+`claimed_actor_id` remains
 traceability only; naming a different registered agent sets
 `claimed_mismatch: true` and grants nothing.
 
@@ -194,155 +194,97 @@ at every exploratory step; no extra ceremony.
   Returns `{met, timed_out, waited_ms, window|element|events|control,
   state}`; timeout ≤120s.
 
-## Operation protocol (Operation / Task / Evidence) — 0.10.38, slim responses 0.10.39
+## Operation protocol & intent lanes（摘要）
 
-Ceremony reduction (design §15): **Operation automation, Task
-on-demand explicit, completion needs evidence.** No Session, no
-heartbeat: state shown is only what the host can prove.
+设计原则：受控写自动生成 Operation（执行前落盘，失败不执行）；Task
+可选（子任务/长目标/主人可见进度），不会自动创建；`X-FastMesh-Task` /
+`task_id` 校验严格（不存在 404 `TASK_NOT_FOUND`、他人 403
+`TASK_NOT_OWNED`、终态 409 `TASK_TERMINAL`），不降级；`X-FastMesh-Intent`
+可选。写响应带 `operation_id` 与精简 `result`；HTTP 200 只证明传输，
+`verification_category` ∈ success/failed/unknown/
+success_insufficient_verification/rejected；unknown 只留普通时间线日志，
+不排队、不阻塞任务，`request_id` 幂等保留。Operations 自动按 30 分钟
+空闲分组成 session（仅展示，不是 Task）。子任务用 `parent_task_id` +
+`claimed_actor_id`（自报，仅追溯）；子任务未收尾时父任务 complete 返回
+409 `CHILD_TASKS_OPEN`。
 
-**Admission.** Identity + detailed-settings capability. Every
-controlled write auto-creates a first-class **Operation** record
-(own id/status/reconciliation entry) persisted **before**
-execution — if recording fails the write is refused (500
-`OPERATION_RECORD_FAILED`), never executed unrecorded. A Task is
-**optional** (subtask / long goal / owner-visible progress /
-explicit completion condition) and is never auto-created; no
-temp tasks. `428` no longer means missing registration; the
-An explicit `X-FastMesh-Task` (or
-`task_id`) is validated and **never downgraded**: nonexistent →
-404 `TASK_NOT_FOUND`, another agent's → 403 `TASK_NOT_OWNED`,
-terminal → 409 `TASK_TERMINAL`. Optional `X-FastMesh-Intent`
-(percent-encoded statement, SDK `set_intent()`) shows on the
-bubble; absent = no penalty, never affects admission.
+- `GET /protocol/operations?limit=&agent_id=&status=&session_id=` ·
+  `GET /protocol/operations/{id}` · `GET /protocol/activity`
+- `GET /protocol/sessions?limit=`（默认摘要，`detail=1` 含 operation_ids）
+- `POST /protocol/tasks` `{title, requires_gui?, parent_task_id?,
+  claimed_actor_id?, note?}` · `GET /protocol/tasks?limit=` ·
+  `GET /protocol/tasks/{id}` · `POST /protocol/tasks/{task_id}/update` ·
+  `POST /protocol/tasks/{task_id}/complete` ·
+  `POST /protocol/tasks/{task_id}/cancel` · `GET /protocol/tree?limit=`
+- `GET /timeline?limit=20`（默认瘦身行；`detail=1` 全量） ·
+  `GET /protocol/stats`（默认摘要；`detail=1` 含 per_task/instances）
+- `POST /protocol/usage`（宿主自报 token 账本，仅统计，不参与授权）
 
-**Results.** Write responses carry `operation_id` (+
-`execution_id`, same id), `protocol_task_id` (null when
-taskless), and slim `result: {status,
-verification_category, needs_reconciliation, operation_id}`
-(0.10.39). Full dimensions `{transport, execution,
-verification, verification_category, goal, task, operation}`
-+ evidence stay in the Operation record and return inline
-with `?detail=1` or header `X-FastMesh-Detail: full`. HTTP 200 only
-proves transport; nonzero exec exit is `execution: "failed"`.
-Verification splits **operation success** from **goal success**
-(`goal: "not_assessed"` until an explicit Task completion):
-category is `success` / `failed` / `unknown` /
-`success_insufficient_verification` / `rejected`. Server default
-verify templates run without agent declaration (file hash/size
-readback, exec exit code, process gone, clipboard hash readback,
-focus/launch state); a click with no semantic postcondition is
-insufficient-verification — honest, not a confirmation, and not
-reconciliation.
+Intent lanes：按语义分 L1/L2/L3，分类在服务端；L1 小可逆
+（`open_app_and_wait`/`focus_window`/`wait_for`/`observe_readonly`），L2
+常规写（`fill_form` 不提交/`copy_reply`/`activate_element`），L3 高风险
+（submit/pay/delete/send 等）升级主人面板确认，绑定精确参数哈希，单次
+有效；无 HTTP 批准路由；任何车道都不需要 Task，未知 intent 默认拒绝。
+详细契约见 [API-details.md](API-details.md)。
 
-**Reconciliation (Operation layer).** `unknown` category
-(not_confirmed/violated/unknown effect, unknown/interrupted
-execution, running-at-restart) enters `needs_reconciliation` on
-the Operation and blocks **replay of that operation only**
-(identical fingerprint → 409 `RECONCILIATION_REQUIRED` with the
-pending operation id; same-`request_id` replay on dedupe routes
-returns the original outcome without re-executing). Other work
-proceeds. Resolve via `POST /protocol/operations/{id}/reconcile
-{action: confirm|void}` after checking reality. A linked Task
-cannot complete until its pending operations resolve. Idle only
-marks `stale` — nothing is ever auto-completed.
+- `GET /intent/capabilities`（按需查询，不在默认流程）
+- `POST /intent` `{intent, params, confirmation_id?, intent_text?}`
+- `POST /intent/confirmations` · `GET /intent/confirmations/{id}`
 
-**Activity & sessions (display only).** Bubble/panel show agent
-name + derived activity （正在执行/最近执行/等待核对/状态陈旧/
-最近操作失败） + optional intent. Operations auto-group into
-sessions (same agent+instance, 30 min idle gap) for timeline
-display/search — explicitly **not Tasks**, no lifecycle or
-authorization semantics.
+## Observe / Act / Act Sequence（0.11.30 当前口径）
 
-- `GET /protocol/operations?limit=&agent_id=&status=&session_id=`
-- `GET /protocol/operations/{id}`
-- `POST /protocol/operations/{id}/reconcile` `{action, note?}`
-- `GET /protocol/activity` → derived activity (current + per agent)
-- `GET /protocol/sessions?limit=` → auto-grouped sessions
-- `POST /protocol/tasks` `{title, requires_gui?}`
-  → explicit Task (optional)
-- `GET /protocol/tasks?limit=` / `GET /protocol/tasks/{id}`
-- `POST /protocol/tasks/{task_id}/update` `{status?, title?}`
-- `POST /protocol/tasks/{task_id}/complete` (409 if children
-  open or reconciliation pending)
-- `POST /protocol/tasks/{task_id}/cancel`
-- `GET /timeline?limit=20` → slim summary rows (id, agent/
-  display, kind/title, status, verification_category,
-  `needs_reconciliation` only when true, timestamps, task/
-  intent when present) + session summaries (no
-  operation_ids) + activity + stats totals; `detail=1` =
-  full old payload (executions + operations with evidence,
-  sessions with operation_ids, full stats). Panel reads the
-  store directly, always full.
-- `GET /protocol/tree?limit=` → task tree (nested children)
-- `GET /protocol/stats` → trusted server-derived counts,
-  slim totals + compact per-agent by default; `detail=1`
-  adds per_task/instances (no self-reported metrics/scoring).
-  `GET /protocol/sessions` likewise summary rows by default,
-  `detail=1` adds operation_ids.
+- `GET /observe?screenshot_tier=none|low|standard|high`：统一观察，回
+  `state_envelope{snapshot_id,state_version,window,elements,status}` +
+  元素 `element_ref`；截图默认不带。`/snapshot` 同样带 envelope。
+- 语义过滤（可选，无过滤行为不变）：`role`/`name_contains`/`visible`/
+  `enabled`，只回候选（带 `element_ref`）与 `matched`/`elements_total`；
+  过滤结果不写差量基线。
+- 差量：`?since=<snapshot_id>` 仅在基线连续时 `diff_mode=delta`
+  （elements=upserts + `removed_keys`），否则全量 `reset=true`；SDK/MCP
+  `observe()` 自动带基线，`since=""` 强制全量。
+- 元素载荷瘦身：省略空值与默认值（enabled=true/offscreen=false/
+  has_keyboard_focus=false/depth=0 读不到即按此理解）；长文本截 80 字符并
+  附 `name_len`/`value_len`；`element_ref` 注册身份保留全文；`after`
+  谓词白名单 visible/focused/text_contains，配合 `wait_ms` 本地等待；
+  ref 过期 409 `STALE_ELEMENT`，不自动刷新。
+- **L0 unchanged 探测（0.11.30）**：`GET /snapshot?probe=1&since=<id>`
+  或 `GET /observe?probe=1&since=<id>`（SDK `snapshot(probe=True)` /
+  `observe(probe=True)` 自动续用上次基线）。当桌面核心状态
+  （前台窗口/光标/control epoch/租约/活动/运行任务/最新事件 id）与元素树
+  均未变化时，只回约 250B：
+  `{ok, version, unchanged:true, snapshot_id, control:{state,epoch,...},
+  state_envelope:{snapshot_id, base_snapshot_id, diff_mode:"unchanged",
+  elements:[]}}`；任何变化、基线过期或身份不符回完整响应/差量。
+  返回的新 `snapshot_id` 可继续作为下一次 probe 基线。
+- **工具结果生命周期（0.11.30）**：`GET /observe?brief=1` 与
+  `POST /screenshot?brief=1` 把完整 JSON/图片存服务端（TTL 10 分钟、
+  仅创建者 Agent 可读、最多 128 条/48MB），响应只回紧凑摘要 +
+  `result_id`（含 `result_bytes`/`result_type`/`recovery`）；需要
+  细节时 `GET /results/{result_id}` 取回（JSON 原样或图片字节）。
+  SDK `observe(brief=True)` / `screenshot(brief=True)` / `result(id)`，
+  MCP `result_get(result_id)`。brief 结果不推进客户端元素基线。
+- `POST /act {action:click|type|key|element_click|element_focus,...}`：
+  回 `executed`/`effect` + envelope；带 `since` 时附动作后元素差量（不
+  带 `since` 不走查）。element_click/focus 可按
+  name/automation_id/control_type 直达：唯一匹配执行，多匹配 409
+  `AMBIGUOUS_TARGET` 回候选。
+- `POST /act/sequence {steps, depends_on_ui, request_id, since}`：一趟
+  执行的受限复合序列（≤20 步，总等待预算 30s，无循环/分支/任意表达式）。
+  步骤可为：
+  - 动作步 `click|type|key|element_click|element_focus`（`element_click`
+    选择器即 find+click；`after`+`wait_ms` 守卫，`depends_on_ui` 要求
+    前一步有 `after` 守卫）；
+  - `wait` 步 `{action:"wait", condition:{...}, timeout?}`，condition
+    同 `POST /wait`（window_exists/window_gone/window_title/
+    element_exists/event/control_state），默认 10s、上限 30s，超时停在该步
+    返回 `code=WAIT_TIMEOUT` + `stopped_at`；
+  - `verify` 步 `{action:"verify", after:{...}, wait_ms?}`，对 after
+    谓词本地等待（`wait_ms` 毫秒，0=检查一次），未确认停在该步返回
+    `code=VERIFY_NOT_CONFIRMED`。
+  每步重新校验能力/租约/fencing 并记 Operation；失败即停并回
+  `completed`/`stopped_at`/`reason`/`results`；`request_id` 去重，
+  整条永不重放；`since` 仅在序列结束后回一次差量 envelope。
 
-**Subagent label.** Operations under a child task
-(`parent_task_id` or `claimed_actor_id` present) carry
-`is_subagent: true` + `actor_label: "子代理操作中"` in derived
-activity and timeline rows; the bubble, panel overview and
-timeline show 子代理操作中 next to the agent name. Main-agent
-operations carry no label. Display only, never authorization.
-
-**Subtasks.** `POST /protocol/tasks` accepts
-`parent_task_id`, `claimed_actor_id`, `note`.
-`claimed_actor_id` is self-report traceability only;
-`auth_principal` is the bound agent. Parent completion → 409
-`CHILD_TASKS_OPEN` while any child is non-terminal. GUI lease binds
-actor+instance (task is an optional association; finishing a
-task releases nothing; explicit Task grants no renewal
-privilege). 409 `GUI_BUSY` carries holder agent/instance/task
-title/last activity, `do_not_retry` — wait, re-observe via
-`/snapshot`, never retry-loop; after losing the lease re-observe
-and re-locate, never reuse old coordinates. 423
-`USER_TAKEOVER` is the owner, different from 409.
-
-**SDK.** Writes need no ceremony: just call them; optional
-`client.set_intent("...")`, per-call `intent_text=`.
-`client.task_scope(title)` / `client.subtask(...)` remain for
-explicit Tasks (complete only on clean exit, never fake-complete
-on crash). `client.operations()/derived_activity()/sessions()/
-reconcile(operation_id, action)` read/resolve the above. MCP
-core no longer includes `protocol_task` (advanced group).
-
-(`/tasks/{id}` remains the exec-job route; protocol tasks live
-under `/protocol/` to avoid the clash.)
-
-## Intent lanes (0.10.32, lanes de-ceremonied 0.10.38)
-
-Semantic capabilities with server-side risk lanes — state the
-intent, the PC does the deterministic local work. Classification
-is server-side; the agent cannot downgrade itself, unknown
-intents are denied by default. **No lane needs a Task**; every
-call auto-creates its Operation before execution. Lanes classify
-risk/verification only.
-
-- **L1** small reversible intents: `open_app_and_wait`,
-  `focus_window`, `wait_for`, `observe_readonly` — auto-verify
-  evidence + structured diff. Generic click/type are **never**
-  L1 — a click's meaning depends on context.
-- **L2** normal writes: `fill_form` (values read back verified,
-  ambiguity stops before any write, **never submits**),
-  `copy_reply` (clipboard sequence guard), `activate_element`.
-- **L3** high-risk semantics (submit/pay/delete/send) escalate:
-  owner confirmation bound to exact params hash + agent (+ task
-  when one was bound), expiring, single-use, **panel approval
-  only** (no HTTP approve route). `POST /intent/confirmations
-  {intent, params}` needs no Task; wrong explicit task_id → 404.
-
-- `GET /intent/capabilities` → registry (on demand only;
-  snapshot compact capabilities already list lanes — not in
-  the default flow)
-- `POST /intent` `{intent, params, confirmation_id?,
-  intent_text?}` → `{lane, operation, operation_id, result,
-  evidence, result_dimensions, protocol_task_id}`
-- `POST /intent/confirmations` / `GET /intent/confirmations/{id}`
-
-Prefer intent lanes for small ops; fall back to generic ops
-when no capability fits — neither needs registration.
 
 ## Command execution
 
@@ -359,7 +301,12 @@ when no capability fits — neither needs registration.
 - `GET /protocol/stats` also carries `observe_stats`:
   per-agent observe counts by mode (full/delta/filtered/reset),
   elements returned/total, element payload bytes, screenshots,
-  delta hit rate — the server-side token ledger.
+  delta hit rate — the server-side token ledger; and `usage_stats`:
+  host-reported model usage + wait_events vs poll_events counters.
+- `POST /protocol/usage` → host reports `{input_tokens,
+  cached_tokens, output_tokens, task_id, model}` (non-negative ints,
+  self-reported for the ledger only, never used for auth/scoring).
+  Aggregated in `usage_stats.per_task` for acceptance baselines.
 - `GET /progress` → `{running[], running_count, recent_finished[]}`:
   long-exec progress in one call (elapsed, last-activity age,
   running output tail, `stuck_suspected` after 60s silence;
@@ -519,10 +466,10 @@ sanitized task/intent label (e.g. `Muse · 子代理·面板优化`); elapsed
 time sits astride a break in the top border line and the current
 operation astride a symmetric break in the bottom line; hidden when idle. Paths, URLs, percentages
 and secret-looking values never enter the bubble. Priority:
-controlling desktop > waiting owner/L3 > anomaly/reconciliation
+controlling desktop > waiting owner/L3 > anomaly
 > subagent > normal > stale. Two independent colour channels: the
 left dot is task status (green running, blue waiting, red
-blocked/failed/needs-reconciliation, gray stale); the border and
+blocked/failed, gray stale); the border and
 background tint are app status (blue normal, green
 recovered/available, red paused/error/takeover-locked). A blue halo breathes around the bubble only during
 mouse/keyboard takeover (steady amber while the user has taken
@@ -673,8 +620,35 @@ fastmesh1211-client upload big.zip 'D:\\tmp\\big.zip'   # resumable
 fastmesh1211-client download 'D:\\tmp\\big.zip' big.zip  # resumable
 ```
 
-Agent identity: `--agent-id` > `FASTMESH1211_AGENT_ID`. No
-credential options exist; the device must be owner-bound.
+Compact connector-style commands (default compact text; `--json`
+one-line shaped JSON; `--raw` full server JSON). In an AgentKit
+run the bundled `cli.py` by its full path; never assume PATH:
+
+```bash
+python "<kit-dir>/cli.py" snapshot [--detail] [--json|--raw]
+python "<kit-dir>/cli.py" observe [keyword] [--no-state] [--json|--raw]
+python "<kit-dir>/cli.py" act payload.json [--delta] [--no-state] [--json|--raw]
+python "<kit-dir>/cli.py" act-sequence steps.json [--delta] [--no-state] [--json|--raw]
+```
+
+- `snapshot`: version, foreground window title/process, epoch, lease
+  holder, activity, window_count; `--detail` adds capabilities/system/
+  exchange; one request, no health chain.
+- `observe [keyword]`: keyword = semantic filter (`name_contains`) →
+  matched/total + up to 20 candidates ref/name/role/enabled/rect;
+  no keyword = delta using a per-agent+session state file
+  (`FASTMESH1211_SESSION`, default `main`; atomic write; baseline reset
+  updates itself; `--no-state` disables), screenshot off.
+- `act` / `act-sequence`: JSON from file or stdin (`-`), auto request_id,
+  output executed/effect/epoch/new snapshot_id only; `--delta` adds the
+  element delta.
+- Errors: one line `{"code","recovery"}` on stderr, non-zero exit;
+  timeout/unknown returns request_id (+task_id) and recovery, no
+  automatic retry.
+
+Agent identity: env `FASTMESH1211_URL` + `FASTMESH1211_AGENT_ID`
+(legacy commands also accept `--agent-id`). No credential options
+exist; the device must be owner-bound.
 
 ## Effect verification
 
@@ -690,65 +664,3 @@ timeline. Kinds: `window_exists`, `window_gone`, `window_title`,
 (`not_requested`); server default templates verify launch (window
 appears), type (control value contains text), toggle element click
 (property changes) and text-write (hash).
-
-## 0.10.44 效率第一批
-
-- `GET /observe?screenshot_tier=none|low|standard|high`：统一观察，
-  返回 `state_envelope{snapshot_id,state_version,window,elements,status}`
-  + 元素 `element_ref`；截图默认不带。`/snapshot` 同样带 envelope。
-- `GET /observe` 语义过滤（可选，无过滤时行为不变）：
-  `role`（按 control_type，大小写不敏感，容忍尾缀 `Control`）、
-  `name_contains`（name 子串，大小写不敏感，匹配截断前全文）、
-  `visible=true|false`（true=未 offscreen 且 rect 宽高>0；false=其余）、
-  `enabled=true|false`。有任一过滤时 `state_envelope.elements`
-  只回候选（带 `element_ref`，可直接 act），不再回整棵树；
-  envelope 带 `matched`（候选数）与 `elements_total`（过滤前总数）。
-  过滤优先于 `since`：带 `since` 也回 `diff_mode=filtered`、
-  `reset=true`，且过滤观察不写差量基线（后续 `since` 仍可命中
-  之前的全量基线）。
-- 元素载荷瘦身（observe/snapshot 一致）：省略空值
-  `automation_id=""`/`value` 空/`rect=null`，省略默认值
-  `enabled=true`/`offscreen=false`/`has_keyboard_focus=false`/
-  `depth=0`——**客户端读不到该字段即按此默认值理解**，非默认值
-  照常返回。`name`/`value` 超过 80 字符时只回前 80 字符并附
-  `name_len`/`value_len` 全长；`element_ref` 注册身份仍存全文，
-  act by ref 仍能命中长名元素。envelope.window 只保留
-  `hwnd/title/process/pid`（完整窗口记录在顶层
-  `foreground_window`），顶层 `elements` 元数据不再重复 window。
-- `POST /act {action:click|type|key|element_click|element_focus,...}`：
-  返回 `executed`/`effect` + 同一 envelope。带 `since=<观察基线>`
-  时 envelope 带动作后元素差量（diff_mode/removed_keys/
-  elements_total/新 snapshot_id，基线推进；走查失败降级
-  diff_mode=unavailable 不影响已执行动作）；不带 since 不走查。
-  SDK/MCP 自动带基线，`since=""` 退出。element_click/focus 可用
-  name/automation_id/control_type selector 直达：唯一匹配执行、
-  多匹配 409 `AMBIGUOUS_TARGET` 回候选，目标明确可跳过 observe。
-  `after={kind:visible|focused|text_contains,...}` 白名单谓词 +
-  `wait_ms` 本地等待（text_contains 须限定范围）。
-- `element_ref` 绑定一次观察+窗口+epoch，过期 409 `STALE_ELEMENT`，
-  不自动刷新、不用旧坐标；SDK 透明传 epoch。
-- 截图 `detail=low` 640/q50；`roi=x,y,w,h&roi_pad=24` 区域裁剪。
-- SDK/MCP `observe()` 默认自动带上次基线 `since`（差量默认开）；
-  `since=""` 强制全量（基线已不在上下文时用），语义过滤观察
-  不覆盖基线。
-- `GET /observe?since=<snapshot_id>`：元素差量。基线连续
-  （同 Agent、同窗口 hwnd+pid、同 depth/max、双方未截断）
-  才回 `diff_mode=delta`（envelope.elements=upserts、
-  removed_keys、base_snapshot_id）；否则全量+`reset=true`。
-  元素带 element_key，upserts+removed 合并基线=全量。
-- `POST /act/sequence {steps:[act...],depends_on_ui:[bool],
-  request_id,since}`：顶层 since 在序列结束后回一次差量
-  envelope（每步 since 忽略，不每步走查）；受限序列，≤20 步、总 wait_ms≤30s、无循环/
-  分支/任意表达式；depends_on_ui 步要求前步 after 守卫；
-  失败即停回 completed/stopped_at/reason/state；每步查
-  能力/租约/fencing 并记 Operation；request_id 去重，
-  整条永不重放，未知进待核对。
-- MCP 工具按模块裁剪：gui=observe/act/act_sequence/intent/
-  wait_for（所有人），shell=exec，fs=file。
-  `FASTMESH1211_MCP_TOOLS=gui|gui+shell|gui+fs|gui+shell+fs|
-  core|advanced|all`，默认 core（=gui+shell+fs，兼容）。
-  有官方工具+SSH 的 Agent 用 gui，只缺 shell 加 shell，
-  只缺文件加 fs；模块集绑定时由主人定，模型不自报。
-  裁剪只省 token，服务端能力校验不变。
-- 所有错误带 `code/retryable/reobserve_required/recovery`，
-  恢复建议不绕授权。

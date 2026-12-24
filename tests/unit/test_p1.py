@@ -59,8 +59,11 @@ def test_stats_server_derived(store):
     assert tot["screenshots"] == 1 and tot["failed"] == 1
     assert tot["unconfirmed"] == 1
     assert tot["rejected_unregistered"] == 1
-    assert tot["pending_reconciliation"] == 1
+    assert "pending_reconciliation" not in tot
+    assert all("pending_reconciliation" not in r
+               for r in st["per_agent"])
     row = [r for r in st["per_task"] if r["task_id"] == t["id"]][0]
+    assert "pending_reconciliation" not in row
     assert row["screenshots"] == 1
 
 

@@ -59,6 +59,40 @@ def test_manifest_version_aligned():
                                  "full"]
 
 
+def test_resolve_kit_alias_and_manifest_version_guard(tmp_path):
+    from fastmesh1211 import __version__
+    from fastmesh1211.agentkit_render import build_kit, resolve_kit
+    assert resolve_kit("official") == "gui"
+    assert resolve_kit("GUI") == "gui"
+    assert resolve_kit("nope") is None
+    out = build_kit("official", SOURCE, __version__,
+                    {"install.py": b"# x"}, tmp_path)
+    assert out.name == "FastMesh-AgentKit-GUI.zip"
+    manifest = json.loads(zipfile.ZipFile(out).read(
+        "FastMesh-AgentKit-GUI/manifest.json"))
+    assert manifest["version"] == __version__
+    with pytest.raises(ValueError, match="__version__"):
+        build_kit("full", SOURCE, "0.11.26", {}, tmp_path)
+
+
+def test_top_skill_is_router_and_start_here_quickstart(tmp_path):
+    from fastmesh1211 import __version__
+    from fastmesh1211.agentkit_render import build_kit
+    top = (ROOT / "skills/SKILL.md").read_text(encoding="utf-8")
+    assert len(top.encode()) < 1200
+    assert "fastmesh-setup" in top and "fastmesh-desktop" in top
+    assert "fastmesh-host-io" in top
+    assert "GET /events/wait" in top
+    out = build_kit("gui", SOURCE, __version__, {}, tmp_path)
+    with zipfile.ZipFile(out) as z:
+        start = z.read("FastMesh-AgentKit-GUI/START-HERE.md").decode()
+        skill = z.read("FastMesh-AgentKit-GUI/SKILL.md").decode()
+    assert "POST /device/register" in start
+    assert "GET /snapshot" in start and "observe" in start
+    assert "HTTP/MCP/SDK" in start
+    assert len(start.encode()) + len(skill.encode()) <= 4096
+
+
 def test_repo_skills_match_source():
     """skills/ is rendered, not hand-written: regenerate in
     memory and compare."""

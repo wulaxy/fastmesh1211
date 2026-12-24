@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from . import clipboard
-from .core import logger, settings
+from .core import atomic_tmp, file_stamp, logger, settings
 from .security import redact_body
 from .security import identity_from_request, require_auth
 
@@ -67,7 +67,7 @@ class VirtualClipboardStore:
 
     def _ensure_loaded(self) -> None:
         try:
-            mtime = self._path.stat().st_mtime
+            mtime = file_stamp(self._path)
         except Exception:
             mtime = None
         if self._loaded and mtime == self._mtime:
@@ -88,13 +88,13 @@ class VirtualClipboardStore:
     def _save_locked(self) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_suffix(".json.tmp")
+            tmp = atomic_tmp(self._path)
             tmp.write_text(json.dumps(
                 {"slots": self._slots}, ensure_ascii=False),
                 encoding="utf-8")
             tmp.replace(self._path)
             try:
-                self._mtime = self._path.stat().st_mtime
+                self._mtime = file_stamp(self._path)
             except Exception:
                 pass
         except Exception:

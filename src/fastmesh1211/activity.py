@@ -248,7 +248,7 @@ class DisplayState:
     # ``label`` stays the internal state phrase (panel/tests).
     # Two independent colour channels, never conflated:
     #   dot (task status): green running | blue waiting |
-    #     red blocked/failed/needs-reconciliation | gray stale
+    #     red blocked/failed | gray stale
     #   border+background (app status): blue normal |
     #     green recovered/available | red paused/error/locked
     agent: str = ""

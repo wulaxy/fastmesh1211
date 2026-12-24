@@ -36,7 +36,7 @@ from datetime import UTC, datetime
 from fastapi import HTTPException, Request
 
 from .agents import gui_lease
-from .core import logger, settings
+from .core import atomic_tmp, logger, settings
 
 GUI_QUEUE_WAIT = 60.0
 MAX_GUI_OPS = 500
@@ -232,7 +232,7 @@ class GuiOpRegistry:
     def _save_locked(self) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_suffix(".json.tmp")
+            tmp = atomic_tmp(self._path)
             tmp.write_text(json.dumps(self._ops, ensure_ascii=False),
                            encoding="utf-8")
             tmp.replace(self._path)

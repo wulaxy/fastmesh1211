@@ -278,3 +278,50 @@ def test_locked_wins_over_stale_epoch_and_423_has_epoch(fake_input):
     state = client.get("/gui/control-state", headers=AUTH).json()
     assert state["epoch"] == 1 and state["locked"] is True
     manager.finish(op, 423)
+
+
+def test_prune_evicts_task_disk_artifacts(tmp_path, monkeypatch):
+    from fastmesh1211 import tasks
+    from fastmesh1211.core import settings
+    monkeypatch.setattr(settings, "tasks_dir", tmp_path)
+    monkeypatch.setattr(tasks, "MAX_TASKS_IN_MEMORY", 1)
+    old_tasks, old_req = dict(tasks.TASKS), dict(tasks.REQUEST_INDEX)
+    tasks.TASKS.clear()
+    tasks.REQUEST_INDEX.clear()
+    try:
+        for i, tid in enumerate(("old1", "old2", "new3")):
+            t = tasks.TaskInfo(tid, "p", [], None, 1,
+                               request_id=f"r{i}")
+            t.status = "done"
+            t.created_at = i
+            tasks.TASKS[tid] = t
+            tasks.REQUEST_INDEX[f"r{i}"] = tid
+            for suffix in (".json", ".events.jsonl", ".stdout.txt",
+                           ".stderr.txt"):
+                (tmp_path / f"{tid}{suffix}").write_text("x",
+                                                         encoding="utf-8")
+        with tasks.TASKS_LOCK:
+            tasks._prune_tasks_locked()
+        assert set(tasks.TASKS) == {"new3"}
+        assert "r0" not in tasks.REQUEST_INDEX
+        assert not any(tmp_path.glob("old1*"))
+        assert not any(tmp_path.glob("old2*"))
+        assert (tmp_path / "new3.json").is_file()
+    finally:
+        tasks.TASKS.clear()
+        tasks.TASKS.update(old_tasks)
+        tasks.REQUEST_INDEX.clear()
+        tasks.REQUEST_INDEX.update(old_req)
+
+
+def test_task_event_log_byte_cap(tmp_path, monkeypatch):
+    from fastmesh1211 import tasks
+    from fastmesh1211.core import settings
+    monkeypatch.setattr(settings, "tasks_dir", tmp_path)
+    monkeypatch.setattr(tasks, "MAX_EVENT_BYTES_PER_TASK", 300)
+    t = tasks.TaskInfo("capped", "p", [], None, 1)
+    for i in range(30):
+        t.record_event("stdout", text=f"line-{i}-" + "x" * 20)
+    path = tmp_path / "capped.events.jsonl"
+    assert path.stat().st_size <= 300
+    assert t.events[-1]["text"].startswith("line-29")

@@ -134,18 +134,36 @@ def test_anomaly_and_stale_and_idle():
     from fastmesh1211.protocol import store
     now = time.time()
     with store._lock:
-        store._operations["op1"] = {
-            "id": "op1", "agent_id": "unit-test",
-            "status": "failed", "started_at": now - 65,
-            "finished_at": now - 60, "title": "执行命令",
-            "reconciliation": {"state": "needed"},
-        }
-        store._save_locked()
+        store._tasks.clear()
+        store._operations.clear()
+
+    def _seed_unknown(status, age):
+        with store._lock:
+            store._operations["op1"] = {
+                "id": "op1", "agent_id": "unit-test",
+                "status": status, "outcome": "unknown",
+                "started_at": now - age - 5,
+                "finished_at": now - age, "title": "执行命令",
+                "verification_category": "unknown",
+                "evidence": {"effect_status": "unknown"},
+            }
+            store._save_locked()
+    # Unknown/unconfirmed results leave no persistent bubble.
+    _seed_unknown("done", 60)
+    assert mgr.display().hidden
+    # Normal activity expiry: stale inside the session window,
+    # then gone.
+    _seed_unknown("done", 1900)
+    assert mgr.display().label == "状态过期"
+    _seed_unknown("done", 4000)
+    assert mgr.display().hidden
+    # Ordinary failure still shows for the normal window.
+    _seed_unknown("failed", 60)
     display = mgr.display()
-    assert display.label == "待核对" and display.dot == "red"
+    assert display.label == "操作失败" and display.dot == "red"
     assert display.task_status == "blocked"
     assert display.app_status == "normal"
-    assert display.operation == "待核对"
+    assert "核对" not in display.label
 
 
 def test_old_stale_task_hidden():

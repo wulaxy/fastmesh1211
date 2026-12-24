@@ -407,6 +407,63 @@ def observe_stats() -> dict:
     return {"totals": totals, "per_agent": rows}
 
 
+# ------------------------------------------------- host usage ledger
+# Host-reported model usage (final acceptance metric) + server-side
+# event-wait vs poll counters. Usage is self-reported by the host,
+# never used for authorization or scoring.
+_usage: dict[str, dict] = {}
+_usage_tasks: dict[str, dict] = {}
+_usage_events: dict[str, int] = {"wait_events": 0, "poll_events": 0}
+
+
+def record_usage(agent_id, *, input_tokens: int = 0,
+                 cached_tokens: int = 0, output_tokens: int = 0,
+                 task_id: str | None = None,
+                 model: str | None = None) -> None:
+    key = agent_id or "unknown"
+    with _lock:
+        row = _usage.setdefault(key, {
+            "agent_id": key, "reports": 0, "input_tokens": 0,
+            "cached_tokens": 0, "output_tokens": 0})
+        row["reports"] += 1
+        row["input_tokens"] += input_tokens
+        row["cached_tokens"] += cached_tokens
+        row["output_tokens"] += output_tokens
+        if task_id:
+            t = _usage_tasks.setdefault(task_id[:128], {
+                "task_id": task_id[:128], "agent_id": key,
+                "input_tokens": 0, "cached_tokens": 0,
+                "output_tokens": 0, "model": model})
+            t["input_tokens"] += input_tokens
+            t["cached_tokens"] += cached_tokens
+            t["output_tokens"] += output_tokens
+            if model:
+                t["model"] = model
+
+
+def record_event_query(kind: str) -> None:
+    """kind = 'wait_events' (/events/wait) or 'poll_events' (/events)."""
+    with _lock:
+        if kind in _usage_events:
+            _usage_events[kind] += 1
+
+
+def usage_stats() -> dict:
+    with _lock:
+        rows = [dict(r) for r in _usage.values()]
+        tasks = sorted(_usage_tasks.values(),
+                       key=lambda t: t["task_id"])[-200:]
+        events = dict(_usage_events)
+    totals = {k: sum(r[k] for r in rows) for k in (
+        "reports", "input_tokens", "cached_tokens", "output_tokens")}
+    totals.update(events)
+    obs = observe_stats()["totals"]
+    totals["observes"] = obs["observes"]
+    totals["screenshots"] = obs["screenshots"]
+    totals["delta_hit_rate"] = obs["delta_hit_rate"]
+    return {"totals": totals, "per_agent": rows, "per_task": tasks}
+
+
 def apply_delta(baseline_elements: list[dict],
                 envelope: dict) -> list[dict]:
     """Client merge: baseline + delta envelope = full element set.
@@ -421,3 +478,42 @@ def apply_delta(baseline_elements: list[dict],
     for e in envelope.get("elements") or []:
         merged[e["element_key"]] = e
     return list(merged.values())
+
+
+# --------------------------------------------- L0 unchanged probe
+# A snapshot_id doubles as an L0 probe baseline: remember a digest
+# of the decision-relevant desktop state (foreground window, epoch,
+# lease, activity, running tasks, cursor). With probe=1 + since=<id>
+# an unchanged desktop answers with a ~250B {unchanged:true,
+# version, snapshot_id} instead of the full snapshot. Any change
+# (or an expired/foreign baseline) falls back to the full response.
+_PROBE_TTL_SECONDS = 300.0
+_MAX_PROBES = 128
+_probes: dict[str, dict] = {}
+
+
+def remember_probe(snapshot_id: str, digest: str, *,
+                   agent_id=None) -> None:
+    now = time.time()
+    with _lock:
+        for k in [k for k, v in _probes.items()
+                  if v["expires"] <= now]:
+            del _probes[k]
+        while len(_probes) >= _MAX_PROBES:
+            _probes.pop(next(iter(_probes)))
+        _probes[snapshot_id] = {"digest": digest,
+                                "agent_id": agent_id,
+                                "expires": now + _PROBE_TTL_SECONDS}
+
+
+def probe_digest(snapshot_id: str | None, *,
+                 agent_id=None) -> str | None:
+    if not snapshot_id:
+        return None
+    with _lock:
+        rec = _probes.get(snapshot_id)
+        if not rec or rec["expires"] <= time.time():
+            return None
+        if rec["agent_id"] != agent_id:
+            return None
+        return rec["digest"]

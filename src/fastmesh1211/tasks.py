@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .activity import EXEC
 from .activity import manager as activity
-from .core import logger, psutil, settings
+from .core import atomic_tmp, logger, psutil, settings
 from .security import redact_args, require_auth
 from .util import decode_bytes, line_count, truncate
 
@@ -44,6 +44,8 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$")
 # finished tasks are evicted from memory, files stay on disk.
 MAX_TASKS_IN_MEMORY = 500
 MAX_EVENTS_PER_TASK = 50000
+MAX_EVENT_BYTES_PER_TASK = 4 * 1024 * 1024
+MAX_OUTPUT_BYTES_PER_TASK = 8 * 1024 * 1024
 _FINISHED = ("done", "failed", "detached")
 
 
@@ -161,6 +163,22 @@ class TaskInfo:
             path = settings.tasks_dir / f"{self.task_id}.events.jsonl"
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+            if path.stat().st_size > MAX_EVENT_BYTES_PER_TASK:
+                lines = path.read_text(
+                    encoding="utf-8", errors="replace").splitlines()
+                tail, size = [], 0
+                for line in reversed(lines):
+                    need = len(line.encode("utf-8")) + 1
+                    if (len(tail) >= MAX_EVENTS_PER_TASK // 2
+                            or size + need > MAX_EVENT_BYTES_PER_TASK // 2):
+                        break
+                    tail.append(line)
+                    size += need
+                tail.reverse()
+                tmp = atomic_tmp(path)
+                tmp.write_text("".join(l + "\n" for l in tail),
+                               encoding="utf-8")
+                tmp.replace(path)
         except Exception:
             pass
         return event
@@ -253,7 +271,7 @@ class TaskInfo:
             d["stdout"] = self.stdout
             d["stderr"] = self.stderr
             d["payload_hash"] = self.payload_hash
-            tmp = settings.tasks_dir / f"{self.task_id}.json.tmp"
+            tmp = atomic_tmp(settings.tasks_dir / f"{self.task_id}.json")
             tmp.write_text(json.dumps(d, ensure_ascii=False),
                            encoding="utf-8")
             tmp.replace(settings.tasks_dir / f"{self.task_id}.json")
@@ -266,9 +284,22 @@ REQUEST_INDEX: dict[str, str] = {}
 TASKS_LOCK = threading.Lock()
 
 
+def _delete_task_files(task_id: str) -> None:
+    """Remove disk artifacts of an evicted task (never touch live
+    tasks or the caller's data outside tasks_dir)."""
+    base = settings.tasks_dir
+    for suffix in (".json", ".events.jsonl", ".stdout.txt",
+                   ".stderr.txt", ""):
+        path = base / f"{task_id}{suffix}"
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _prune_tasks_locked() -> None:
-    """Evict oldest finished tasks beyond the retention window.
-    Caller holds TASKS_LOCK."""
+    """Evict oldest finished tasks beyond the retention window and
+    delete their disk artifacts. Caller holds TASKS_LOCK."""
     if len(TASKS) <= MAX_TASKS_IN_MEMORY:
         return
     finished = sorted(
@@ -280,12 +311,14 @@ def _prune_tasks_locked() -> None:
         if task.request_id and \
                 REQUEST_INDEX.get(task.request_id) == task.task_id:
             REQUEST_INDEX.pop(task.request_id, None)
+        _delete_task_files(task.task_id)
 
 
 def _load_persisted_tasks():
     try:
         files = sorted(settings.tasks_dir.glob("*.json"),
-                       key=lambda x: x.stat().st_mtime)[-MAX_TASKS_IN_MEMORY:]
+                       key=lambda x: (x.stat().st_mtime_ns,
+                                      x.stat().st_size))[-MAX_TASKS_IN_MEMORY:]
     except Exception:
         return
     for f in files:
@@ -412,9 +445,11 @@ def _finalize_task(task: TaskInfo) -> None:
             # write_bytes: text mode would translate \n to \r\n on
             # Windows, doubling the \r already in captured output.
             (settings.tasks_dir / f"{task.task_id}.stdout.txt").write_bytes(
-                task.stdout.encode("utf-8", errors="replace"))
+                task.stdout.encode("utf-8", errors="replace")[
+                    -MAX_OUTPUT_BYTES_PER_TASK:])
             (settings.tasks_dir / f"{task.task_id}.stderr.txt").write_bytes(
-                task.stderr.encode("utf-8", errors="replace"))
+                task.stderr.encode("utf-8", errors="replace")[
+                    -MAX_OUTPUT_BYTES_PER_TASK:])
         except Exception:
             pass
     else:
@@ -474,9 +509,11 @@ def run_task(task: TaskInfo):
                 for raw in iter(stream.readline, b""):
                     text = decode_bytes(raw)
                     if kind == "stdout":
-                        task.stdout += text
+                        task.stdout = (task.stdout + text)[
+                            -MAX_OUTPUT_BYTES_PER_TASK:]
                     else:
-                        task.stderr += text
+                        task.stderr = (task.stderr + text)[
+                            -MAX_OUTPUT_BYTES_PER_TASK:]
                     task.last_activity_mono = time.monotonic()
                     task.last_activity_at = datetime.now(UTC).isoformat()
                     task.record_event(kind, text=text.rstrip("\r\n"))

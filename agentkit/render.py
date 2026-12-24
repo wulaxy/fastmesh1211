@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from fastmesh1211 import __version__  # noqa: E402
 from fastmesh1211.agentkit_render import (  # noqa: E402
-    KITS, build_kit, render_body, render_skill)
+    KITS, build_kit, render_body, render_skill, render_top_skill)
 
 SKILL_FRONT = {
     "fastmesh-setup": ("Install, connect, update or troubleshoot "
@@ -33,6 +33,7 @@ SKILL_MODULES = {"fastmesh-setup": (),
 def extra_files(key: str) -> dict[str, bytes]:
     files = {"install.py": ROOT / "agentkit/install.py",
              "client.py": ROOT / "src/fastmesh1211/client.py",
+             "cli.py": ROOT / "src/fastmesh1211/cli.py",
              "mcp_server.py": ROOT / "src/fastmesh1211/mcp_server.py"}
     if key == "full":
         files["docs/API.md"] = ROOT / "docs/API.md"
@@ -42,8 +43,7 @@ def extra_files(key: str) -> dict[str, bytes]:
 
 def write_skills(source: str) -> None:
     (ROOT / "skills/SKILL.md").write_text(
-        render_skill(source, ("gui", "shell", "fs")),
-        encoding="utf-8")
+        render_top_skill(), encoding="utf-8")
     for name, modules in SKILL_MODULES.items():
         front = (f"---\nname: {name}\n"
                  f"description: {SKILL_FRONT[name]}\n---\n\n")

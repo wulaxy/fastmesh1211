@@ -1,10 +1,9 @@
-"""0.11.0 panel batch: reconcile detail,
-listeners auto-update, timeline filters/cleanup, renames,
-about page, sidebar version, detail-settings switches."""
+"""0.11.0 panel batch: operation detail, listeners auto-update,
+timeline filters/cleanup, renames, about page, sidebar version,
+detail-settings switches. No owner-reconcile UI remains."""
 import time
 
-from fastmesh1211.desktop import (
-    PANEL_HTML, PanelApi, reconcile_reason_human, reconcile_row)
+from fastmesh1211.desktop import PANEL_HTML, PanelApi
 from fastmesh1211.protocol import (
     ProtocolStore, operation_target, redact_target_text)
 
@@ -29,44 +28,25 @@ def test_operation_target_whitelist_and_redaction():
     assert redact_target_text("word " * 80).endswith("…")
 
 
-def test_reconcile_row_says_who_what_why():
-    row = reconcile_row({
-        "id": "x1", "owner_display_name": "Muse",
-        "title": "执行命令", "target": "git push",
-        "started_at": 123, "outcome": "unknown",
-        "reconciliation": {"state": "needed",
-                           "reason": "execution unknown"},
-        "evidence": {"effect_status": "not_requested"}})
-    assert row["agent"] == "Muse"
-    assert row["target"] == "git push"
-    assert "中断" in row["reason"]
-    assert "对不上" in reconcile_reason_human({
-        "evidence": {"effect_status": "violated"},
-        "reconciliation": {"reason": "verification violated"}})
-
-
-def test_pending_reconciliation_all_and_cleanup(tmp_path):
+def test_unknown_operation_cleanup_has_no_queue(tmp_path):
     store = ProtocolStore(data_dir=tmp_path)
     old = time.time() - 90000
-    op = store.begin_operation(
+    done = store.begin_operation(
         None, kind="exec", summary="POST /exec", path="/exec",
         agent_id="agent-a", target="old cmd", started_at=old)
-    store.finish_operation(op["id"], outcome="done",
+    store.finish_operation(done["id"], outcome="done",
                            finished_at=old + 1)
-    recon = store.begin_operation(
+    unknown = store.begin_operation(
         None, kind="exec", summary="POST /exec", path="/exec",
         agent_id="agent-a", target="stuck cmd", started_at=old)
-    store.finish_operation(recon["id"], outcome="unknown",
+    store.finish_operation(unknown["id"], outcome="unknown",
                            finished_at=old + 1)
-    pending = store.pending_reconciliation()
-    assert [p["id"] for p in pending] == [recon["id"]]
-    assert pending[0]["target"] == "stuck cmd"
+    assert not hasattr(store, "pending_reconciliation")
+    assert store.get_operation(unknown["id"])["status"] == "unknown"
     result = store.delete_operations_before(time.time() - 3600)
-    assert result == {"deleted": 1, "skipped": 1}
-    # Pending survives cleanup; done old record is gone.
-    assert [p["id"] for p in store.pending_reconciliation()] == \
-        [recon["id"]]
-    assert store.get_operation(op["id"]) is None
+    assert result == {"deleted": 2, "skipped": 0}
+    assert store.get_operation(done["id"]) is None
+    assert store.get_operation(unknown["id"]) is None
 
 
 def test_panel_cleanup_is_panel_only(tmp_path, monkeypatch):
@@ -84,16 +64,17 @@ def test_listeners_events_top_no_refresh_auto():
     assert page.index("最近事件") < page.index("adapter-list")
     assert "刷新" not in page
     assert "自动更新" in page
-    assert "page-listeners').classList.contains('active')" in \
-        PANEL_HTML
+    assert "active==='page-listeners'" in PANEL_HTML
 
 
 def test_timeline_filters_split_and_cleanup_ui():
-    for text in ('data-f="failed"', 'data-f="recon"',
-                 'data-f="approve"', "删除旧记录", "1 小时前",
+    for text in ('data-f="failed"', 'data-f="approve"',
+                 "删除旧记录", "1 小时前",
                  "24 小时前", "7 天前", "cleanupTimeline"):
         assert text in PANEL_HTML
-    assert "失败与待核对" not in PANEL_HTML
+    for gone in ("失败与待核对", 'data-f="recon"', "待核对",
+                 "确认生效", "作废", "需要你核对"):
+        assert gone not in PANEL_HTML
 
 
 def test_renames_and_detail_settings_switches():
@@ -106,10 +87,11 @@ def test_renames_and_detail_settings_switches():
         assert text in PANEL_HTML
 
 
-def test_overview_reconcile_consequence_copy():
-    for text in ("目标：", "旧记录没存下具体内容",
-                 "两个都不撤销、也不重做"):
-        assert text in PANEL_HTML
+def test_overview_has_no_reconcile_card():
+    for gone in ("需要你核对", "确认生效", "作废",
+                 "reconcileExec", "reconcile_count"):
+        assert gone not in PANEL_HTML
+    assert not hasattr(PanelApi, "reconcile_execution")
 
 
 def test_exchange_dir_settings_and_exposure(tmp_path, monkeypatch):
